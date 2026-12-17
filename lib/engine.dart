@@ -530,12 +530,22 @@ class AIEngine with md.ChangeNotifier {
     notifyListeners();
   }
 
+  /// Builds a concise initial chat title from a user's first message.
+  static String buildInitialChatTitle(String message, {int maxChars = 48}) {
+    final collapsed = message.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (collapsed.isEmpty) return 'New Chat';
+    if (collapsed.length <= maxChars) return collapsed;
+    return '${collapsed.substring(0, maxChars - 1).trimRight()}…';
+  }
+
   /// Runs a generation turn through the real [generateStream] pipeline and
   /// captures a complete [PaiosEvalTrace].
   Future<PaiosEvalTrace> runLocalServerTurn({
     required String userPrompt,
     required String sessionId,
     required String chatKey,
+    bool isWebUiClient = false,
+    bool isNewChat = false,
     void Function(PaiosEvalEvent event)? onEvent,
   }) async {
     if (isLoading ||
@@ -545,6 +555,19 @@ class AIEngine with md.ChangeNotifier {
         _activeToolHandling) {
       await cancelGeneration();
     }
+    final bool isWebSession = isWebUiClient || sessionId.startsWith('web_');
+    final existingChat = chatData.chats[chatKey];
+    final existingName =
+        existingChat is Map ? (existingChat['name']?.toString() ?? '') : '';
+    final bool needsWebTitle = isWebSession &&
+        (isNewChat ||
+            existingName.isEmpty ||
+            existingName == 'Still loading' ||
+            existingName.startsWith('Local API ('));
+    if (needsWebTitle && existingChat is Map) {
+      existingChat['name'] = buildInitialChatTitle(userPrompt);
+    }
+
     final collector = PaiosTurnTraceCollector(
       trace: PaiosEvalTrace(
         prompt: userPrompt,
@@ -561,6 +584,7 @@ class AIEngine with md.ChangeNotifier {
     prompt.text = userPrompt;
     try {
       await generateStream();
+      final effectiveChatKey = currentChat != '0' ? currentChat : chatKey;
       if (!collector.isCompleted &&
           !isLoading &&
           !isGenerating &&
@@ -572,13 +596,13 @@ class AIEngine with md.ChangeNotifier {
               ? _lastRawUntrimmedText
               : responseText,
           committedText: responseText,
-          chatKey: currentChat,
+          chatKey: effectiveChatKey,
           thoughtProcess: currentThoughtChunk,
           totalTokens: cumulativeTokenCount,
           error: isError ? (responseText.isNotEmpty ? responseText : status) : null,
         );
       }
-      return await collector.future.timeout(
+      final trace = await collector.future.timeout(
         const Duration(minutes: 3),
         onTimeout: () {
           collector.complete(
@@ -586,7 +610,7 @@ class AIEngine with md.ChangeNotifier {
                 ? _lastRawUntrimmedText
                 : responseText,
             committedText: responseText,
-            chatKey: currentChat,
+            chatKey: effectiveChatKey,
             thoughtProcess: currentThoughtChunk,
             totalTokens: cumulativeTokenCount,
             error: 'Turn evaluation timed out after 180s',
@@ -594,6 +618,16 @@ class AIEngine with md.ChangeNotifier {
           return collector.trace;
         },
       );
+      if (needsWebTitle &&
+          (trace.error == null || trace.error!.isEmpty) &&
+          trace.committedText.trim().isNotEmpty) {
+        final targetChatId =
+            (trace.chatKey.isNotEmpty && trace.chatKey != '0')
+                ? trace.chatKey
+                : effectiveChatKey;
+        unawaited(generateAndSaveChatTitle(targetChatId));
+      }
+      return trace;
     } finally {
       if (identical(_activeTurnTraceCollector, collector)) {
         _activeTurnTraceCollector = null;
@@ -3579,22 +3613,54 @@ class AIEngine with md.ChangeNotifier {
     final currentChatId = chatData.currentChat;
     final chat = chatData.chats[currentChatId];
     if (chat != null && (chat["name"] == null || chat["name"] == "" || chat["name"] == "Still loading")) {
-      unawaited(() async {
+      unawaited(generateAndSaveChatTitle(currentChatId));
+    }
+  }
+
+  /// Generates an AI title for [targetChatId] from its conversation history
+  /// and persists it to Hive.
+  Future<void> generateAndSaveChatTitle(String targetChatId) async {
+    try {
+      if (_disposed) return;
+      final rawChat = chatData.chats[targetChatId];
+      if (rawChat is! Map) return;
+
+      List<dynamic> messages = <dynamic>[];
+      final rawHistory = rawChat['history'];
+      if (rawHistory is String && rawHistory.trim().isNotEmpty) {
         try {
-          if (_disposed) return;
-          String composeConversation = "";
-          for (var line in chatData.context) {
-            composeConversation = "$composeConversation\n - ${line["message"]}";
-          }
-          final title = await generateChatTitle(composeConversation);
-          if (_disposed) return;
-          if (title.isNotEmpty && title != "Still loading" && chatData.chats.containsKey(currentChatId)) {
-            chatData.chats[currentChatId]!["name"] = title;
-            await chatData.saveChats();
+          final decoded = jsonDecode(rawHistory);
+          if (decoded is List) {
+            messages = decoded;
           }
         } catch (_) {}
-      }());
-    }
+      } else if (rawHistory is List) {
+        messages = rawHistory;
+      }
+      if (messages.isEmpty && chatData.currentChat == targetChatId) {
+        messages = chatData.context;
+      }
+      if (messages.isEmpty) return;
+
+      final buf = StringBuffer();
+      for (final line in messages) {
+        if (line is Map && line['message'] != null) {
+          buf.write('\n - ${line['message']}');
+        }
+      }
+      final composeConversation = buf.toString();
+      if (composeConversation.trim().isEmpty) return;
+
+      final title = await generateChatTitle(composeConversation);
+      if (_disposed) return;
+      final cleanTitle = title.trim();
+      if (cleanTitle.isNotEmpty &&
+          cleanTitle != 'Still loading' &&
+          chatData.chats.containsKey(targetChatId)) {
+        chatData.chats[targetChatId]!['name'] = cleanTitle;
+        await chatData.saveChats();
+      }
+    } catch (_) {}
   }
 
   static String _compactTitleInput(String input, {int maxChars = 600}) {

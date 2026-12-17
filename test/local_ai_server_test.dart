@@ -9,6 +9,27 @@ import 'package:geminilocal/services/local_ai_server.dart';
 import 'package:hive/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+Future<({int statusCode, List<int> bytes, HttpHeaders headers})> _httpGetBytes(
+  Uri uri,
+) async {
+  final client = HttpClient();
+  try {
+    final req = await client.getUrl(uri);
+    final res = await req.close();
+    final bytes = <int>[];
+    await for (final chunk in res) {
+      bytes.addAll(chunk);
+    }
+    return (
+      statusCode: res.statusCode,
+      bytes: bytes,
+      headers: res.headers,
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<({int statusCode, String rawText, HttpHeaders headers})> _httpGetRaw(
   Uri uri, {
   Map<String, String>? headers,
@@ -199,6 +220,8 @@ void main() {
 
       final trace = syncRes.json['paios_trace'] as Map<String, dynamic>;
       expect(trace['committed_text'], content);
+      expect(syncRes.json['paios_chat_id'], trace['chat_key']);
+      expect(syncRes.json['paios_chat_id']?.toString().isNotEmpty, isTrue);
       expect(trace['raw_chunks'], isA<List>());
       expect((trace['raw_chunks'] as List).isNotEmpty, isTrue);
       expect(trace['deleted_tail_chars'], 0);
@@ -224,6 +247,7 @@ void main() {
 
       final accumulated = StringBuffer();
       Map<String, dynamic>? finalTrace;
+      String? finalPaiosChatId;
       for (final line in sseRes.rawText.split('\n')) {
         final trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
@@ -239,10 +263,15 @@ void main() {
         if (parsed['paios_trace'] is Map) {
           finalTrace = Map<String, dynamic>.from(parsed['paios_trace'] as Map);
         }
+        if (parsed['paios_chat_id'] != null) {
+          finalPaiosChatId = parsed['paios_chat_id'].toString();
+        }
       }
       expect(accumulated.toString().toLowerCase(), contains('lorem ipsum'));
       expect(finalTrace, isNotNull);
       expect(finalTrace!['committed_text'], accumulated.toString());
+      expect(finalPaiosChatId, finalTrace['chat_key']);
+      expect(finalPaiosChatId?.isNotEmpty, isTrue);
     });
 
     test('POST /v1/completions supports non-streaming, SSE streaming, stop sequences, and rejects missing/empty prompt', () async {
@@ -758,7 +787,7 @@ void main() {
       }
     });
 
-    test('GET /health exposes activeModelName and live themeSnapshot, and GET / triggers onExternalClientConnected', () async {
+    test('GET /paios/v1/theme exposes live themeSnapshot, GET /health stays lean without theme, and GET / triggers onExternalClientConnected', () async {
       final port = engine.localServerPort;
       const scheme = ColorScheme.dark(
         primary: Color(0xFF123456),
@@ -788,14 +817,23 @@ void main() {
         externalClientHits++;
       };
 
-      // 1. /health returns activeModelName, autoDashboard, and theme hex map (and does not trigger callback)
+      // 1. /health returns activeModelName, autoDashboard, webUiEnabled without theme (and does not trigger callback)
       final healthRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/health'),
       );
       expect(healthRes.statusCode, HttpStatus.ok);
       expect(healthRes.json['activeModelName'], 'paios-demo-sim');
       expect(healthRes.json['autoDashboard'], isTrue);
-      final theme = healthRes.json['theme'] as Map<String, dynamic>;
+      expect(healthRes.json['webUiEnabled'], isTrue);
+      expect(healthRes.json.containsKey('theme'), isFalse);
+      expect(externalClientHits, 0);
+
+      // 2. Dedicated GET /paios/v1/theme returns the live themeSnapshot
+      final themeRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/theme'),
+      );
+      expect(themeRes.statusCode, HttpStatus.ok);
+      final theme = themeRes.json['theme'] as Map<String, dynamic>;
       expect(theme['brightness'], 'dark');
       expect(theme['primary'], '#FF123456');
       expect(theme['onPrimary'], '#FFFFFFFF');
@@ -815,16 +853,15 @@ void main() {
       expect(theme['outlineVariant'], '#FF3A3E45');
       expect(theme['error'], '#FFFF5555');
       expect(theme['onError'], '#FF220000');
-      expect(externalClientHits, 0);
 
-      // 2. GET / fires onExternalClientConnected when localServerAutoDashboard is true
+      // 3. GET / fires onExternalClientConnected when localServerAutoDashboard is true
       final rootRes = await _httpGetRaw(
         Uri.parse('http://127.0.0.1:$port/'),
       );
       expect(rootRes.statusCode, HttpStatus.ok);
       expect(externalClientHits, 1);
 
-      // 3. Disabling localServerAutoDashboard suppresses callback and reflects in /health
+      // 4. Disabling localServerAutoDashboard suppresses callback and reflects in /health
       await engine.setLocalServerAutoDashboard(false);
       final healthOff = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/health'),
@@ -833,6 +870,165 @@ void main() {
 
       await _httpGetRaw(Uri.parse('http://127.0.0.1:$port/'));
       expect(externalClientHits, 1);
+    });
+
+    test('GET /paios/v1/chats/<id>/image/<idx> serves valid chat images and returns 404 for missing index/file', () async {
+      final port = engine.localServerPort;
+      final pngFile = File('${tempDir.path}${Platform.pathSeparator}sample.png');
+      final samplePngBytes = <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+      await pngFile.writeAsBytes(samplePngBytes, flush: true);
+
+      final missingFilePath =
+          '${tempDir.path}${Platform.pathSeparator}does_not_exist.jpg';
+
+      final storedHistory = <Map<String, dynamic>>[
+        <String, dynamic>{
+          'user': 'User',
+          'message': 'Look at this photo',
+          'imagePath': pngFile.path,
+        },
+        <String, dynamic>{
+          'user': 'Gemini',
+          'message': 'Nice image!',
+        },
+        <String, dynamic>{
+          'user': 'User',
+          'message': 'Missing file attachment',
+          'imagePath': missingFilePath,
+        },
+      ];
+
+      engine.chatData.chats['chat_img'] = <String, dynamic>{
+        'name': 'Image Chat',
+        'tokens': '10',
+        'messageCount': storedHistory.length,
+        'pinned': false,
+        'isArchived': false,
+        'promptId': 'default',
+        'created': '1700000010000',
+        'updated': '1700000010000',
+        'history': storedHistory,
+      };
+
+      // 1. GET /paios/v1/chats/<id> adds imageUrl only for existing image files and does not mutate Hive
+      final detailRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img'),
+      );
+      expect(detailRes.statusCode, HttpStatus.ok);
+      final history =
+          (detailRes.json['chat'] as Map<String, dynamic>)['history'] as List<dynamic>;
+      expect(
+        (history[0] as Map)['imageUrl'],
+        '/paios/v1/chats/chat_img/image/0',
+      );
+      expect((history[1] as Map).containsKey('imageUrl'), isFalse);
+      expect((history[2] as Map).containsKey('imageUrl'), isFalse);
+      // Original stored map in memory must not be mutated
+      expect(storedHistory[0].containsKey('imageUrl'), isFalse);
+
+      // 2. Valid image index returns 200 with image/png bytes
+      final imgRes = await _httpGetBytes(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/0'),
+      );
+      expect(imgRes.statusCode, HttpStatus.ok);
+      expect(imgRes.headers.contentType?.mimeType, 'image/png');
+      expect(imgRes.bytes, samplePngBytes);
+
+      // 3. Missing/invalid cases return 404
+      final noImageRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/1'),
+      );
+      expect(noImageRes.statusCode, HttpStatus.notFound);
+
+      final missingFileRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/2'),
+      );
+      expect(missingFileRes.statusCode, HttpStatus.notFound);
+
+      final oobRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/99'),
+      );
+      expect(oobRes.statusCode, HttpStatus.notFound);
+
+      final badIndexRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/abc'),
+      );
+      expect(badIndexRes.statusCode, HttpStatus.notFound);
+
+      final missingChatRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/nope/image/0'),
+      );
+      expect(missingChatRes.statusCode, HttpStatus.notFound);
+    });
+
+    test('Web UI sessions auto-title chats and existing phone chat IDs can be continued directly', () async {
+      final port = engine.localServerPort;
+      final endpoint = Uri.parse('http://127.0.0.1:$port/v1/chat/completions');
+
+      // 1. New Web UI session gets a clean title (not "Local API (web_...)")
+      final webRes = await _httpPostJson(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': false,
+        'session_id': 'web_session_42',
+        'messages': <Map<String, String>>[
+          <String, String>{
+            'role': 'user',
+            'content': 'Explain adaptive layout clarity in PAIOS',
+          },
+        ],
+      });
+      expect(webRes.statusCode, HttpStatus.ok);
+      final webChatId = webRes.json['paios_chat_id']?.toString() ?? '';
+      expect(webChatId.isNotEmpty, isTrue);
+      // Allow background title generation microtask to settle
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final webChat = engine.chatData.chats[webChatId] as Map<String, dynamic>;
+      final webChatName = webChat['name']?.toString() ?? '';
+      expect(webChatName.isNotEmpty, isTrue);
+      expect(webChatName, isNot(startsWith('Local API (')));
+
+      // 2. Continuing an existing phone chat by passing its chat ID as session_id appends directly
+      engine.chatData.chats['phone_chat_123'] = <String, dynamic>{
+        'name': 'Existing Phone Chat',
+        'tokens': '5',
+        'messageCount': 2,
+        'pinned': false,
+        'isArchived': false,
+        'promptId': 'default',
+        'created': '1700000001000',
+        'updated': '1700000002000',
+        'history': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{'user': 'User', 'message': 'Original phone prompt'},
+          <String, dynamic>{'user': 'Gemini', 'message': 'Original phone reply'},
+        ]),
+      };
+
+      final contRes = await _httpPostJson(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': false,
+        'session_id': 'phone_chat_123',
+        'messages': <Map<String, String>>[
+          <String, String>{
+            'role': 'user',
+            'content': 'Follow-up from Web UI',
+          },
+        ],
+      });
+      expect(contRes.statusCode, HttpStatus.ok);
+      expect(contRes.json['paios_chat_id'], 'phone_chat_123');
+      final updatedPhoneChat =
+          engine.chatData.chats['phone_chat_123'] as Map<String, dynamic>;
+      expect(updatedPhoneChat['name'], 'Existing Phone Chat');
+      final updatedHistory =
+          jsonDecode(updatedPhoneChat['history'] as String) as List<dynamic>;
+      expect(
+        updatedHistory.any((m) => (m as Map)['message'] == 'Original phone prompt'),
+        isTrue,
+      );
+      expect(
+        updatedHistory.any((m) => (m as Map)['message'] == 'Follow-up from Web UI'),
+        isTrue,
+      );
     });
 
     test('python -m py_compile scripts/paios_eval_runner.py passes with exit code 0', () async {

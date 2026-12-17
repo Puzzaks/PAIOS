@@ -666,6 +666,11 @@ class PaiosLocalAiServer {
         return;
       }
 
+      if (method == 'GET' && normalizedPath == '/paios/v1/theme') {
+        await _handleTheme(request);
+        return;
+      }
+
       if (method == 'GET' &&
           (normalizedPath == '/v1/models' || normalizedPath == '/models')) {
         await _handleModels(request);
@@ -678,9 +683,21 @@ class PaiosLocalAiServer {
       }
 
       if (method == 'GET' && normalizedPath.startsWith('/paios/v1/chats/')) {
-        final rawId = normalizedPath.substring('/paios/v1/chats/'.length);
-        if (rawId.isNotEmpty && !rawId.contains('/')) {
-          await _handleChatDetail(request, Uri.decodeComponent(rawId));
+        final rest = normalizedPath.substring('/paios/v1/chats/'.length);
+        final segments = rest.split('/');
+        if (segments.length == 1 && segments[0].isNotEmpty) {
+          await _handleChatDetail(request, Uri.decodeComponent(segments[0]));
+          return;
+        }
+        if (segments.length == 3 &&
+            segments[0].isNotEmpty &&
+            segments[1] == 'image' &&
+            segments[2].isNotEmpty) {
+          await _handleChatImage(
+            request,
+            Uri.decodeComponent(segments[0]),
+            segments[2],
+          );
           return;
         }
       }
@@ -796,7 +813,6 @@ class PaiosLocalAiServer {
 
   Future<void> _handleStatus(HttpRequest request) async {
     final activeTools = engine.activePromptToolsForServer;
-    final theme = engine.themeSnapshot;
     await _sendJson(
       request.response,
       HttpStatus.ok,
@@ -808,7 +824,6 @@ class PaiosLocalAiServer {
         'webUiEnabled': _webUiEnabled,
         'autoDashboard': engine.localServerAutoDashboard,
         'activeModelName': activeVariantModelId,
-        if (theme != null) 'theme': theme,
         'urls': urls,
         'isAvailable': engine.isAvailable,
         'isInitialized': engine.isInitialized,
@@ -823,6 +838,16 @@ class PaiosLocalAiServer {
         'isSpeechAvailable': engine.isSpeechAvailable,
         'currentChat': engine.currentChat,
         'requestsServed': _requestsServed,
+      },
+    );
+  }
+
+  Future<void> _handleTheme(HttpRequest request) async {
+    await _sendJson(
+      request.response,
+      HttpStatus.ok,
+      <String, dynamic>{
+        'theme': engine.themeSnapshot,
       },
     );
   }
@@ -867,11 +892,23 @@ class PaiosLocalAiServer {
 
   /// Prepares or selects the session chat in `engine.chatData.chats`, optionally
   /// resetting it and seeding prior conversation history turns.
-  Future<String> _prepareSessionChat({
+  Future<({String chatKey, bool isNewChat})> _prepareSessionChat({
     required String sessionId,
     required bool resetSession,
     List<Map<String, String>> priorTurns = const <Map<String, String>>[],
+    bool isWebUiClient = false,
+    String? initialUserMessage,
   }) async {
+    // Allow continuing an existing phone chat directly by passing its chat ID as session_id.
+    if (!resetSession &&
+        sessionId != '0' &&
+        sessionId != 'testing' &&
+        engine.chatData.chats.containsKey(sessionId)) {
+      _sessionChatKeys[sessionId] = sessionId;
+      await engine.selectChat(sessionId);
+      return (chatKey: sessionId, isNewChat: false);
+    }
+
     String? chatKey = _sessionChatKeys[sessionId];
     final bool chatExists =
         chatKey != null && engine.chatData.chats.containsKey(chatKey);
@@ -888,12 +925,16 @@ class PaiosLocalAiServer {
       final seededMessages = <Map<String, dynamic>>[];
       int tokenEstimate = 0;
       final nowMs = DateTime.now().millisecondsSinceEpoch;
+      String? firstUserTurnText;
       for (int i = 0; i < priorTurns.length; i++) {
         final turn = priorTurns[i];
         final role = (turn['role'] ?? 'user').toLowerCase();
         final content = (turn['content'] ?? '').trim();
         if (content.isEmpty) continue;
         final isAssistant = role == 'assistant' || role == 'model';
+        if (!isAssistant && firstUserTurnText == null) {
+          firstUserTurnText = content;
+        }
         tokenEstimate += content.split(RegExp(r'\s+')).length;
         seededMessages.add(<String, dynamic>{
           'user': isAssistant ? 'Gemini' : 'User',
@@ -903,9 +944,16 @@ class PaiosLocalAiServer {
         });
       }
 
+      final bool isWebSession = isWebUiClient || sessionId.startsWith('web_');
+      final String chatTitle = isWebSession
+          ? AIEngine.buildInitialChatTitle(
+              firstUserTurnText ?? initialUserMessage ?? '',
+            )
+          : 'Local API ($sessionId)';
+
       final nowStr = nowMs.toString();
       engine.chatData.chats[chatKey] = <String, dynamic>{
-        'name': 'Local API ($sessionId)',
+        'name': chatTitle,
         'tokens': tokenEstimate.toString(),
         'messageCount': seededMessages.length,
         'pinned': false,
@@ -916,10 +964,11 @@ class PaiosLocalAiServer {
         'updated': nowStr,
       };
       await engine.selectChat(chatKey);
+      return (chatKey: chatKey, isNewChat: true);
     } else {
       await engine.selectChat(chatKey);
+      return (chatKey: chatKey, isNewChat: false);
     }
-    return chatKey;
   }
 
   static String _extractMessageText(dynamic rawContent) {
@@ -1404,24 +1453,39 @@ class PaiosLocalAiServer {
     final priorTurns = nonSystemTurns.length > 1
         ? nonSystemTurns.sublist(0, nonSystemTurns.length - 1)
         : const <Map<String, String>>[];
+    final paiosClientHeader =
+        request.headers.value('x-paios-client')?.toLowerCase() ?? '';
+    final bool isWebUiClient = sessionId.startsWith('web_') ||
+        clientLabel.toLowerCase().contains('web ui') ||
+        paiosClientHeader.contains('web');
 
     if (!stream) {
+      String preparedChatKey = '';
       final trace = await _enqueueGeneration(
         () async {
-          final chatKey = await _prepareSessionChat(
+          final prepared = await _prepareSessionChat(
             sessionId: sessionId,
             resetSession: resetSession,
             priorTurns: priorTurns,
+            isWebUiClient: isWebUiClient,
+            initialUserMessage: lastUserMessage,
           );
+          preparedChatKey = prepared.chatKey;
           return await engine.runLocalServerTurn(
             userPrompt: lastUserMessage,
             sessionId: sessionId,
-            chatKey: chatKey,
+            chatKey: prepared.chatKey,
+            isWebUiClient: isWebUiClient,
+            isNewChat: prepared.isNewChat,
           );
         },
         endpoint: endpoint,
         clientLabel: clientLabel,
       );
+      final resolvedChatKey =
+          (trace.chatKey.isNotEmpty && trace.chatKey != '0')
+              ? trace.chatKey
+              : preparedChatKey;
       _recordTokensPerSec(trace.tokensPerSec);
       _emitStateChanged();
 
@@ -1453,6 +1517,7 @@ class PaiosLocalAiServer {
             'completion_tokens': trace.tokenCount,
             'total_tokens': promptTokens + trace.tokenCount,
           },
+          'paios_chat_id': resolvedChatKey,
           'paios_trace': trace.toJson(),
         },
       );
@@ -1487,18 +1552,24 @@ class PaiosLocalAiServer {
 
     writeSseChunk(<String, dynamic>{'role': 'assistant'});
     String emittedSseText = '';
+    String preparedChatKey = '';
 
     final trace = await _enqueueGeneration(
       () async {
-        final chatKey = await _prepareSessionChat(
+        final prepared = await _prepareSessionChat(
           sessionId: sessionId,
           resetSession: resetSession,
           priorTurns: priorTurns,
+          isWebUiClient: isWebUiClient,
+          initialUserMessage: lastUserMessage,
         );
+        preparedChatKey = prepared.chatKey;
         return await engine.runLocalServerTurn(
           userPrompt: lastUserMessage,
           sessionId: sessionId,
-          chatKey: chatKey,
+          chatKey: prepared.chatKey,
+          isWebUiClient: isWebUiClient,
+          isNewChat: prepared.isNewChat,
           onEvent: (PaiosEvalEvent event) {
             try {
               switch (event.type) {
@@ -1543,6 +1614,10 @@ class PaiosLocalAiServer {
       endpoint: endpoint,
       clientLabel: clientLabel,
     );
+    final resolvedChatKey =
+        (trace.chatKey.isNotEmpty && trace.chatKey != '0')
+            ? trace.chatKey
+            : preparedChatKey;
     _recordTokensPerSec(trace.tokensPerSec);
     _emitStateChanged();
 
@@ -1568,6 +1643,7 @@ class PaiosLocalAiServer {
             'finish_reason': 'stop',
           },
         ],
+        'paios_chat_id': resolvedChatKey,
         'paios_trace': trace.toJson(),
       };
       response.write('data: ${jsonEncode(finalChunk)}\n\n');
@@ -1658,14 +1734,14 @@ class PaiosLocalAiServer {
       if (engine.isDemoMode) {
         final trace = await _enqueueGeneration(
           () async {
-            final chatKey = await _prepareSessionChat(
+            final prepared = await _prepareSessionChat(
               sessionId: defaultSessionId,
               resetSession: true,
             );
             return await engine.runLocalServerTurn(
               userPrompt: promptText,
               sessionId: defaultSessionId,
-              chatKey: chatKey,
+              chatKey: prepared.chatKey,
             );
           },
           endpoint: endpoint,
@@ -1816,14 +1892,14 @@ class PaiosLocalAiServer {
     if (engine.isDemoMode) {
       final trace = await _enqueueGeneration(
         () async {
-          final chatKey = await _prepareSessionChat(
+          final prepared = await _prepareSessionChat(
             sessionId: defaultSessionId,
             resetSession: true,
           );
           return await engine.runLocalServerTurn(
             userPrompt: promptText,
             sessionId: defaultSessionId,
-            chatKey: chatKey,
+            chatKey: prepared.chatKey,
             onEvent: (PaiosEvalEvent event) {
               if (event.type == PaiosEvalEventType.chunk) {
                 final fullText = event.data['text']?.toString() ?? '';
@@ -1916,14 +1992,14 @@ class PaiosLocalAiServer {
     if (!streamEvents) {
       final trace = await _enqueueGeneration(
         () async {
-          final chatKey = await _prepareSessionChat(
+          final prepared = await _prepareSessionChat(
             sessionId: sessionId,
             resetSession: resetSession,
           );
           return await engine.runLocalServerTurn(
             userPrompt: promptText,
             sessionId: sessionId,
-            chatKey: chatKey,
+            chatKey: prepared.chatKey,
           );
         },
         endpoint: endpoint,
@@ -1945,14 +2021,14 @@ class PaiosLocalAiServer {
 
     final trace = await _enqueueGeneration(
       () async {
-        final chatKey = await _prepareSessionChat(
+        final prepared = await _prepareSessionChat(
           sessionId: sessionId,
           resetSession: resetSession,
         );
         return await engine.runLocalServerTurn(
           userPrompt: promptText,
           sessionId: sessionId,
-          chatKey: chatKey,
+          chatKey: prepared.chatKey,
           onEvent: (PaiosEvalEvent event) {
             try {
               response.write(
@@ -2115,6 +2191,21 @@ class PaiosLocalAiServer {
     );
   }
 
+  List<dynamic> _decodeChatHistory(Map<dynamic, dynamic> rawChat) {
+    final rawHistory = rawChat['history'];
+    if (rawHistory is String && rawHistory.trim().isNotEmpty) {
+      try {
+        final parsed = jsonDecode(rawHistory);
+        if (parsed is List) {
+          return parsed;
+        }
+      } catch (_) {}
+    } else if (rawHistory is List) {
+      return rawHistory;
+    }
+    return <dynamic>[];
+  }
+
   Future<void> _handleChatDetail(HttpRequest request, String chatId) async {
     final raw = engine.chatData.chats[chatId];
     if (raw is! Map) {
@@ -2131,27 +2222,95 @@ class PaiosLocalAiServer {
       return;
     }
 
-    List<dynamic> decodedHistory = <dynamic>[];
-    final rawHistory = raw['history'];
-    if (rawHistory is String && rawHistory.trim().isNotEmpty) {
-      try {
-        final parsed = jsonDecode(rawHistory);
-        if (parsed is List) {
-          decodedHistory = parsed;
+    final decodedHistory = _decodeChatHistory(raw);
+    final encodedChatId = Uri.encodeComponent(chatId);
+    final responseHistory = <dynamic>[];
+    for (int i = 0; i < decodedHistory.length; i++) {
+      final item = decodedHistory[i];
+      if (item is Map) {
+        final msgCopy = Map<String, dynamic>.from(item);
+        final imagePath = msgCopy['imagePath'];
+        if (imagePath is String &&
+            imagePath.trim().isNotEmpty &&
+            File(imagePath).existsSync()) {
+          msgCopy['imageUrl'] = '/paios/v1/chats/$encodedChatId/image/$i';
         }
-      } catch (_) {}
-    } else if (rawHistory is List) {
-      decodedHistory = rawHistory;
+        responseHistory.add(msgCopy);
+      } else {
+        responseHistory.add(item);
+      }
     }
 
     final metadata = _buildChatMetadata(chatId, raw);
-    metadata['history'] = decodedHistory;
+    metadata['history'] = responseHistory;
 
     await _sendJson(
       request.response,
       HttpStatus.ok,
       <String, dynamic>{'chat': metadata},
     );
+  }
+
+  Future<void> _handleChatImage(
+    HttpRequest request,
+    String chatId,
+    String rawIndex,
+  ) async {
+    Future<void> sendNotFound(String message) => _sendJson(
+          request.response,
+          HttpStatus.notFound,
+          <String, dynamic>{
+            'error': <String, dynamic>{
+              'message': message,
+              'type': 'not_found_error',
+            },
+          },
+        );
+
+    final msgIndex = int.tryParse(rawIndex);
+    final raw = engine.chatData.chats[chatId];
+    if (msgIndex == null || msgIndex < 0 || raw is! Map) {
+      await sendNotFound('Chat image not found');
+      return;
+    }
+
+    final history = _decodeChatHistory(raw);
+    if (msgIndex >= history.length) {
+      await sendNotFound('Chat image index out of range');
+      return;
+    }
+
+    final msg = history[msgIndex];
+    if (msg is! Map) {
+      await sendNotFound('Chat image not found');
+      return;
+    }
+
+    final imagePath = msg['imagePath'];
+    if (imagePath is! String || imagePath.trim().isEmpty) {
+      await sendNotFound('Message has no attached image');
+      return;
+    }
+
+    final file = File(imagePath);
+    if (!file.existsSync()) {
+      await sendNotFound('Attached image file not found');
+      return;
+    }
+
+    final lower = imagePath.toLowerCase();
+    final contentType = lower.endsWith('.png')
+        ? 'image/png'
+        : lower.endsWith('.webp')
+            ? 'image/webp'
+            : 'image/jpeg';
+
+    final response = request.response;
+    _applyCorsHeaders(response);
+    response.statusCode = HttpStatus.ok;
+    response.headers.set(HttpHeaders.contentTypeHeader, contentType);
+    await response.addStream(file.openRead());
+    await response.close();
   }
 
   static String _contentTypeForPath(String assetPath) {

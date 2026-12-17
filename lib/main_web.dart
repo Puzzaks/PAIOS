@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:http/http.dart' as http;
+import 'package:m3x_chat/m3x_chat.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -78,14 +79,22 @@ class _PaiosWebAppState extends State<PaiosWebApp> {
       onSecondaryContainer: _parseHexColor(themeMap['onSecondaryContainer']),
       tertiary: _parseHexColor(themeMap['tertiary']),
       onTertiary: _parseHexColor(themeMap['onTertiary']),
+      tertiaryContainer: _parseHexColor(themeMap['tertiaryContainer']),
+      onTertiaryContainer: _parseHexColor(themeMap['onTertiaryContainer']),
       surface: _parseHexColor(themeMap['surface']),
+      surfaceContainerLowest: _parseHexColor(themeMap['surfaceContainerLowest']),
+      surfaceContainerLow: _parseHexColor(themeMap['surfaceContainerLow']),
       surfaceContainer: _parseHexColor(themeMap['surfaceContainer']),
       surfaceContainerHigh: _parseHexColor(themeMap['surfaceContainerHigh']),
+      surfaceContainerHighest:
+          _parseHexColor(themeMap['surfaceContainerHighest']),
       onSurface: _parseHexColor(themeMap['onSurface']),
       onSurfaceVariant: _parseHexColor(themeMap['onSurfaceVariant']),
       outlineVariant: _parseHexColor(themeMap['outlineVariant']),
       error: _parseHexColor(themeMap['error']),
       onError: _parseHexColor(themeMap['onError']),
+      errorContainer: _parseHexColor(themeMap['errorContainer']),
+      onErrorContainer: _parseHexColor(themeMap['onErrorContainer']),
     );
   }
 
@@ -208,6 +217,8 @@ class _ChatMessage {
   String thoughtProcess;
   final String author;
   final String? timeRaw;
+  final DateTime? timestamp;
+  final String? imageUrl;
   bool isStreaming;
   bool isError = false;
 
@@ -217,6 +228,8 @@ class _ChatMessage {
     this.thoughtProcess = '',
     this.author = 'PAIOS',
     this.timeRaw,
+    this.timestamp,
+    this.imageUrl,
     this.isStreaming = false,
   });
 }
@@ -265,7 +278,9 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
   List<String> _models = <String>['paios-local'];
   String _selectedModel = 'paios-local';
   List<_PhoneChatSummary> _chats = <_PhoneChatSummary>[];
-  String? _selectedChatId;
+  String? _activeChatId;
+  String _activeChatUpdatedRaw = '';
+  int _activeChatMessageCount = 0;
   String _currentChatTitle = 'New Chat';
   String _activeSessionId = '';
   final List<_ChatMessage> _messages = <_ChatMessage>[];
@@ -275,9 +290,13 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
   bool _isStreaming = false;
   bool _isDisconnected = false;
   bool _isHealthPollInFlight = false;
+  bool _isChatsPollInFlight = false;
+  bool _isSyncingActiveChat = false;
   int _consecutiveHealthFailures = 0;
   Timer? _heartbeatTimer;
   http.Client? _activeStreamClient;
+
+  bool get _isSending => _isStreaming;
 
   final TextEditingController _composerController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -293,8 +312,15 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     _refreshAll();
     _heartbeatTimer = Timer.periodic(
       const Duration(seconds: 5),
-      (_) => _fetchHealth(isHeartbeat: true),
+      (_) => _onHeartbeatTick(),
     );
+  }
+
+  void _onHeartbeatTick() {
+    unawaited(_fetchHealth(isHeartbeat: true));
+    if (!_isSending) {
+      unawaited(_fetchChats(syncActiveIfChanged: true));
+    }
   }
 
   @override
@@ -351,12 +377,37 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     setState(() => _isRefreshing = true);
     await Future.wait<void>(<Future<void>>[
       _fetchHealth(),
+      _fetchTheme(),
       _fetchModels(),
-      _fetchChats(),
+      _fetchChats(syncActiveIfChanged: true),
     ]);
     if (mounted) {
       setState(() => _isRefreshing = false);
     }
+  }
+
+  Future<void> _fetchTheme() async {
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('$_baseUrl/paios/v1/theme'),
+            headers: _clientHeaders,
+          )
+          .timeout(const Duration(seconds: 5));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          final rawTheme = map['theme'];
+          final themeMap = rawTheme is Map
+              ? Map<String, dynamic>.from(rawTheme)
+              : map;
+          if (themeMap.isNotEmpty && mounted) {
+            widget.onThemeSynced(themeMap);
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   String _extractModelName(Map<String, dynamic> map) {
@@ -406,10 +457,6 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
           final isGen = map['isGenerating'] == true;
           final toolsCount = (map['activeToolsCount'] as num?)?.toInt() ?? 0;
           final requestsServed = (map['requestsServed'] as num?)?.toInt() ?? 0;
-          final rawTheme = map['theme'];
-          if (rawTheme is Map) {
-            widget.onThemeSynced(Map<String, dynamic>.from(rawTheme));
-          }
 
           if (!mounted) return;
           final wasDisconnected = _isDisconnected;
@@ -426,8 +473,9 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
             );
           });
           if (wasDisconnected && online) {
+            unawaited(_fetchTheme());
             unawaited(_fetchModels());
-            unawaited(_fetchChats());
+            unawaited(_fetchChats(syncActiveIfChanged: true));
           }
           return;
         }
@@ -493,7 +541,9 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     } catch (_) {}
   }
 
-  Future<void> _fetchChats() async {
+  Future<void> _fetchChats({bool syncActiveIfChanged = false}) async {
+    if (syncActiveIfChanged && _isChatsPollInFlight) return;
+    _isChatsPollInFlight = true;
     try {
       final resp = await http
           .get(
@@ -537,10 +587,100 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
             );
           }
           if (!mounted) return;
-          setState(() => _chats = parsed);
+          _PhoneChatSummary? activeSummary;
+          if (_activeChatId != null) {
+            for (final c in parsed) {
+              if (c.id == _activeChatId) {
+                activeSummary = c;
+                break;
+              }
+            }
+          }
+          setState(() {
+            _chats = parsed;
+            if (activeSummary != null && activeSummary.name.isNotEmpty) {
+              _currentChatTitle = activeSummary.name;
+            }
+          });
+          if (syncActiveIfChanged &&
+              activeSummary != null &&
+              !_isSending &&
+              !_isLoadingChat &&
+              !_isSyncingActiveChat) {
+            final changed = activeSummary.updatedRaw != _activeChatUpdatedRaw ||
+                activeSummary.messageCount != _activeChatMessageCount;
+            if (changed) {
+              unawaited(_refreshActiveChatSilently(activeSummary.id));
+            }
+          }
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _isChatsPollInFlight = false;
+    }
+  }
+
+  Future<void> _refreshActiveChatSilently(String chatId) async {
+    if (_isSyncingActiveChat || _isSending) return;
+    _isSyncingActiveChat = true;
+    try {
+      final encodedId = Uri.encodeComponent(chatId);
+      final resp = await http
+          .get(
+            Uri.parse('$_baseUrl/paios/v1/chats/$encodedId'),
+            headers: _clientHeaders,
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          final chatObj = map['chat'] is Map
+              ? Map<String, dynamic>.from(map['chat'] as Map)
+              : map;
+          final title =
+              (chatObj['name'] ?? chatObj['title'] ?? _currentChatTitle)
+                  .toString()
+                  .trim();
+          final updatedRaw =
+              (chatObj['updated'] ?? chatObj['created'] ?? '').toString().trim();
+          final dynamic rawHistory =
+              chatObj['history'] ?? map['history'] ?? map['messages'];
+          final parsedMessages = _parseHistoryMessages(rawHistory);
+          final msgCount = (chatObj['messageCount'] as num?)?.toInt() ??
+              (chatObj['count'] as num?)?.toInt() ??
+              parsedMessages.length;
+
+          if (!mounted || _isSending || _activeChatId != chatId) return;
+
+          final bool hadNewMessages = parsedMessages.length > _messages.length;
+          bool isNearBottom = true;
+          if (_scrollController.hasClients) {
+            final pos = _scrollController.position;
+            isNearBottom = (pos.maxScrollExtent - pos.pixels) < 120.0;
+          }
+
+          setState(() {
+            if (title.isNotEmpty) {
+              _currentChatTitle = title;
+            }
+            _activeChatUpdatedRaw = updatedRaw;
+            _activeChatMessageCount = msgCount;
+            _messages
+              ..clear()
+              ..addAll(parsedMessages);
+          });
+
+          if (hadNewMessages && isNearBottom) {
+            _scrollToBottom();
+          }
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isSyncingActiveChat = false;
+    }
   }
 
   Future<void> _openPhoneChat(_PhoneChatSummary chat, {bool closeDrawer = false}) async {
@@ -551,7 +691,9 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       _stopStreaming();
     }
     setState(() {
-      _selectedChatId = chat.id;
+      _activeChatId = chat.id;
+      _activeChatUpdatedRaw = chat.updatedRaw;
+      _activeChatMessageCount = chat.messageCount;
       _currentChatTitle = chat.name;
       _activeSessionId = chat.id;
       _isLoadingChat = true;
@@ -575,12 +717,21 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
               : map;
           final title =
               (chatObj['name'] ?? chatObj['title'] ?? chat.name).toString().trim();
+          final updatedRaw =
+              (chatObj['updated'] ?? chatObj['created'] ?? chat.updatedRaw)
+                  .toString()
+                  .trim();
           final dynamic rawHistory =
               chatObj['history'] ?? map['history'] ?? map['messages'];
           final parsedMessages = _parseHistoryMessages(rawHistory);
+          final msgCount = (chatObj['messageCount'] as num?)?.toInt() ??
+              (chatObj['count'] as num?)?.toInt() ??
+              parsedMessages.length;
           if (!mounted) return;
           setState(() {
             _currentChatTitle = title.isEmpty ? chat.name : title;
+            _activeChatUpdatedRaw = updatedRaw;
+            _activeChatMessageCount = msgCount;
             _messages
               ..clear()
               ..addAll(parsedMessages);
@@ -598,6 +749,27 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       setState(() => _isLoadingChat = false);
       _showSnack('Could not load chat: $e');
     }
+  }
+
+  DateTime? _parseMessageTimestamp(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is DateTime) return raw;
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    if (raw is num) return DateTime.fromMillisecondsSinceEpoch(raw.toInt());
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return null;
+      final asInt = int.tryParse(trimmed);
+      if (asInt != null) {
+        return DateTime.fromMillisecondsSinceEpoch(asInt);
+      }
+      final asDouble = double.tryParse(trimmed);
+      if (asDouble != null && asDouble.isFinite) {
+        return DateTime.fromMillisecondsSinceEpoch(asDouble.toInt());
+      }
+      return DateTime.tryParse(trimmed);
+    }
+    return null;
   }
 
   List<_ChatMessage> _parseHistoryMessages(dynamic rawHistory) {
@@ -621,6 +793,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       final messageText =
           (m['message'] ?? m['content'] ?? '').toString();
       final thought = (m['thoughtProcess'] ??
+              m['thoughts'] ??
               m['reasoning_content'] ??
               m['thought'] ??
               '')
@@ -629,9 +802,15 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       final author = (m['author'] ?? (isUser ? 'You' : 'PAIOS'))
           .toString()
           .trim();
-      final timeRaw = m['time']?.toString();
+      final rawTime = m['time'] ?? m['timestamp'];
+      final timeRaw = rawTime?.toString();
+      final timestamp = _parseMessageTimestamp(rawTime);
+      final rawImageUrl =
+          (m['imageUrl'] ?? m['image_url'] ?? '').toString().trim();
 
-      if (messageText.isEmpty && thought.isEmpty) continue;
+      if (messageText.isEmpty && thought.isEmpty && rawImageUrl.isEmpty) {
+        continue;
+      }
       result.add(
         _ChatMessage(
           isUser: isUser,
@@ -639,6 +818,8 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
           thoughtProcess: thought,
           author: author.isEmpty ? (isUser ? 'You' : 'PAIOS') : author,
           timeRaw: timeRaw,
+          timestamp: timestamp,
+          imageUrl: rawImageUrl.isEmpty ? null : rawImageUrl,
         ),
       );
     }
@@ -653,7 +834,9 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       _stopStreaming();
     }
     setState(() {
-      _selectedChatId = null;
+      _activeChatId = null;
+      _activeChatUpdatedRaw = '';
+      _activeChatMessageCount = 0;
       _currentChatTitle = 'New Chat';
       _activeSessionId = _newSessionId();
       _messages.clear();
@@ -682,23 +865,25 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       _composerController.clear();
     }
 
+    final now = DateTime.now();
     final userMsg = _ChatMessage(
       isUser: true,
       text: text,
       author: 'You',
+      timestamp: now,
     );
     final assistantMsg = _ChatMessage(
       isUser: false,
       text: '',
       thoughtProcess: '',
       author: _selectedModel == 'paios-local' ? 'PAIOS' : _selectedModel,
+      timestamp: now,
       isStreaming: true,
     );
 
     setState(() {
       if (_messages.isEmpty && _currentChatTitle == 'New Chat') {
-        _currentChatTitle =
-            text.length > 36 ? '${text.substring(0, 36)}…' : text;
+        _currentChatTitle = text.replaceAll(RegExp(r'\s+'), ' ').trim();
       }
       _messages.add(userMsg);
       _messages.add(assistantMsg);
@@ -719,6 +904,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
 
     final client = http.Client();
     _activeStreamClient = client;
+    String? capturedChatId;
 
     try {
       final req = http.Request(
@@ -731,7 +917,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       req.body = jsonEncode(<String, dynamic>{
         'model': _selectedModel,
         'messages': payloadMessages,
-        'session_id': _activeSessionId,
+        'session_id': _activeChatId ?? _activeSessionId,
         'stream': true,
       });
 
@@ -763,7 +949,10 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
           !contentType.contains('text/event-stream')) {
         // Non-streaming JSON fallback.
         final bodyStr = await streamedResponse.stream.bytesToString();
-        _applyCompletionJson(bodyStr, assistantMsg);
+        final id = _applyCompletionJson(bodyStr, assistantMsg);
+        if (id != null && id.isNotEmpty) {
+          capturedChatId = id;
+        }
       } else {
         // SSE stream parsing.
         final rawBuffer = StringBuffer();
@@ -783,12 +972,19 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
           if (dataPayload == '[DONE]') {
             break;
           }
-          _applySsePayload(dataPayload, assistantMsg);
+          final id = _applySsePayload(dataPayload, assistantMsg);
+          if (id != null && id.isNotEmpty) {
+            capturedChatId = id;
+          }
         }
 
         // Fallback if server returned raw JSON without SSE content-type header.
         if (!sawSseData && rawBuffer.toString().trim().isNotEmpty) {
-          _applyCompletionJson(rawBuffer.toString().trim(), assistantMsg);
+          final id =
+              _applyCompletionJson(rawBuffer.toString().trim(), assistantMsg);
+          if (id != null && id.isNotEmpty) {
+            capturedChatId = id;
+          }
         }
       }
 
@@ -800,8 +996,16 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
             assistantMsg.text = '_No response returned._';
           }
           _isStreaming = false;
+          if (capturedChatId != null && capturedChatId.isNotEmpty) {
+            _activeChatId = capturedChatId;
+            _activeSessionId = capturedChatId;
+          }
         });
         _scrollToBottom();
+        final String? refreshId = _activeChatId;
+        if (refreshId != null && refreshId.isNotEmpty) {
+          unawaited(_refreshActiveChatSilently(refreshId));
+        }
         unawaited(_fetchChats());
         unawaited(_fetchHealth());
       }
@@ -828,14 +1032,24 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     }
   }
 
-  void _applySsePayload(String jsonStr, _ChatMessage target) {
+  String? _extractPaiosChatId(Map<dynamic, dynamic> decoded) {
+    final raw = decoded['paios_chat_id'] ??
+        decoded['chat_id'] ??
+        decoded['chatKey'];
+    if (raw == null) return null;
+    final trimmed = raw.toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  String? _applySsePayload(String jsonStr, _ChatMessage target) {
     try {
       final decoded = jsonDecode(jsonStr);
-      if (decoded is! Map) return;
+      if (decoded is! Map) return null;
+      final capturedId = _extractPaiosChatId(decoded);
       final choices = decoded['choices'];
-      if (choices is! List || choices.isEmpty) return;
+      if (choices is! List || choices.isEmpty) return capturedId;
       final first = choices.first;
-      if (first is! Map) return;
+      if (first is! Map) return capturedId;
 
       final delta = first['delta'];
       final message = first['message'];
@@ -871,19 +1085,22 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
         });
         _scrollToBottom();
       }
+      return capturedId;
     } catch (_) {
       // Ignore malformed/partial SSE keep-alive lines.
+      return null;
     }
   }
 
-  void _applyCompletionJson(String bodyStr, _ChatMessage target) {
+  String? _applyCompletionJson(String bodyStr, _ChatMessage target) {
     try {
       final decoded = jsonDecode(bodyStr);
-      if (decoded is! Map) return;
+      if (decoded is! Map) return null;
+      final capturedId = _extractPaiosChatId(decoded);
       final choices = decoded['choices'];
-      if (choices is! List || choices.isEmpty) return;
+      if (choices is! List || choices.isEmpty) return capturedId;
       final first = choices.first;
-      if (first is! Map) return;
+      if (first is! Map) return capturedId;
       final msg = first['message'];
       if (msg is Map) {
         final content = (msg['content'] ?? '').toString();
@@ -898,7 +1115,10 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
           });
         }
       }
-    } catch (_) {}
+      return capturedId;
+    } catch (_) {
+      return null;
+    }
   }
 
   void _scrollToBottom({bool immediate = false}) {
@@ -1181,7 +1401,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
                       itemCount: _chats.length,
                       itemBuilder: (context, index) {
                         final chat = _chats[index];
-                        final selected = chat.id == _selectedChatId;
+                        final selected = chat.id == _activeChatId;
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 2),
                           child: ListTile(
@@ -1445,17 +1665,20 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
               ? const Center(child: CircularProgressIndicator())
               : _messages.isEmpty
                   ? _buildEmptyState(theme)
-                  : SelectionArea(
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 20,
+                  : Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 860),
+                        child: ListView.builder(
+                          controller: _scrollController,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 16,
+                          ),
+                          itemCount: _messages.length,
+                          itemBuilder: (context, index) {
+                            return _buildMessageBubble(theme, _messages[index]);
+                          },
                         ),
-                        itemCount: _messages.length,
-                        itemBuilder: (context, index) {
-                          return _buildMessageBubble(theme, _messages[index]);
-                        },
                       ),
                     ),
         ),
@@ -1836,7 +2059,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        Text(
+                        SelectableText(
                           info.prettyPayload,
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontFamily: 'monospace',
@@ -1857,190 +2080,242 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     );
   }
 
+  String _resolveImageUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('data:')) {
+      return trimmed;
+    }
+    if (trimmed.startsWith('/')) {
+      return '$_baseUrl$trimmed';
+    }
+    return '$_baseUrl/$trimmed';
+  }
+
+  void _showFullScreenNetworkImage(String imageUrl) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (dialogContext) {
+        return Dialog.fullscreen(
+          backgroundColor: Colors.black87,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 5.0,
+                  child: Center(
+                    child: Image.network(
+                      imageUrl,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) {
+                        return const Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.broken_image_outlined,
+                              color: Colors.white70,
+                              size: 48,
+                            ),
+                            SizedBox(height: 10),
+                            Text(
+                              'Image unavailable',
+                              style: TextStyle(color: Colors.white70),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 16,
+                right: 16,
+                child: SafeArea(
+                  child: IconButton.filledTonal(
+                    icon: const Icon(Icons.close_rounded),
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildNetworkImageThumbnail(
+    ThemeData theme,
+    String imageUrl, {
+    required bool isUser,
+  }) {
+    final cs = theme.colorScheme;
+    final Color fallbackBg = isUser
+        ? cs.onSecondary.withValues(alpha: 0.12)
+        : cs.surfaceContainerHighest;
+    final Color fallbackFg =
+        isUser ? cs.onSecondary.withValues(alpha: 0.85) : cs.onSurfaceVariant;
+
+    return GestureDetector(
+      onTap: () => _showFullScreenNetworkImage(imageUrl),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              maxHeight: 220,
+              maxWidth: 320,
+            ),
+            child: Image.network(
+              imageUrl,
+              fit: BoxFit.cover,
+              loadingBuilder: (context, child, loadingProgress) {
+                if (loadingProgress == null) return child;
+                return Container(
+                  width: 180,
+                  height: 120,
+                  color: fallbackBg,
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: fallbackFg,
+                    ),
+                  ),
+                );
+              },
+              errorBuilder: (context, error, stackTrace) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: fallbackBg,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.broken_image_outlined,
+                        size: 18,
+                        color: fallbackFg,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Image unavailable',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: fallbackFg,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  MarkdownStyleSheet _buildAiMarkdownStyleSheet(
+    ThemeData theme, {
+    required bool isError,
+  }) {
+    final cs = theme.colorScheme;
+    final textColor = isError ? cs.error : cs.onSurface;
+    final codeStyle = (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      fontFamily: 'monospace',
+      fontSize: 12.5,
+      color: textColor,
+      backgroundColor: Colors.transparent,
+    );
+    return MarkdownStyleSheet.fromTheme(theme).copyWith(
+      p: theme.textTheme.bodyMedium?.copyWith(
+        color: textColor,
+        height: 1.45,
+      ),
+      a: TextStyle(
+        color: cs.primary,
+        decoration: TextDecoration.underline,
+        decorationColor: cs.primary,
+      ),
+      code: codeStyle,
+      codeblockPadding: const EdgeInsets.all(10),
+      codeblockDecoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: cs.outlineVariant.withValues(alpha: 0.35),
+        ),
+      ),
+      blockquotePadding:
+          const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      blockquoteDecoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
+        borderRadius: BorderRadius.circular(8),
+        border: Border(
+          left: BorderSide(color: cs.primary, width: 3),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMessageBubble(ThemeData theme, _ChatMessage msg) {
     final toolInfo = _detectToolMessage(msg);
     if (toolInfo != null) {
       return _buildToolChip(theme, msg, toolInfo);
     }
 
-    final cs = theme.colorScheme;
-    final isUser = msg.isUser;
+    final trimmedThought = msg.thoughtProcess.trim();
+    final hasThought = trimmedThought.isNotEmpty;
+    final waitingFirstToken = msg.isStreaming && msg.text.isEmpty;
+    final rawImageUrl = msg.imageUrl?.trim() ?? '';
+    final String? resolvedImageUrl =
+        rawImageUrl.isNotEmpty ? _resolveImageUrl(rawImageUrl) : null;
 
-    final bubbleColor = isUser
-        ? cs.primaryContainer
-        : (msg.isError ? cs.errorContainer : cs.surfaceContainerHigh);
-    final textColor = isUser
-        ? cs.onPrimaryContainer
-        : (msg.isError ? cs.onErrorContainer : cs.onSurface);
-
-    final borderRadius = BorderRadius.only(
-      topLeft: const Radius.circular(18),
-      topRight: const Radius.circular(18),
-      bottomLeft: Radius.circular(isUser ? 18 : 4),
-      bottomRight: Radius.circular(isUser ? 4 : 18),
+    final chatMessage = ChatMessage(
+      sender: msg.isUser ? 'User' : 'Gemini',
+      message: msg.text,
+      isUser: msg.isUser,
+      author: msg.author,
+      timestamp: msg.timestamp,
+      thoughts: hasThought ? trimmedThought : null,
+      isThinkingStreaming: msg.isStreaming && hasThought && msg.text.isEmpty,
+      isLoading: waitingFirstToken,
+      loadingLabel: waitingFirstToken ? 'Thinking…' : null,
     );
 
-    final mdSheet = MarkdownStyleSheet.fromTheme(theme).copyWith(
-      p: theme.textTheme.bodyMedium?.copyWith(
-        color: textColor,
-        height: 1.45,
-      ),
-      code: theme.textTheme.bodySmall?.copyWith(
-        fontFamily: 'monospace',
-        color: textColor,
-        backgroundColor: cs.surface.withValues(alpha: 0.45),
-      ),
-      codeblockDecoration: BoxDecoration(
-        color: cs.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
-      ),
+    final aiStyleSheet = _buildAiMarkdownStyleSheet(
+      theme,
+      isError: msg.isError,
     );
 
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Column(
-            crossAxisAlignment:
-                isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-            children: [
-              // Author label + copy button row
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      msg.author,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (!msg.isStreaming && msg.text.trim().isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: () {
-                          Clipboard.setData(ClipboardData(text: msg.text));
-                          _showSnack('Copied to clipboard');
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.all(3),
-                          child: Icon(
-                            Icons.copy_rounded,
-                            size: 14,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-
-              // Bubble body
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 11,
-                ),
-                decoration: BoxDecoration(
-                  color: bubbleColor,
-                  borderRadius: borderRadius,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (msg.thoughtProcess.trim().isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Theme(
-                          data: theme.copyWith(dividerColor: Colors.transparent),
-                          child: ExpansionTile(
-                            tilePadding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                            ),
-                            childrenPadding: const EdgeInsets.fromLTRB(
-                              10,
-                              0,
-                              10,
-                              8,
-                            ),
-                            visualDensity: VisualDensity.compact,
-                            collapsedBackgroundColor:
-                                cs.surface.withValues(alpha: 0.35),
-                            backgroundColor:
-                                cs.surface.withValues(alpha: 0.35),
-                            collapsedShape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            leading: Icon(
-                              Icons.psychology_rounded,
-                              size: 16,
-                              color: cs.onSurfaceVariant,
-                            ),
-                            title: Text(
-                              'Thought process',
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: cs.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            children: [
-                              Align(
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  msg.thoughtProcess.trim(),
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: cs.onSurfaceVariant,
-                                    height: 1.4,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    if (msg.text.isEmpty && msg.isStreaming)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: cs.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Thinking…',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      )
-                    else
-                      MarkdownBody(
-                        data: msg.isStreaming ? '${msg.text} ▍' : msg.text,
-                        selectable: true,
-                        styleSheet: mdSheet,
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: ChatMessageBubble(
+        showAvatar: false,
+        thoughtProcessLabel: 'Thought process',
+        thinkingInProgressLabel: 'Thinking…',
+        markdownStyleSheet: msg.isUser ? null : aiStyleSheet,
+        message: chatMessage,
+        customContent: resolvedImageUrl != null
+            ? _buildNetworkImageThumbnail(
+                theme,
+                resolvedImageUrl,
+                isUser: msg.isUser,
+              )
+            : null,
       ),
     );
   }
