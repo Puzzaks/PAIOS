@@ -8,7 +8,6 @@ import 'package:provider/provider.dart';
 
 import '../../engine.dart';
 import '../../services/local_ai_server.dart';
-import '../../services/toast_service.dart';
 
 /// Full-screen, OLED-friendly ambient lockscreen dashboard for the Local AI Server.
 ///
@@ -16,6 +15,8 @@ import '../../services/toast_service.dart';
 /// local OpenAI-compatible API and Web UI requests, with an optional screen
 /// dimming toggle to reduce OLED burn-in and power draw.
 class AmbientServerDashboardPage extends StatefulWidget {
+  static bool isOpen = false;
+
   const AmbientServerDashboardPage({super.key});
 
   @override
@@ -61,13 +62,19 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
   @override
   void initState() {
     super.initState();
+    AmbientServerDashboardPage.isOpen = true;
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 950),
     )..repeat(reverse: true);
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) {
-        setState(() => _now = DateTime.now());
+      final now = DateTime.now();
+      if (mounted &&
+          (now.minute != _now.minute ||
+              now.hour != _now.hour ||
+              now.day != _now.day)) {
+        setState(() => _now = now);
       }
     });
     _setAmbientServerMode(enabled: true, dimScreen: _dimmed);
@@ -75,6 +82,8 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
 
   @override
   void dispose() {
+    AmbientServerDashboardPage.isOpen = false;
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _clockTimer?.cancel();
     _pulseController.dispose();
     _setAmbientServerMode(enabled: false, dimScreen: false);
@@ -105,34 +114,15 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
     _setAmbientServerMode(enabled: true, dimScreen: _dimmed);
   }
 
-  Future<void> _copyUrl(BuildContext context, String value) async {
-    HapticFeedback.lightImpact();
-    await Clipboard.setData(ClipboardData(text: value));
-    if (!context.mounted) return;
-    await showAppToast('Copied: $value', context: context);
-  }
-
   String _twoDigits(int value) => value.toString().padLeft(2, '0');
 
   String _formattedClock(DateTime dt) =>
-      '${_twoDigits(dt.hour)}:${_twoDigits(dt.minute)}:${_twoDigits(dt.second)}';
+      '${_twoDigits(dt.hour)}:${_twoDigits(dt.minute)}';
 
   String _formattedDate(DateTime dt) {
     final weekday = _weekdays[(dt.weekday - 1).clamp(0, 6)];
     final month = _months[(dt.month - 1).clamp(0, 11)];
     return '$weekday, $month ${dt.day}, ${dt.year}';
-  }
-
-  String _webUiUrlFromApiUrl(String apiUrl) {
-    final uri = Uri.tryParse(apiUrl);
-    if (uri != null && uri.host.isNotEmpty) {
-      final portPart = uri.hasPort ? ':${uri.port}' : '';
-      return '${uri.scheme}://${uri.host}$portPart/';
-    }
-    if (apiUrl.endsWith('/v1')) {
-      return '${apiUrl.substring(0, apiUrl.length - 3)}/';
-    }
-    return apiUrl.endsWith('/') ? apiUrl : '$apiUrl/';
   }
 
   IconData _iconForClientLabel(String label) {
@@ -290,64 +280,6 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
     );
   }
 
-  Widget _buildUrlRow(
-    BuildContext context, {
-    required IconData icon,
-    required String tag,
-    required String url,
-    required Color accentColor,
-  }) {
-    return Material(
-      color: const Color(0xFF141414),
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => _copyUrl(context, url),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              Icon(icon, size: 18, color: accentColor),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      tag,
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      url,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontFamily: 'monospace',
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Icon(
-                Icons.copy_rounded,
-                size: 18,
-                color: accentColor,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final seedColor = Theme.of(context).colorScheme.primary;
@@ -377,11 +309,6 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                 final String activeModelId = server.activeVariantModelId;
                 final List<LocalServerClientInfo> clients =
                     server.recentClients;
-                final List<String> apiUrls = engine.localServerUrls.isNotEmpty
-                    ? engine.localServerUrls
-                    : <String>[
-                        'http://127.0.0.1:${engine.localServerPort}/v1',
-                      ];
                 final double? lastSpeed = server.lastTokensPerSec;
                 final String endpoint =
                     server.activeRequestEndpoint ?? '/v1/chat/completions';
@@ -734,64 +661,6 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                       ),
                                     ],
                                   ),
-
-                                const SizedBox(height: 14),
-
-                                // Web UI & API URLs Card
-                                Container(
-                                  padding: const EdgeInsets.all(16),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF0E0E0E),
-                                    borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(
-                                      color: const Color(0xFF1F1F1F),
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      const Row(
-                                        children: [
-                                          Icon(
-                                            Icons.lan_rounded,
-                                            size: 16,
-                                            color: Colors.white70,
-                                          ),
-                                          SizedBox(width: 8),
-                                          Text(
-                                            'Web UI & API URLs (tap to copy)',
-                                            style: TextStyle(
-                                              color: Colors.white70,
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                              letterSpacing: 0.3,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 12),
-                                      for (int i = 0; i < apiUrls.length; i++) ...[
-                                        if (i > 0) const SizedBox(height: 10),
-                                        _buildUrlRow(
-                                          context,
-                                          icon: Icons.public_rounded,
-                                          tag: 'Web UI',
-                                          url: _webUiUrlFromApiUrl(apiUrls[i]),
-                                          accentColor: const Color(0xFF4ADE80),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        _buildUrlRow(
-                                          context,
-                                          icon: Icons.api_rounded,
-                                          tag: 'OpenAI API',
-                                          url: apiUrls[i],
-                                          accentColor: darkScheme.primary,
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
 
                                 const SizedBox(height: 14),
 

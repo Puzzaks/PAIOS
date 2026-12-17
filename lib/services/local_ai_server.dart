@@ -653,6 +653,10 @@ class PaiosLocalAiServer {
     final normalizedPath = path.isEmpty ? '/' : path;
     final method = request.method.toUpperCase();
 
+    if (_shouldTriggerExternalClientCallback(method, normalizedPath, request)) {
+      engine.onExternalClientConnected?.call();
+    }
+
     try {
       if (method == 'GET' &&
           (normalizedPath == '/health' ||
@@ -749,6 +753,35 @@ class PaiosLocalAiServer {
     }
   }
 
+  bool _shouldTriggerExternalClientCallback(
+    String method,
+    String normalizedPath,
+    HttpRequest request,
+  ) {
+    if (!engine.localServerAutoDashboard) return false;
+    final isHealthPoll = method == 'GET' &&
+        (normalizedPath == '/health' ||
+            normalizedPath == '/paios/v1/status' ||
+            normalizedPath == '/v1/status');
+    if (isHealthPoll) return false;
+
+    if (method == 'GET' &&
+        (normalizedPath == '/' ||
+            normalizedPath == '/index.html' ||
+            normalizedPath == '/paios/v1/chats')) {
+      return true;
+    }
+    if (method == 'POST' &&
+        (normalizedPath == '/v1/chat/completions' ||
+            normalizedPath == '/chat/completions' ||
+            normalizedPath == '/v1/completions' ||
+            normalizedPath == '/completions')) {
+      return true;
+    }
+    final paiosClient = request.headers.value('x-paios-client')?.trim() ?? '';
+    return paiosClient.isNotEmpty;
+  }
+
   String _resolveActiveVariantModelId() {
     if (engine.isDemoMode) {
       return 'paios-demo-sim';
@@ -763,6 +796,7 @@ class PaiosLocalAiServer {
 
   Future<void> _handleStatus(HttpRequest request) async {
     final activeTools = engine.activePromptToolsForServer;
+    final theme = engine.themeSnapshot;
     await _sendJson(
       request.response,
       HttpStatus.ok,
@@ -772,6 +806,9 @@ class PaiosLocalAiServer {
         'port': port,
         'allowLan': _allowLan,
         'webUiEnabled': _webUiEnabled,
+        'autoDashboard': engine.localServerAutoDashboard,
+        'activeModelName': activeVariantModelId,
+        if (theme != null) 'theme': theme,
         'urls': urls,
         'isAvailable': engine.isAvailable,
         'isInitialized': engine.isInitialized,

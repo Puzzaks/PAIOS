@@ -384,6 +384,9 @@ class AIEngine with md.ChangeNotifier {
   late final PaiosLocalAiServer _localAiServer =
       PaiosLocalAiServer(engine: this);
   bool _localServerEnabled = kDebugMode && !isFlutterTestHost;
+  bool _localServerAutoDashboard = true;
+  Map<String, dynamic>? _themeSnapshot;
+  VoidCallback? onExternalClientConnected;
   String _lastRawUntrimmedText = "";
   PaiosTurnTraceCollector? _activeTurnTraceCollector;
 
@@ -392,12 +395,41 @@ class AIEngine with md.ChangeNotifier {
 
   PaiosLocalAiServer get localAiServer => _localAiServer;
   bool get localServerEnabled => _localServerEnabled;
+  bool get localServerAutoDashboard => _localServerAutoDashboard;
+  Map<String, dynamic>? get themeSnapshot => _themeSnapshot;
   bool get localServerRunning => _localAiServer.isRunning;
   int get localServerPort => _localAiServer.port;
   bool get localServerAllowLan => _localAiServer.allowLan;
   int get localServerRequestsServed => _localAiServer.requestsServed;
   List<String> get localServerUrls => _localAiServer.urls;
   String? get localServerLastError => _localAiServer.lastError;
+
+  static String _colorToHex(md.Color color) =>
+      '#${color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase()}';
+
+  void updateThemeSnapshot(md.ColorScheme scheme) {
+    _themeSnapshot = <String, dynamic>{
+      'brightness': scheme.brightness == md.Brightness.dark ? 'dark' : 'light',
+      'primary': _colorToHex(scheme.primary),
+      'onPrimary': _colorToHex(scheme.onPrimary),
+      'primaryContainer': _colorToHex(scheme.primaryContainer),
+      'onPrimaryContainer': _colorToHex(scheme.onPrimaryContainer),
+      'secondary': _colorToHex(scheme.secondary),
+      'onSecondary': _colorToHex(scheme.onSecondary),
+      'secondaryContainer': _colorToHex(scheme.secondaryContainer),
+      'onSecondaryContainer': _colorToHex(scheme.onSecondaryContainer),
+      'tertiary': _colorToHex(scheme.tertiary),
+      'onTertiary': _colorToHex(scheme.onTertiary),
+      'surface': _colorToHex(scheme.surface),
+      'surfaceContainer': _colorToHex(scheme.surfaceContainer),
+      'surfaceContainerHigh': _colorToHex(scheme.surfaceContainerHigh),
+      'onSurface': _colorToHex(scheme.onSurface),
+      'onSurfaceVariant': _colorToHex(scheme.onSurfaceVariant),
+      'outlineVariant': _colorToHex(scheme.outlineVariant),
+      'error': _colorToHex(scheme.error),
+      'onError': _colorToHex(scheme.onError),
+    };
+  }
 
   List<Map<String, dynamic>> get activePromptToolsForServer =>
       _collectActivePromptTools()
@@ -437,6 +469,8 @@ class AIEngine with md.ChangeNotifier {
     final savedAllowLan =
         _readLocalServerSetting<bool>('local_server_allow_lan') ?? false;
     final savedEnabled = _readLocalServerSetting<bool>('local_server_enabled');
+    _localServerAutoDashboard =
+        _readLocalServerSetting<bool>('local_server_auto_dashboard') ?? true;
     _localServerEnabled = savedEnabled ?? (kDebugMode && !isFlutterTestHost);
     await _localAiServer.refreshLanUrls();
     if (_localServerEnabled && !isFlutterTestHost) {
@@ -445,6 +479,12 @@ class AIEngine with md.ChangeNotifier {
         allowLanOverride: savedAllowLan,
       );
     }
+    notifyListeners();
+  }
+
+  Future<void> setLocalServerAutoDashboard(bool value) async {
+    _localServerAutoDashboard = value;
+    _persistLocalServerSetting('local_server_auto_dashboard', value);
     notifyListeners();
   }
 

@@ -8,7 +8,6 @@ import '../../parts/translator.dart';
 import '../../services/local_ai_server.dart';
 import '../../services/toast_service.dart';
 import '../support/elements.dart';
-import 'ambient_server_dashboard.dart';
 
 class LocalServerSettingsPage extends StatefulWidget {
   final bool embedded;
@@ -163,15 +162,6 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
       return '${apiUrl.substring(0, apiUrl.length - 3)}/';
     }
     return apiUrl.endsWith('/') ? apiUrl : '$apiUrl/';
-  }
-
-  void _openAmbientDashboard(BuildContext context) {
-    HapticFeedback.lightImpact();
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const AmbientServerDashboardPage(),
-      ),
-    );
   }
 
   Widget _buildMetricPill(
@@ -633,46 +623,6 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
     );
   }
 
-  Widget _buildForegroundNoteFooter(BuildContext context, Dictionary dict) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              Icons.info_outline_rounded,
-              size: 18,
-              color: scheme.onSurfaceVariant,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                _tr(
-                  dict,
-                  'local_server_foreground_note',
-                  'Android AICore requires PAIOS to stay in the foreground while serving local API requests.',
-                ),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  height: 1.35,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final cards = Cards(context: context);
@@ -727,70 +677,50 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
                 },
               ),
               if (engine.localServerEnabled) ...[
-                InkWell(
-                  onTap: () => _openAmbientDashboard(context),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 14,
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: scheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Icon(
-                            Icons.nights_stay_rounded,
-                            color: scheme.onPrimaryContainer,
-                            size: 22,
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _tr(
-                                  dict,
-                                  'local_server_ambient_dashboard',
-                                  'Ambient Lockscreen Dashboard',
-                                ),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 17,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                _tr(
-                                  dict,
-                                  'local_server_ambient_dashboard_desc',
-                                  'Keep PAIOS awake & visible on lockscreen with live OLED status while serving',
-                                ),
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
-                                    ?.copyWith(
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Icon(
-                          Icons.open_in_full_rounded,
-                          size: 20,
-                          color: scheme.primary,
-                        ),
-                      ],
-                    ),
+                CardContents.turn(
+                  title: _tr(
+                    dict,
+                    'local_server_auto_dashboard',
+                    'Auto-open Ambient Dashboard',
                   ),
+                  subtitle: _tr(
+                    dict,
+                    'local_server_auto_dashboard_desc',
+                    'Automatically enter fullscreen OLED lockscreen mode when PAIOS Web or an IDE connects',
+                  ),
+                  value: engine.localServerAutoDashboard,
+                  action: () async {
+                    HapticFeedback.lightImpact();
+                    await engine.setLocalServerAutoDashboard(
+                      !engine.localServerAutoDashboard,
+                    );
+                  },
+                  switcher: (val) async {
+                    HapticFeedback.lightImpact();
+                    await engine.setLocalServerAutoDashboard(val);
+                  },
+                ),
+                CardContents.turn(
+                  title: _tr(
+                    dict,
+                    'local_server_serve_web_ui',
+                    'Serve Web UI',
+                  ),
+                  subtitle: _tr(
+                    dict,
+                    'local_server_serve_web_ui_desc',
+                    'Serve the built-in PAIOS Web UI at / alongside the OpenAI API',
+                  ),
+                  value: engine.localAiServer.webUiEnabled,
+                  action: () {
+                    HapticFeedback.lightImpact();
+                    engine.localAiServer.webUiEnabled =
+                        !engine.localAiServer.webUiEnabled;
+                  },
+                  switcher: (val) {
+                    HapticFeedback.lightImpact();
+                    engine.localAiServer.webUiEnabled = val;
+                  },
                 ),
                 CardContents.turn(
                   title: _tr(
@@ -872,23 +802,24 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
                 context: context,
               ),
               cards.cardGroup([
-                ...engine.localServerUrls.map((url) {
-                  final webUiUrl = _webUiUrlFromApiUrl(url);
-                  return CardContents.tap(
-                    title: _tr(
-                      dict,
-                      'local_server_web_ui',
-                      'Web UI (Open in Browser)',
-                    ),
-                    subtitle: webUiUrl,
-                    trailing: Icon(
-                      Icons.public_rounded,
-                      size: 20,
-                      color: scheme.primary,
-                    ),
-                    action: () => _copyToClipboard(context, dict, webUiUrl),
-                  );
-                }),
+                if (engine.localAiServer.webUiEnabled)
+                  ...engine.localServerUrls.map((url) {
+                    final webUiUrl = _webUiUrlFromApiUrl(url);
+                    return CardContents.tap(
+                      title: _tr(
+                        dict,
+                        'local_server_web_ui',
+                        'Web UI (Open in Browser)',
+                      ),
+                      subtitle: webUiUrl,
+                      trailing: Icon(
+                        Icons.public_rounded,
+                        size: 20,
+                        color: scheme.primary,
+                      ),
+                      action: () => _copyToClipboard(context, dict, webUiUrl),
+                    );
+                  }),
                 ...engine.localServerUrls.map(
                   (url) => CardContents.tap(
                     title: _tr(dict, 'local_server_endpoint', 'OpenAI Base URL'),
@@ -935,7 +866,16 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
             ],
 
             // 4. Foreground Requirement Footer
-            _buildForegroundNoteFooter(context, dict),
+            text.info(
+              title: _tr(
+                dict,
+                'local_server_foreground_note',
+                'Android AICore requires PAIOS to stay in the foreground while serving local API requests.',
+              ),
+              subtitle: '',
+              action: () {},
+              context: context,
+            ),
           ],
         );
       },

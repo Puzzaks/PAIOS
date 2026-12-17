@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -22,25 +21,127 @@ class PaiosWebApp extends StatefulWidget {
 
 class _PaiosWebAppState extends State<PaiosWebApp> {
   ThemeMode _themeMode = ThemeMode.dark;
+  bool _hasUserToggledTheme = false;
+  bool _hasSyncedInitialBrightness = false;
+  String _lastThemeSignature = '';
+  ColorScheme? _syncedLightScheme;
+  ColorScheme? _syncedDarkScheme;
 
   void _toggleTheme() {
     setState(() {
+      _hasUserToggledTheme = true;
       _themeMode =
           _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
     });
   }
 
+  Color? _parseHexColor(dynamic value) {
+    if (value == null) return null;
+    var raw = value.toString().trim();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('#')) {
+      raw = raw.substring(1);
+    } else if (raw.startsWith('0x') || raw.startsWith('0X')) {
+      raw = raw.substring(2);
+    }
+    if (raw.length == 6) {
+      raw = 'FF$raw';
+    }
+    if (raw.length != 8) return null;
+    final parsed = int.tryParse(raw, radix: 16);
+    if (parsed == null) return null;
+    return Color(parsed);
+  }
+
+  ColorScheme _buildSchemeFromPhoneTheme(
+    Map<String, dynamic> themeMap,
+    Brightness brightness,
+  ) {
+    final primary = _parseHexColor(themeMap['primary']);
+    final fallbackSeed = brightness == Brightness.dark
+        ? const Color(0xFF7C83FF)
+        : const Color(0xFF4F46E5);
+
+    final base = ColorScheme.fromSeed(
+      seedColor: primary ?? fallbackSeed,
+      brightness: brightness,
+    );
+
+    return base.copyWith(
+      primary: primary,
+      onPrimary: _parseHexColor(themeMap['onPrimary']),
+      primaryContainer: _parseHexColor(themeMap['primaryContainer']),
+      onPrimaryContainer: _parseHexColor(themeMap['onPrimaryContainer']),
+      secondary: _parseHexColor(themeMap['secondary']),
+      onSecondary: _parseHexColor(themeMap['onSecondary']),
+      secondaryContainer: _parseHexColor(themeMap['secondaryContainer']),
+      onSecondaryContainer: _parseHexColor(themeMap['onSecondaryContainer']),
+      tertiary: _parseHexColor(themeMap['tertiary']),
+      onTertiary: _parseHexColor(themeMap['onTertiary']),
+      surface: _parseHexColor(themeMap['surface']),
+      surfaceContainer: _parseHexColor(themeMap['surfaceContainer']),
+      surfaceContainerHigh: _parseHexColor(themeMap['surfaceContainerHigh']),
+      onSurface: _parseHexColor(themeMap['onSurface']),
+      onSurfaceVariant: _parseHexColor(themeMap['onSurfaceVariant']),
+      outlineVariant: _parseHexColor(themeMap['outlineVariant']),
+      error: _parseHexColor(themeMap['error']),
+      onError: _parseHexColor(themeMap['onError']),
+    );
+  }
+
+  void _applyPhoneTheme(Map<String, dynamic> themeMap) {
+    final signature = jsonEncode(themeMap);
+    if (signature == _lastThemeSignature && _hasSyncedInitialBrightness) {
+      return;
+    }
+
+    final brightnessStr =
+        (themeMap['brightness'] ?? '').toString().trim().toLowerCase();
+    final phoneBrightness =
+        brightnessStr == 'light' ? Brightness.light : Brightness.dark;
+    final phoneScheme = _buildSchemeFromPhoneTheme(themeMap, phoneBrightness);
+    final seed = phoneScheme.primary;
+
+    setState(() {
+      _lastThemeSignature = signature;
+      if (phoneBrightness == Brightness.light) {
+        _syncedLightScheme = phoneScheme;
+        _syncedDarkScheme ??= ColorScheme.fromSeed(
+          seedColor: seed,
+          brightness: Brightness.dark,
+        );
+      } else {
+        _syncedDarkScheme = phoneScheme;
+        _syncedLightScheme ??= ColorScheme.fromSeed(
+          seedColor: seed,
+          brightness: Brightness.light,
+        );
+      }
+
+      if (!_hasSyncedInitialBrightness) {
+        _hasSyncedInitialBrightness = true;
+        if (!_hasUserToggledTheme) {
+          _themeMode = phoneBrightness == Brightness.light
+              ? ThemeMode.light
+              : ThemeMode.dark;
+        }
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final darkScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF7C83FF),
-      brightness: Brightness.dark,
-      surface: const Color(0xFF121212),
-    );
-    final lightScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF4F46E5),
-      brightness: Brightness.light,
-    );
+    final darkScheme = _syncedDarkScheme ??
+        ColorScheme.fromSeed(
+          seedColor: const Color(0xFF7C83FF),
+          brightness: Brightness.dark,
+          surface: const Color(0xFF121212),
+        );
+    final lightScheme = _syncedLightScheme ??
+        ColorScheme.fromSeed(
+          seedColor: const Color(0xFF4F46E5),
+          brightness: Brightness.light,
+        );
 
     return MaterialApp(
       title: 'PAIOS — Local AI',
@@ -54,11 +155,12 @@ class _PaiosWebAppState extends State<PaiosWebApp> {
       darkTheme: ThemeData(
         useMaterial3: true,
         colorScheme: darkScheme,
-        scaffoldBackgroundColor: const Color(0xFF121212),
+        scaffoldBackgroundColor: darkScheme.surface,
       ),
       home: PaiosWebHomePage(
         isDarkMode: _themeMode == ThemeMode.dark,
         onToggleTheme: _toggleTheme,
+        onThemeSynced: _applyPhoneTheme,
       ),
     );
   }
@@ -119,14 +221,32 @@ class _ChatMessage {
   });
 }
 
+enum _ToolMessageKind { toolCall, toolResult, toolError }
+
+class _ToolMessageInfo {
+  final _ToolMessageKind kind;
+  final String title;
+  final String? badge;
+  final String prettyPayload;
+
+  const _ToolMessageInfo({
+    required this.kind,
+    required this.title,
+    this.badge,
+    required this.prettyPayload,
+  });
+}
+
 class PaiosWebHomePage extends StatefulWidget {
   final bool isDarkMode;
   final VoidCallback onToggleTheme;
+  final ValueChanged<Map<String, dynamic>> onThemeSynced;
 
   const PaiosWebHomePage({
     super.key,
     required this.isDarkMode,
     required this.onToggleTheme,
+    required this.onThemeSynced,
   });
 
   @override
@@ -140,7 +260,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     'X-PAIOS-Client': 'PAIOS Web UI',
   };
 
-  late String _baseUrl;
+  late final String _baseUrl;
   _ServerHealth _health = _ServerHealth.offline;
   List<String> _models = <String>['paios-local'];
   String _selectedModel = 'paios-local';
@@ -153,6 +273,10 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
   bool _isRefreshing = false;
   bool _isLoadingChat = false;
   bool _isStreaming = false;
+  bool _isDisconnected = false;
+  bool _isHealthPollInFlight = false;
+  int _consecutiveHealthFailures = 0;
+  Timer? _heartbeatTimer;
   http.Client? _activeStreamClient;
 
   final TextEditingController _composerController = TextEditingController();
@@ -167,10 +291,15 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     _activeSessionId = _newSessionId();
     _composerFocusNode = FocusNode(onKeyEvent: _handleComposerKeyEvent);
     _refreshAll();
+    _heartbeatTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _fetchHealth(isHeartbeat: true),
+    );
   }
 
   @override
   void dispose() {
+    _heartbeatTimer?.cancel();
     _activeStreamClient?.close();
     _composerController.dispose();
     _scrollController.dispose();
@@ -181,9 +310,10 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
   String _detectDefaultBaseUrl() {
     try {
       final base = Uri.base;
-      if (kIsWeb &&
-          (base.scheme == 'http' || base.scheme == 'https') &&
-          base.host.isNotEmpty) {
+      if (base.scheme == 'file') {
+        return 'http://127.0.0.1:11435';
+      }
+      if (base.hasScheme && base.host.isNotEmpty) {
         return _normalizeBaseUrl(base.origin);
       }
     } catch (_) {}
@@ -229,47 +359,98 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     }
   }
 
-  Future<void> _fetchHealth() async {
+  String _extractModelName(Map<String, dynamic> map) {
+    final activeModelName = map['activeModelName'];
+    if (activeModelName is String && activeModelName.trim().isNotEmpty) {
+      return activeModelName.trim();
+    }
+
+    final modelInfo = map['modelInfo'];
+    if (modelInfo is Map) {
+      final candidate = modelInfo['name'] ??
+          modelInfo['variant'] ??
+          modelInfo['model'] ??
+          modelInfo['status'];
+      if (candidate != null && candidate.toString().trim().isNotEmpty) {
+        return candidate.toString().trim();
+      }
+    } else if (modelInfo is String && modelInfo.trim().isNotEmpty) {
+      return modelInfo.trim();
+    }
+
+    final fallback = map['model'] ?? map['activeModel'];
+    if (fallback is String && fallback.trim().isNotEmpty) {
+      return fallback.trim();
+    }
+    return '';
+  }
+
+  Future<void> _fetchHealth({bool isHeartbeat = false}) async {
+    if (isHeartbeat && _isHealthPollInFlight) return;
+    _isHealthPollInFlight = true;
+    bool hadConnectionError = false;
     try {
       final resp = await http
           .get(
             Uri.parse('$_baseUrl/health'),
             headers: _clientHeaders,
           )
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 4));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final decoded = jsonDecode(resp.body);
         if (decoded is Map) {
           final map = Map<String, dynamic>.from(decoded);
           final online = map['running'] == true || map['ok'] == true;
-          final modelInfo = (map['modelInfo'] ??
-                  map['model'] ??
-                  map['activeModel'] ??
-                  '')
-              .toString()
-              .trim();
+          final modelName = _extractModelName(map);
           final isDemo = map['isDemoMode'] == true;
           final isGen = map['isGenerating'] == true;
           final toolsCount = (map['activeToolsCount'] as num?)?.toInt() ?? 0;
           final requestsServed = (map['requestsServed'] as num?)?.toInt() ?? 0;
+          final rawTheme = map['theme'];
+          if (rawTheme is Map) {
+            widget.onThemeSynced(Map<String, dynamic>.from(rawTheme));
+          }
+
           if (!mounted) return;
+          final wasDisconnected = _isDisconnected;
           setState(() {
+            _consecutiveHealthFailures = 0;
+            _isDisconnected = false;
             _health = _ServerHealth(
               online: online,
-              modelName: modelInfo,
+              modelName: modelName,
               isDemoMode: isDemo,
               isGenerating: isGen,
               activeToolsCount: toolsCount,
               requestsServed: requestsServed,
             );
           });
+          if (wasDisconnected && online) {
+            unawaited(_fetchModels());
+            unawaited(_fetchChats());
+          }
           return;
         }
       }
-    } catch (_) {}
-    if (mounted) {
-      setState(() => _health = _ServerHealth.offline);
+    } catch (_) {
+      hadConnectionError = true;
+    } finally {
+      _isHealthPollInFlight = false;
     }
+
+    if (mounted) {
+      setState(() {
+        _consecutiveHealthFailures += 1;
+        if (hadConnectionError || _consecutiveHealthFailures >= 2) {
+          _isDisconnected = true;
+        }
+        _health = _ServerHealth.offline;
+      });
+    }
+  }
+
+  Future<void> _reconnect() async {
+    await _refreshAll();
   }
 
   Future<void> _fetchModels() async {
@@ -749,55 +930,6 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
       );
   }
 
-  Future<void> _openServerSettingsDialog() async {
-    final controller = TextEditingController(text: _baseUrl);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('PAIOS Server URL'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Point to your phone\'s PaiosLocalAiServer address (default port 11435).',
-              style: Theme.of(ctx).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Server Base URL',
-                hintText: 'http://192.168.1.42:11435',
-                border: OutlineInputBorder(),
-              ),
-              onSubmitted: (val) => Navigator.of(ctx).pop(val),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(controller.text),
-            child: const Text('Connect'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-
-    if (result != null && result.trim().isNotEmpty) {
-      setState(() {
-        _baseUrl = _normalizeBaseUrl(result);
-      });
-      await _refreshAll();
-    }
-  }
-
   String _formatChatSubtitle(_PhoneChatSummary chat) {
     final parts = <String>[];
     if (chat.messageCount > 0) {
@@ -910,11 +1042,6 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh_rounded, size: 20),
-                  ),
-                  IconButton(
-                    tooltip: 'Server URL settings',
-                    onPressed: _openServerSettingsDialog,
-                    icon: const Icon(Icons.settings_rounded, size: 20),
                   ),
                 ],
               ),
@@ -1306,14 +1433,11 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
                   size: 20,
                 ),
               ),
-              IconButton(
-                tooltip: 'Server URL',
-                onPressed: _openServerSettingsDialog,
-                icon: const Icon(Icons.dns_rounded, size: 20),
-              ),
             ],
           ),
         ),
+
+        if (_isDisconnected) _buildDisconnectedBanner(theme),
 
         // Messages area
         Expanded(
@@ -1382,7 +1506,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
               Text(
                 _health.online
                     ? 'Connected to your phone on $_baseUrl using $_selectedModel.'
-                    : 'Server appears offline at $_baseUrl. Check your phone or edit the Server URL.',
+                    : 'Server appears offline at $_baseUrl. Reopen PAIOS on your phone or check your connection.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: cs.onSurfaceVariant,
@@ -1411,7 +1535,334 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     );
   }
 
+  Widget _buildDisconnectedBanner(ThemeData theme) {
+    final cs = theme.colorScheme;
+    return Material(
+      color: cs.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              Icons.cloud_off_rounded,
+              size: 18,
+              color: cs.onErrorContainer,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Disconnected from PAIOS — reopen PAIOS on your phone or check your connection',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onErrorContainer,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.tonal(
+              onPressed: _isRefreshing ? null : _reconnect,
+              style: FilledButton.styleFrom(
+                backgroundColor: cs.error,
+                foregroundColor: cs.onError,
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+              ),
+              child: const Text('Reconnect'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  _ToolMessageInfo? _detectToolMessage(_ChatMessage msg) {
+    final trimmed = msg.text.trim();
+    if (trimmed.isEmpty) return null;
+
+    final upper = trimmed.toUpperCase();
+    if (upper.startsWith('[TOOL RESULT:') || upper.startsWith('[TOOL ERROR:')) {
+      final isError = upper.startsWith('[TOOL ERROR:');
+      final prefixLen = isError ? '[TOOL ERROR:'.length : '[TOOL RESULT:'.length;
+      final rest = trimmed.substring(prefixLen).trim();
+
+      String title = isError ? 'Tool Error' : 'Tool Result';
+      String payload = rest;
+
+      final firstBracket = rest.indexOf(']');
+      if (firstBracket >= 0) {
+        final headerPart = rest.substring(0, firstBracket).trim();
+        final afterBracket = rest.substring(firstBracket + 1).trim();
+        if (headerPart.isNotEmpty &&
+            headerPart.length <= 48 &&
+            !headerPart.contains('{') &&
+            !headerPart.contains('\n')) {
+          title = '$title · $headerPart';
+          payload = afterBracket.isNotEmpty ? afterBracket : headerPart;
+        } else if (rest.endsWith(']') && afterBracket.isEmpty) {
+          payload = rest.substring(0, rest.length - 1).trim();
+        }
+      }
+
+      final pretty = _tryPrettyPrintJson(payload.isEmpty ? trimmed : payload);
+      return _ToolMessageInfo(
+        kind: isError
+            ? _ToolMessageKind.toolError
+            : _ToolMessageKind.toolResult,
+        title: title,
+        badge: isError ? 'ERROR' : 'RESULT',
+        prettyPayload: pretty,
+      );
+    }
+
+    String jsonCandidate = trimmed;
+    if (jsonCandidate.startsWith('```')) {
+      final fenceMatch = RegExp(
+        r'^```(?:json)?\s*([\s\S]*?)\s*```$',
+        caseSensitive: false,
+      ).firstMatch(jsonCandidate);
+      if (fenceMatch != null) {
+        jsonCandidate = (fenceMatch.group(1) ?? '').trim();
+      }
+    }
+
+    if (jsonCandidate.startsWith('{') && jsonCandidate.endsWith('}')) {
+      try {
+        final decoded = jsonDecode(jsonCandidate);
+        if (decoded is Map &&
+            (decoded.containsKey('tool') || decoded.containsKey('action'))) {
+          final toolName = (decoded['tool'] ?? decoded['action'] ?? '')
+              .toString()
+              .trim();
+          final appName = (decoded['app'] ?? '').toString().trim();
+          final title = toolName.isNotEmpty ? toolName : 'Tool Call';
+          final pretty = const JsonEncoder.withIndent('  ').convert(decoded);
+          return _ToolMessageInfo(
+            kind: _ToolMessageKind.toolCall,
+            title: title,
+            badge: appName.isNotEmpty ? appName : 'TOOL',
+            prettyPayload: pretty,
+          );
+        }
+      } catch (_) {}
+    }
+
+    return null;
+  }
+
+  String _tryPrettyPrintJson(String raw) {
+    final trimmed = raw.trim();
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        return const JsonEncoder.withIndent('  ').convert(decoded);
+      } catch (_) {}
+    }
+    return trimmed;
+  }
+
+  Widget _buildToolChip(
+    ThemeData theme,
+    _ChatMessage msg,
+    _ToolMessageInfo info,
+  ) {
+    final cs = theme.colorScheme;
+    final isError = info.kind == _ToolMessageKind.toolError;
+    final isCall = info.kind == _ToolMessageKind.toolCall;
+
+    final IconData icon = isError
+        ? Icons.error_outline_rounded
+        : (isCall ? Icons.build_rounded : Icons.terminal_rounded);
+    final Color accentColor = isError
+        ? cs.error
+        : (isCall ? cs.primary : cs.tertiary);
+    final Color bgColor = isError
+        ? cs.errorContainer.withValues(alpha: 0.45)
+        : cs.surfaceContainerHigh;
+    final Color borderColor = isError
+        ? cs.error.withValues(alpha: 0.45)
+        : cs.outlineVariant.withValues(alpha: 0.55);
+    final Color badgeBg = isError
+        ? cs.errorContainer
+        : (isCall ? cs.primaryContainer : cs.secondaryContainer);
+    final Color badgeFg = isError
+        ? cs.onErrorContainer
+        : (isCall ? cs.onPrimaryContainer : cs.onSecondaryContainer);
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Container(
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: borderColor),
+            ),
+            child: Theme(
+              data: theme.copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                initiallyExpanded: false,
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                tilePadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 0,
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                collapsedShape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                leading: Icon(icon, size: 17, color: accentColor),
+                title: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        info.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontFamily: isCall ? 'monospace' : null,
+                          fontWeight: FontWeight.w600,
+                          color: isError ? cs.onErrorContainer : cs.onSurface,
+                        ),
+                      ),
+                    ),
+                    if (info.badge != null && info.badge!.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          info.badge!,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: badgeFg,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                children: [
+                  if (msg.thoughtProcess.trim().isNotEmpty) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          msg.thoughtProcess.trim(),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerLowest,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              isCall ? 'PAYLOAD' : 'OUTPUT',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.6,
+                                fontSize: 10,
+                              ),
+                            ),
+                            const Spacer(),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: info.prettyPayload),
+                                );
+                                _showSnack('Copied to clipboard');
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.copy_rounded,
+                                      size: 13,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Copy',
+                                      style: theme.textTheme.labelSmall
+                                          ?.copyWith(
+                                        color: cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          info.prettyPayload,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            height: 1.4,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMessageBubble(ThemeData theme, _ChatMessage msg) {
+    final toolInfo = _detectToolMessage(msg);
+    if (toolInfo != null) {
+      return _buildToolChip(theme, msg, toolInfo);
+    }
+
     final cs = theme.colorScheme;
     final isUser = msg.isUser;
 

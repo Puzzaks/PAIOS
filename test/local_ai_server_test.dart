@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geminilocal/engine.dart';
@@ -755,6 +756,83 @@ void main() {
       } finally {
         await server.stop();
       }
+    });
+
+    test('GET /health exposes activeModelName and live themeSnapshot, and GET / triggers onExternalClientConnected', () async {
+      final port = engine.localServerPort;
+      const scheme = ColorScheme.dark(
+        primary: Color(0xFF123456),
+        onPrimary: Color(0xFFFFFFFF),
+        primaryContainer: Color(0xFF234567),
+        onPrimaryContainer: Color(0xFFE0F2FE),
+        secondary: Color(0xFF345678),
+        onSecondary: Color(0xFF000000),
+        secondaryContainer: Color(0xFF456789),
+        onSecondaryContainer: Color(0xFFF0F9FF),
+        tertiary: Color(0xFF56789A),
+        onTertiary: Color(0xFF111111),
+        surface: Color(0xFF101214),
+        surfaceContainer: Color(0xFF181A1D),
+        surfaceContainerHigh: Color(0xFF202226),
+        onSurface: Color(0xFFE6E8EC),
+        onSurfaceVariant: Color(0xFFA0A4AB),
+        outlineVariant: Color(0xFF3A3E45),
+        error: Color(0xFFFF5555),
+        onError: Color(0xFF220000),
+      );
+
+      engine.updateThemeSnapshot(scheme);
+
+      int externalClientHits = 0;
+      engine.onExternalClientConnected = () {
+        externalClientHits++;
+      };
+
+      // 1. /health returns activeModelName, autoDashboard, and theme hex map (and does not trigger callback)
+      final healthRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/health'),
+      );
+      expect(healthRes.statusCode, HttpStatus.ok);
+      expect(healthRes.json['activeModelName'], 'paios-demo-sim');
+      expect(healthRes.json['autoDashboard'], isTrue);
+      final theme = healthRes.json['theme'] as Map<String, dynamic>;
+      expect(theme['brightness'], 'dark');
+      expect(theme['primary'], '#FF123456');
+      expect(theme['onPrimary'], '#FFFFFFFF');
+      expect(theme['primaryContainer'], '#FF234567');
+      expect(theme['onPrimaryContainer'], '#FFE0F2FE');
+      expect(theme['secondary'], '#FF345678');
+      expect(theme['onSecondary'], '#FF000000');
+      expect(theme['secondaryContainer'], '#FF456789');
+      expect(theme['onSecondaryContainer'], '#FFF0F9FF');
+      expect(theme['tertiary'], '#FF56789A');
+      expect(theme['onTertiary'], '#FF111111');
+      expect(theme['surface'], '#FF101214');
+      expect(theme['surfaceContainer'], '#FF181A1D');
+      expect(theme['surfaceContainerHigh'], '#FF202226');
+      expect(theme['onSurface'], '#FFE6E8EC');
+      expect(theme['onSurfaceVariant'], '#FFA0A4AB');
+      expect(theme['outlineVariant'], '#FF3A3E45');
+      expect(theme['error'], '#FFFF5555');
+      expect(theme['onError'], '#FF220000');
+      expect(externalClientHits, 0);
+
+      // 2. GET / fires onExternalClientConnected when localServerAutoDashboard is true
+      final rootRes = await _httpGetRaw(
+        Uri.parse('http://127.0.0.1:$port/'),
+      );
+      expect(rootRes.statusCode, HttpStatus.ok);
+      expect(externalClientHits, 1);
+
+      // 3. Disabling localServerAutoDashboard suppresses callback and reflects in /health
+      await engine.setLocalServerAutoDashboard(false);
+      final healthOff = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/health'),
+      );
+      expect(healthOff.json['autoDashboard'], isFalse);
+
+      await _httpGetRaw(Uri.parse('http://127.0.0.1:$port/'));
+      expect(externalClientHits, 1);
     });
 
     test('python -m py_compile scripts/paios_eval_runner.py passes with exit code 0', () async {

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
+import 'package:geminilocal/pages/settings/ambient_server_dashboard.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,7 +17,8 @@ import 'firebase_options.dart';
 
 
 
-final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> paiosNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> appNavigatorKey = paiosNavigatorKey;
 
 Future<void> _initFirebaseNonBlocking() async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
@@ -50,6 +52,37 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
   int? _lastWrittenPrimary;
   int? _lastWrittenSurface;
   int? _lastWrittenOnSurface;
+  bool _pendingAmbientDashboardPush = false;
+
+  void _onExternalClientConnected() {
+    final engine = _engine;
+    if (!mounted ||
+        engine == null ||
+        !engine.localServerAutoDashboard ||
+        AmbientServerDashboardPage.isOpen ||
+        _pendingAmbientDashboardPush) {
+      return;
+    }
+    _pendingAmbientDashboardPush = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingAmbientDashboardPush = false;
+      final nav = paiosNavigatorKey.currentState;
+      final currentEngine = _engine;
+      if (!mounted ||
+          nav == null ||
+          currentEngine == null ||
+          !currentEngine.localServerAutoDashboard ||
+          AmbientServerDashboardPage.isOpen) {
+        return;
+      }
+      nav.push(
+        MaterialPageRoute(
+          builder: (_) => const AmbientServerDashboardPage(),
+          settings: const RouteSettings(name: 'AmbientServerDashboardPage'),
+        ),
+      );
+    });
+  }
 
   void _openAssistantChat() {
     void pushChat() {
@@ -88,6 +121,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     final engine = Provider.of<AIEngine>(context, listen: false);
     _engine = engine;
     engine.onOpenAssistantChat = _openAssistantChat;
+    engine.onExternalClientConnected = _onExternalClientConnected;
     engine.start();
     widget.firebaseInitFuture?.whenComplete(() {
       if (!mounted) return;
@@ -110,6 +144,9 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     if (_engine?.onOpenAssistantChat == _openAssistantChat) {
       _engine?.onOpenAssistantChat = null;
+    }
+    if (_engine?.onExternalClientConnected == _onExternalClientConnected) {
+      _engine?.onExternalClientConnected = null;
     }
     super.dispose();
   }
@@ -176,7 +213,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
       final activeDark = darkColorScheme ?? defaultDarkColorScheme;
       _persistThemeColorsIfChanged(activeDark);
       return MaterialApp(
-        navigatorKey: appNavigatorKey,
+        navigatorKey: paiosNavigatorKey,
         navigatorObservers: [
           if (analytics != null)
             FirebaseAnalyticsObserver(
@@ -188,6 +225,11 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
         darkTheme: themeData(darkColorScheme ?? defaultDarkColorScheme),
         themeMode: ThemeMode.system,
         debugShowCheckedModeBanner: kDebugMode,
+        builder: (context, child) {
+          final engine = _engine ?? Provider.of<AIEngine>(context, listen: false);
+          engine.updateThemeSnapshot(Theme.of(context).colorScheme);
+          return child ?? const SizedBox.shrink();
+        },
         initialRoute: 'ChatsPage',
         onGenerateRoute: (settings) {
           return MaterialPageRoute(
