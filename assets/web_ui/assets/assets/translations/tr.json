@@ -37,7 +37,7 @@
     "mock_user_3": "Tamam, 'kuantum hesaplamayı' basit bir cümleyle açıkla.",
     "model_available": "%s modeline erişiminiz var",
     "modeldocs": "Model belgeleri",
-    "no_context_yet": "Yapay Zeka Erken Erişim. Model hatalar yapabilir ve yanıt vermeyebilir.",
+    "no_context_yet": "Cihaz içi yapay zeka. Model hata yapabilir ve her zaman yanıt vermeyebilir.",
     "open_aicore_settings": "AICore ayarlarını aç",
     "prompt": "Flan-T5'e Sor",
     "prompt_hint": "Örn. 'Bana kendinden bahset.'",

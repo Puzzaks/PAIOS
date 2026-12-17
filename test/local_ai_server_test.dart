@@ -1129,6 +1129,147 @@ void main() {
       expect(engine.isPhoneIdleForAmbientDashboard, isFalse);
     });
 
+    test('GET /paios/v1/config returns unified config, excludes external client callback, and setAppInBackground/theme updates broadcast config_changed', () async {
+      final port = engine.localServerPort;
+      const darkScheme = ColorScheme.dark(
+        primary: Color(0xFF123456),
+        onPrimary: Color(0xFFFFFFFF),
+      );
+      const lightScheme = ColorScheme.light(
+        primary: Color(0xFF654321),
+        onPrimary: Color(0xFF000000),
+      );
+      engine.updateThemeSnapshot(darkScheme);
+
+      int externalClientHits = 0;
+      engine.onExternalClientConnected = () {
+        externalClientHits++;
+      };
+
+      // 1. Initial GET /paios/v1/config returns unified config and does not fire external client callback
+      final initialRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+      );
+      expect(initialRes.statusCode, HttpStatus.ok);
+      expect(externalClientHits, 0);
+      expect(initialRes.json['theme'], isA<Map>());
+      expect((initialRes.json['theme'] as Map)['brightness'], 'dark');
+      expect((initialRes.json['theme'] as Map)['primary'], '#FF123456');
+      expect(initialRes.json['locale'], engine.dict.locale);
+      expect(initialRes.json['activeModelName'], 'paios-demo-sim');
+      expect(initialRes.json['isDemoMode'], isTrue);
+      expect(initialRes.json['isBackgrounded'], isFalse);
+
+      // 2. Subscribe to /paios/v1/events and verify setAppInBackground(true) + theme change broadcast config_changed
+      final client = HttpClient();
+      StreamSubscription<String>? sub;
+      try {
+        final req = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port/paios/v1/events'),
+        );
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.ok);
+
+        final buffer = StringBuffer();
+        final connectedCompleter = Completer<void>();
+        final bgCompleter = Completer<void>();
+        final themeCompleter = Completer<void>();
+
+        sub = utf8.decoder.bind(res).listen((chunk) {
+          buffer.write(chunk);
+          final text = buffer.toString();
+          if (!connectedCompleter.isCompleted &&
+              text.contains('event: connected\ndata: {"ok":true}\n\n')) {
+            connectedCompleter.complete();
+          }
+          if (!bgCompleter.isCompleted &&
+              text.contains(
+                'event: config_changed\ndata: {"reason":"lifecycle","isBackgrounded":true}\n\n',
+              )) {
+            bgCompleter.complete();
+          }
+          if (!themeCompleter.isCompleted &&
+              text.contains(
+                'event: config_changed\ndata: {"reason":"theme"}\n\n',
+              )) {
+            themeCompleter.complete();
+          }
+        });
+
+        await connectedCompleter.future.timeout(const Duration(seconds: 5));
+
+        engine.setAppInBackground(true);
+        await bgCompleter.future.timeout(const Duration(seconds: 5));
+
+        final bgConfigRes = await _httpGetJson(
+          Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+        );
+        expect(bgConfigRes.statusCode, HttpStatus.ok);
+        expect(bgConfigRes.json['isBackgrounded'], isTrue);
+
+        // Identical theme snapshot must not broadcast; changed theme must broadcast once
+        engine.updateThemeSnapshot(darkScheme);
+        engine.updateThemeSnapshot(lightScheme);
+        engine.updateThemeSnapshot(lightScheme);
+        await themeCompleter.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        final themeMatches = RegExp(
+          r'event: config_changed\ndata: \{"reason":"theme"\}\n\n',
+        ).allMatches(buffer.toString()).length;
+        expect(themeMatches, 1);
+
+        engine.setAppInBackground(false);
+        final fgConfigRes = await _httpGetJson(
+          Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+        );
+        expect(fgConfigRes.statusCode, HttpStatus.ok);
+        expect(fgConfigRes.json['isBackgrounded'], isFalse);
+      } finally {
+        await sub?.cancel();
+        client.close(force: true);
+      }
+    });
+
+    test('POST /v1/chat/completions with X-PAIOS-Client: PAIOS Web UI logs privacy-safe web_ui analytics event without prompt text', () async {
+      final port = engine.localServerPort;
+      final client = HttpClient();
+      const secretPrompt = 'Super secret prompt text 9876543210';
+      try {
+        final req = await client.postUrl(
+          Uri.parse('http://127.0.0.1:$port/v1/chat/completions'),
+        );
+        req.headers.contentType =
+            ContentType('application', 'json', charset: 'utf-8');
+        req.headers.set('X-PAIOS-Client', 'PAIOS Web UI');
+        req.write(jsonEncode(<String, dynamic>{
+          'model': 'paios-local',
+          'stream': false,
+          'messages': <Map<String, String>>[
+            <String, String>{'role': 'user', 'content': secretPrompt},
+          ],
+        }));
+        final res = await req.close();
+        await utf8.decoder.bind(res).join();
+        expect(res.statusCode, HttpStatus.ok);
+      } finally {
+        client.close(force: true);
+      }
+
+      final webUiLogs = engine.logger.logs
+          .where((e) => e['thread'] == 'local_server' && e['type'] == 'web_ui')
+          .toList();
+      expect(webUiLogs, isNotEmpty);
+      expect(
+        webUiLogs.last['message']?.toString(),
+        contains('source=web_ui'),
+      );
+      expect(
+        webUiLogs.last['message']?.toString(),
+        isNot(contains(secretPrompt)),
+      );
+    });
+
     test('python -m py_compile scripts/paios_eval_runner.py passes with exit code 0', () async {
       final result = await Process.run(
         'python',

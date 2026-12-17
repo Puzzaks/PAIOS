@@ -37,7 +37,7 @@
     "mock_user_3": "好的，用一句簡單的話解釋「量子運算」。",
     "model_available": "您可以存取 %s 模型",
     "modeldocs": "模型說明文件",
-    "no_context_yet": "AI 測試版本。模型可能會犯錯且不回應。",
+    "no_context_yet": "裝置端 AI。模型可能會犯錯，且不一定總會回應。",
     "open_aicore_settings": "開啟 AICore 設定",
     "prompt": "詢問 Flan-T5",
     "prompt_hint": "例如：「寫一首關於某人的短詩。」",

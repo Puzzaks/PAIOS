@@ -136,6 +136,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _engine?.setAppInBackground(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       _engine?.onAppResumed();
     }

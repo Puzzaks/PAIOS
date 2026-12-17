@@ -37,7 +37,7 @@
     "mock_user_3": "好的，用一句简单的话解释“量子计算”。",
     "model_available": "您可以访问 %s 模型",
     "modeldocs": "模型说明文档",
-    "no_context_yet": "AI 抢先体验版。模型可能会出错且不回应。",
+    "no_context_yet": "设备端 AI。模型可能会出错，且不一定总会回应。",
     "open_aicore_settings": "打开 AICore 设置",
     "prompt": "在此输入您的消息",
     "prompt_hint": "例如：“介绍一下你自己。”",

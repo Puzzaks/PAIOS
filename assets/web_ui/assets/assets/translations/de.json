@@ -37,7 +37,7 @@
     "mock_user_3": "Okay, erkläre 'Quantum Computing' in einem einfachen Satz.",
     "model_available": "Du hast Zugriff auf das Modell %s",
     "modeldocs": "Modelldokumentation",
-    "no_context_yet": "KI Early Access. Das Modell kann Fehler machen und nicht antworten.",
+    "no_context_yet": "KI auf dem Gerät. Das Modell kann Fehler machen und nicht immer antworten.",
     "prompt": "Flan-T5 fragen",
     "prompt_hint": "Z. B. 'Erzähle mir von dir.'",
     "recommend_changes_gh": "Du kannst Änderungen im GitHub-Repository vorschlagen",

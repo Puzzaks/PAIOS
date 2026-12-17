@@ -346,6 +346,24 @@ class PaiosLocalAiServer {
   static const int defaultPort = 11435;
   static const String defaultSessionId = '__local_api_default__';
   static const int _maxRecentClients = 8;
+  static const String _backgroundBlockedMessage =
+      'PAIOS is in the background on your phone. Reopen PAIOS in the foreground to run Gemini Nano.';
+
+  static Map<String, dynamic> _backgroundBlockedErrorPayload() =>
+      <String, dynamic>{
+        'error': <String, dynamic>{
+          'message': _backgroundBlockedMessage,
+          'type': 'background_blocked',
+          'code': 'aicore_background_blocked',
+        },
+      };
+
+  static bool _isBackgroundBlockedError(String? error) {
+    if (error == null || error.isEmpty) return false;
+    final lower = error.toLowerCase();
+    return lower.contains('errorcode 30') ||
+        lower.contains('background usage is blocked');
+  }
 
   final AIEngine engine;
   VoidCallback? onStateChanged;
@@ -755,6 +773,11 @@ class PaiosLocalAiServer {
         return;
       }
 
+      if (method == 'GET' && normalizedPath == '/paios/v1/config') {
+        await _handleConfig(request);
+        return;
+      }
+
       if (method == 'GET' && normalizedPath == '/paios/v1/theme') {
         await _handleTheme(request);
         return;
@@ -870,6 +893,7 @@ class PaiosLocalAiServer {
     HttpRequest request,
   ) {
     if (!engine.localServerAutoDashboard) return false;
+    if (normalizedPath == '/paios/v1/config') return false;
     if (method == 'GET' &&
         (normalizedPath == '/' || normalizedPath == '/index.html')) {
       return true;
@@ -923,6 +947,20 @@ class PaiosLocalAiServer {
         'isSpeechAvailable': engine.isSpeechAvailable,
         'currentChat': engine.currentChat,
         'requestsServed': _requestsServed,
+      },
+    );
+  }
+
+  Future<void> _handleConfig(HttpRequest request) async {
+    await _sendJson(
+      request.response,
+      HttpStatus.ok,
+      <String, dynamic>{
+        'theme': engine.themeSnapshot,
+        'locale': engine.dict.locale,
+        'activeModelName': activeVariantModelId,
+        'isDemoMode': engine.isDemoMode,
+        'isBackgrounded': engine.isAppInBackground,
       },
     );
   }
@@ -1302,6 +1340,14 @@ class PaiosLocalAiServer {
         elapsedMs: sw.elapsedMilliseconds,
       );
       _emitStateChanged();
+      if (_isBackgroundBlockedError(res.error)) {
+        await _sendJson(
+          request.response,
+          HttpStatus.serviceUnavailable,
+          _backgroundBlockedErrorPayload(),
+        );
+        return;
+      }
       final toolCalls = _extractOpenAiToolCalls(res.text, allowedToolNames);
       final promptTokens = promptText.isEmpty
           ? 0
@@ -1415,6 +1461,14 @@ class PaiosLocalAiServer {
     _emitStateChanged();
 
     try {
+      if (_isBackgroundBlockedError(res.error)) {
+        response.write(
+          'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+        );
+        response.write('data: [DONE]\n\n');
+        await response.close();
+        return;
+      }
       final toolCalls = _extractOpenAiToolCalls(res.text, allowedToolNames);
       if (toolCalls.isNotEmpty) {
         final streamedToolCalls = <Map<String, dynamic>>[
@@ -1449,6 +1503,14 @@ class PaiosLocalAiServer {
     required String clientLabel,
   }) async {
     final body = await _readJsonBody(request);
+    if (engine.isAppInBackground && !engine.isDemoMode) {
+      await _sendJson(
+        request.response,
+        HttpStatus.serviceUnavailable,
+        _backgroundBlockedErrorPayload(),
+      );
+      return;
+    }
     final bool stream = body['stream'] == true;
     final String? rawSessionId = body['session_id']?.toString().trim();
     final bool hasExplicitSession =
@@ -1497,6 +1559,19 @@ class PaiosLocalAiServer {
         },
       );
       return;
+    }
+
+    final rawPaiosClientHeader =
+        request.headers.value('x-paios-client')?.trim() ?? '';
+    if (rawPaiosClientHeader.toLowerCase() == 'paios web ui') {
+      unawaited(
+        engine.logger.log(
+          'local_server',
+          'web_ui',
+          'source=web_ui chat_completion',
+          sendRemote: true,
+        ),
+      );
     }
 
     final completionId =
@@ -1573,6 +1648,16 @@ class PaiosLocalAiServer {
               : preparedChatKey;
       _recordTokensPerSec(trace.tokensPerSec);
       _emitStateChanged();
+
+      if (_isBackgroundBlockedError(trace.error) ||
+          (engine.isError && _isBackgroundBlockedError(trace.committedText))) {
+        await _sendJson(
+          request.response,
+          HttpStatus.serviceUnavailable,
+          _backgroundBlockedErrorPayload(),
+        );
+        return;
+      }
 
       final promptTokens = lastUserMessage.trim().isEmpty
           ? 0
@@ -1707,6 +1792,15 @@ class PaiosLocalAiServer {
     _emitStateChanged();
 
     try {
+      if (_isBackgroundBlockedError(trace.error) ||
+          (engine.isError && _isBackgroundBlockedError(trace.committedText))) {
+        response.write(
+          'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+        );
+        response.write('data: [DONE]\n\n');
+        await response.close();
+        return;
+      }
       if (trace.committedText.length > emittedSseText.length &&
           trace.committedText.startsWith(emittedSseText)) {
         final tail = trace.committedText.substring(emittedSseText.length);
@@ -1764,6 +1858,14 @@ class PaiosLocalAiServer {
     required String clientLabel,
   }) async {
     final body = await _readJsonBody(request);
+    if (engine.isAppInBackground && !engine.isDemoMode) {
+      await _sendJson(
+        request.response,
+        HttpStatus.serviceUnavailable,
+        _backgroundBlockedErrorPayload(),
+      );
+      return;
+    }
     final rawPrompt = body['prompt'];
     String promptText = '';
     if (rawPrompt is String) {
@@ -1815,6 +1917,7 @@ class PaiosLocalAiServer {
     if (!stream) {
       String rawText = '';
       int rawTokenCount = 0;
+      String rawError = '';
 
       if (engine.isDemoMode) {
         final trace = await _enqueueGeneration(
@@ -1834,6 +1937,7 @@ class PaiosLocalAiServer {
         );
         rawText = trace.committedText;
         rawTokenCount = trace.tokenCount;
+        rawError = trace.error ?? '';
         _recordTokensPerSec(trace.tokensPerSec);
         _emitStateChanged();
       } else {
@@ -1851,12 +1955,23 @@ class PaiosLocalAiServer {
         sw.stop();
         rawText = res.text;
         rawTokenCount = res.tokenCount;
+        rawError = res.error;
         _recordTokensPerSecFromMetrics(
           tokenCount: res.tokenCount,
           text: res.text,
           elapsedMs: sw.elapsedMilliseconds,
         );
         _emitStateChanged();
+      }
+
+      if (_isBackgroundBlockedError(rawError) ||
+          (engine.isError && _isBackgroundBlockedError(rawText))) {
+        await _sendJson(
+          request.response,
+          HttpStatus.serviceUnavailable,
+          _backgroundBlockedErrorPayload(),
+        );
+        return;
       }
 
       final stoppedResult = _applyStopSequences(rawText, stopSeqs);
@@ -1973,6 +2088,7 @@ class PaiosLocalAiServer {
 
     String finalRawText = '';
     int rawTokenCount = 0;
+    String rawError = '';
 
     if (engine.isDemoMode) {
       final trace = await _enqueueGeneration(
@@ -2001,6 +2117,7 @@ class PaiosLocalAiServer {
       );
       finalRawText = trace.committedText;
       rawTokenCount = trace.tokenCount;
+      rawError = trace.error ?? '';
       _recordTokensPerSec(trace.tokensPerSec);
       _emitStateChanged();
     } else {
@@ -2019,6 +2136,7 @@ class PaiosLocalAiServer {
       sw.stop();
       finalRawText = res.text;
       rawTokenCount = res.tokenCount;
+      rawError = res.error;
       _recordTokensPerSecFromMetrics(
         tokenCount: res.tokenCount,
         text: res.text,
@@ -2028,6 +2146,15 @@ class PaiosLocalAiServer {
     }
 
     try {
+      if (_isBackgroundBlockedError(rawError) ||
+          (engine.isError && _isBackgroundBlockedError(finalRawText))) {
+        response.write(
+          'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+        );
+        response.write('data: [DONE]\n\n');
+        await response.close();
+        return;
+      }
       final appliedFinal = _applyStopSequences(finalRawText, stopSeqs);
       final finalText = appliedFinal.text;
       if (finalText.length > emittedText.length &&

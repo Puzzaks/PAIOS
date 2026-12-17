@@ -375,14 +375,10 @@ class ChatPageState extends State<ChatPage> {
                     children: [
                       SizedBox(height: isCompactHeight ? 4 : 8),
                       Expanded(
-                        child: M3xAdaptiveContentFrame(
-                          maxWidth: 860,
-                          compactPadding:
-                              const EdgeInsets.symmetric(horizontal: 12),
-                          mediumPadding:
-                              const EdgeInsets.symmetric(horizontal: 16),
-                          expandedPadding:
-                              const EdgeInsets.symmetric(horizontal: 24),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: constraints.maxWidth >= 600 ? 16 : 12,
+                          ),
                           child: Card(
                             margin: EdgeInsets.zero,
                             clipBehavior: Clip.hardEdge,
@@ -406,10 +402,15 @@ class ChatPageState extends State<ChatPage> {
                                           vertical: 5,
                                           horizontal: 12.0,
                                         ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.end,
-                                          children: [
+                                        child: Center(
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 860,
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.end,
+                                              children: [
                                             (engine.context.isEmpty &&
                                                     !engine.isLoading)
                                                 ? Column(
@@ -545,12 +546,14 @@ class ChatPageState extends State<ChatPage> {
                                       ),
                                     ),
                                   ),
-                                ],
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                       ),
+                    ),
+                  ),
                       M3xAdaptiveContentFrame(
                         maxWidth: 860,
                         compactPadding: EdgeInsets.zero,

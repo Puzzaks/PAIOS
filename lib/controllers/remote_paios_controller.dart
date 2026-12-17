@@ -56,13 +56,16 @@ class RemotePaiosController extends ChangeNotifier
   Uint8List? _pendingImageBytes;
   String? _pendingImageName;
 
-  // Theme sync state
+  // Theme & config sync state
   ColorScheme? remoteLightScheme;
   ColorScheme? remoteDarkScheme;
   ThemeMode remoteThemeMode = ThemeMode.dark;
   bool _hasUserToggledTheme = false;
   bool _hasSyncedInitialBrightness = false;
   String _lastThemeSignature = '';
+  bool _isPhoneBackgrounded = false;
+
+  bool get isPhoneBackgrounded => _isPhoneBackgrounded;
 
   // Networking & sync lifecycle
   bool _isDisposed = false;
@@ -118,7 +121,7 @@ class RemotePaiosController extends ChangeNotifier
     _safeNotify();
 
     await Future.wait<void>(<Future<void>>[
-      _fetchTheme(),
+      _fetchConfig(),
       _fetchHealth(),
       fetchChats(),
     ]);
@@ -403,22 +406,45 @@ class RemotePaiosController extends ChangeNotifier
       );
     }
 
-    if (!_hasSyncedInitialBrightness) {
-      _hasSyncedInitialBrightness = true;
-      if (!_hasUserToggledTheme) {
-        remoteThemeMode = phoneBrightness == Brightness.light
-            ? ThemeMode.light
-            : ThemeMode.dark;
-      }
+    _hasSyncedInitialBrightness = true;
+    if (!_hasUserToggledTheme) {
+      remoteThemeMode = phoneBrightness == Brightness.light
+          ? ThemeMode.light
+          : ThemeMode.dark;
     }
     _safeNotify();
   }
 
-  Future<void> _fetchTheme() async {
+  Future<void> _applyPhoneLocale(String rawLocale) async {
+    final trimmed = rawLocale.trim();
+    if (trimmed.isEmpty) return;
+
+    final supportedIds = _dict.languages
+        .whereType<Map>()
+        .map((m) => m['id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toList();
+
+    final resolved = supportedIds.contains(trimmed)
+        ? trimmed
+        : Dictionary.resolveSystemLocale(
+            trimmed,
+            supportedIds: supportedIds.isNotEmpty ? supportedIds : null,
+          );
+
+    if (resolved == _dict.locale && _dict.dictionary.containsKey(resolved)) {
+      return;
+    }
+
+    await _dict.saveLanguage(resolved);
+    _safeNotify();
+  }
+
+  Future<void> _fetchConfig() async {
     try {
       final resp = await http
           .get(
-            Uri.parse('$_remoteBaseUrl/paios/v1/theme'),
+            Uri.parse('$_remoteBaseUrl/paios/v1/config'),
             headers: _clientHeaders,
           )
           .timeout(const Duration(seconds: 5));
@@ -427,11 +453,19 @@ class RemotePaiosController extends ChangeNotifier
         if (decoded is Map) {
           final map = Map<String, dynamic>.from(decoded);
           final rawTheme = map['theme'];
-          final themeMap = rawTheme is Map
-              ? Map<String, dynamic>.from(rawTheme)
-              : map;
-          if (themeMap.isNotEmpty) {
-            _applyPhoneTheme(themeMap);
+          if (rawTheme is Map && rawTheme.isNotEmpty) {
+            _applyPhoneTheme(Map<String, dynamic>.from(rawTheme));
+          }
+          final rawLocale = map['locale']?.toString().trim() ?? '';
+          if (rawLocale.isNotEmpty) {
+            await _applyPhoneLocale(rawLocale);
+          }
+          if (map.containsKey('isBackgrounded')) {
+            final nextBg = map['isBackgrounded'] == true;
+            if (_isPhoneBackgrounded != nextBg) {
+              _isPhoneBackgrounded = nextBg;
+              _safeNotify();
+            }
           }
         }
       }
@@ -492,7 +526,14 @@ class RemotePaiosController extends ChangeNotifier
           _isRemoteDisconnected = false;
           _isDemoMode = isDemo;
           _isAiCoreAvailable = online;
-          _status = online ? 'available' : 'unavailable';
+          if (!online) {
+            _status = 'unavailable';
+          } else if (!isHeartbeat) {
+            _isError = false;
+            _status = 'available';
+          } else if (!_isError) {
+            _status = 'available';
+          }
           if (activeModelName.isNotEmpty) {
             _assistantAuthorLabel = activeModelName;
           }
@@ -505,7 +546,7 @@ class RemotePaiosController extends ChangeNotifier
           _safeNotify();
 
           if (wasDisconnected && online) {
-            unawaited(_fetchTheme());
+            unawaited(_fetchConfig());
             unawaited(fetchChats());
             if (_currentChat != '0' && !_isGenerating) {
               unawaited(_refreshActiveChatSilently(_currentChat));
@@ -542,7 +583,7 @@ class RemotePaiosController extends ChangeNotifier
     _consecutiveHealthFailures = 0;
     await Future.wait<void>(<Future<void>>[
       _fetchHealth(),
-      _fetchTheme(),
+      _fetchConfig(),
       fetchChats(),
     ]);
     if (_currentChat != '0' && !_isGenerating) {
@@ -674,6 +715,7 @@ class RemotePaiosController extends ChangeNotifier
     _isError = false;
     _isLoading = false;
     _isGenerating = false;
+    _lastPrompt = '';
     _responseText = '';
     _currentThoughtChunk = '';
     _streamingMessageTime = null;
@@ -901,6 +943,10 @@ class RemotePaiosController extends ChangeNotifier
 
   void _handleSseEvent(String eventName, String dataStr) {
     if (_isDisposed) return;
+    if (eventName == 'config_changed') {
+      unawaited(_fetchConfig());
+      return;
+    }
     if (eventName != 'chat_updated') return;
 
     String? chatId;
@@ -1027,8 +1073,20 @@ class RemotePaiosController extends ChangeNotifier
         String errText = 'HTTP ${streamedResponse.statusCode}';
         try {
           final errJson = jsonDecode(errBody);
-          if (errJson is Map && errJson['error'] is Map) {
-            errText = errJson['error']['message']?.toString() ?? errText;
+          if (errJson is Map) {
+            final errObj = errJson['error'];
+            if (errObj is Map &&
+                errObj['message'] != null &&
+                errObj['message'].toString().trim().isNotEmpty) {
+              errText = errObj['message'].toString().trim();
+            } else if (errObj is String && errObj.trim().isNotEmpty) {
+              errText = errObj.trim();
+            } else if (errJson['message'] != null &&
+                errJson['message'].toString().trim().isNotEmpty) {
+              errText = errJson['message'].toString().trim();
+            } else if (errBody.trim().isNotEmpty) {
+              errText = '$errText: ${errBody.trim()}';
+            }
           } else if (errBody.trim().isNotEmpty) {
             errText = '$errText: ${errBody.trim()}';
           }
@@ -1037,7 +1095,7 @@ class RemotePaiosController extends ChangeNotifier
             errText = '$errText: ${errBody.trim()}';
           }
         }
-        throw Exception(errText);
+        throw _RemoteApiException(errText);
       }
 
       final contentType =
@@ -1047,6 +1105,18 @@ class RemotePaiosController extends ChangeNotifier
         try {
           final decoded = jsonDecode(jsonStr);
           if (decoded is! Map) return;
+          if (decoded['error'] != null) {
+            final errObj = decoded['error'];
+            String errMsg = 'Request failed';
+            if (errObj is Map &&
+                errObj['message'] != null &&
+                errObj['message'].toString().trim().isNotEmpty) {
+              errMsg = errObj['message'].toString().trim();
+            } else if (errObj.toString().trim().isNotEmpty) {
+              errMsg = errObj.toString().trim();
+            }
+            throw _RemoteApiException(errMsg);
+          }
           final id = _extractPaiosChatId(decoded);
           if (id != null && id.isNotEmpty) {
             capturedChatId = id;
@@ -1097,6 +1167,8 @@ class RemotePaiosController extends ChangeNotifier
             _safeNotify();
             scrollChatlog(const Duration(milliseconds: 100));
           }
+        } on _RemoteApiException {
+          rethrow;
         } catch (_) {
           // Ignore malformed/partial SSE keep-alive lines.
         }
@@ -1149,11 +1221,6 @@ class RemotePaiosController extends ChangeNotifier
       if (!wasCancelled) {
         if (_currentChat != '0') {
           await _loadChatDetail(_currentChat, scrollToEnd: true);
-          _responseText = '';
-          _currentThoughtChunk = '';
-          _streamingMessageTime = null;
-          _streamingUserMessageTime = null;
-          _safeNotify();
         }
         unawaited(fetchChats());
         unawaited(_fetchHealth());
@@ -1165,17 +1232,31 @@ class RemotePaiosController extends ChangeNotifier
       _isGenerating = false;
       _isLoading = false;
       if (!wasCancelled) {
+        final errorMessage = e is _RemoteApiException
+            ? e.message
+            : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
         _isError = true;
-        if (_responseText.trim().isEmpty) {
-          _responseText = 'Error: $e';
-        } else {
-          _responseText = '$_responseText\n\nError: $e';
-        }
+        _status = errorMessage;
+        _lastPrompt = '';
+        _responseText = '';
+        _currentThoughtChunk = '';
+        _streamingUserMessageTime = null;
+        _streamingMessageTime = null;
       }
       _safeNotify();
     } finally {
-      if (_activeStreamClient == client) {
-        _activeStreamClient = null;
+      if (_activeStreamClient == client || _activeStreamClient == null) {
+        if (_activeStreamClient == client) {
+          _activeStreamClient = null;
+        }
+        _isGenerating = false;
+        _isLoading = false;
+        _lastPrompt = '';
+        _responseText = '';
+        _currentThoughtChunk = '';
+        _streamingUserMessageTime = null;
+        _streamingMessageTime = null;
+        _safeNotify();
       }
       client.close();
     }
@@ -1188,6 +1269,11 @@ class RemotePaiosController extends ChangeNotifier
     client?.close();
     _isGenerating = false;
     _isLoading = false;
+    _lastPrompt = '';
+    _responseText = '';
+    _currentThoughtChunk = '';
+    _streamingUserMessageTime = null;
+    _streamingMessageTime = null;
     _safeNotify();
   }
 
@@ -1267,4 +1353,12 @@ class RemotePaiosController extends ChangeNotifier
     _scroller.dispose();
     super.dispose();
   }
+}
+
+class _RemoteApiException implements Exception {
+  final String message;
+  const _RemoteApiException(this.message);
+
+  @override
+  String toString() => message;
 }

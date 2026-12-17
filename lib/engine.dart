@@ -387,6 +387,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       PaiosLocalAiServer(engine: this);
   bool _localServerEnabled = kDebugMode && !isFlutterTestHost;
   bool _localServerAutoDashboard = true;
+  bool _isAppInBackground = false;
+  String _lastBroadcastLocale = '';
   Map<String, dynamic>? _themeSnapshot;
   VoidCallback? onExternalClientConnected;
   DateTime? _lastPhoneInteractionAt;
@@ -433,6 +435,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   PaiosLocalAiServer get localAiServer => _localAiServer;
   bool get localServerEnabled => _localServerEnabled;
   bool get localServerAutoDashboard => _localServerAutoDashboard;
+  bool get isAppInBackground => _isAppInBackground;
   Map<String, dynamic>? get themeSnapshot => _themeSnapshot;
   bool get localServerRunning => _localAiServer.isRunning;
   int get localServerPort => _localAiServer.port;
@@ -441,11 +444,37 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   List<String> get localServerUrls => _localAiServer.urls;
   String? get localServerLastError => _localAiServer.lastError;
 
+  void setAppInBackground(bool value) {
+    if (_isAppInBackground == value) return;
+    _isAppInBackground = value;
+    if (_localAiServer.isRunning) {
+      _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
+        'reason': 'lifecycle',
+        'isBackgrounded': value,
+      });
+    }
+  }
+
+  void notifyRemoteConfigChanged([String reason = 'config']) {
+    if (!_localAiServer.isRunning) return;
+    _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
+      'reason': reason,
+    });
+  }
+
+  void _onDictUpdated() {
+    if (_lastBroadcastLocale.isNotEmpty && dict.locale != _lastBroadcastLocale) {
+      notifyRemoteConfigChanged('locale');
+    }
+    _lastBroadcastLocale = dict.locale;
+    genericRefresh();
+  }
+
   static String _colorToHex(md.Color color) =>
       '#${color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase()}';
 
   void updateThemeSnapshot(md.ColorScheme scheme) {
-    _themeSnapshot = <String, dynamic>{
+    final nextSnapshot = <String, dynamic>{
       'brightness': scheme.brightness == md.Brightness.dark ? 'dark' : 'light',
       'primary': _colorToHex(scheme.primary),
       'onPrimary': _colorToHex(scheme.onPrimary),
@@ -466,6 +495,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       'error': _colorToHex(scheme.error),
       'onError': _colorToHex(scheme.onError),
     };
+    final bool changed = !mapEquals(_themeSnapshot, nextSnapshot);
+    _themeSnapshot = nextSnapshot;
+    if (changed && _localAiServer.isRunning) {
+      _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
+        'reason': 'theme',
+      });
+    }
   }
 
   List<Map<String, dynamic>> get activePromptToolsForServer =>
@@ -1354,10 +1390,12 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         await _seedDemoChatsIfNeeded(force: true);
       }
       await log("demo", "info", "PAIOS Demo Mode enabled", sendRemote: false);
+      notifyRemoteConfigChanged('model');
       notifyListeners();
     } else {
       isInitialized = false;
       await log("demo", "info", "PAIOS Demo Mode disabled", sendRemote: false);
+      notifyRemoteConfigChanged('model');
       notifyListeners();
       await checkEngine();
     }
@@ -1664,6 +1702,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       isInitialized = true;
       isError = false;
       isSwitchingModelConfig = false;
+      notifyRemoteConfigChanged('model');
       notifyListeners();
       return;
     }
@@ -1701,6 +1740,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       await log("model", "error", "Failed to switch model config: $e", sendRemote: false);
     } finally {
       isSwitchingModelConfig = false;
+      notifyRemoteConfigChanged('model');
       notifyListeners();
     }
   }
@@ -2838,7 +2878,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       _runBootStep(
         () => dict.setup(
           log: logger.log,
-          onUpdated: genericRefresh,
+          onUpdated: _onDictUpdated,
           deferInactiveLanguages: true,
         ),
         const Duration(seconds: 3),

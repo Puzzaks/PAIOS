@@ -37,7 +37,7 @@
     "mock_user_3": "Okay, explain 'quantum computing' in one simple sentence.",
     "model_available": "You have access to %s model",
     "modeldocs": "Model documentation",
-    "no_context_yet": "AI Early Access. Model may make mistakes and not respond.",
+    "no_context_yet": "On-device AI. Model may make mistakes and not always respond.",
     "open_aicore_settings": "Open AICore settings",
     "prompt": "Enter your message here",
     "prompt_hint": "E.g., 'Tell me about yourself.'",
