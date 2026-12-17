@@ -4246,11 +4246,21 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     if (str.contains("timeout") || str.contains("timed out")) {
       return "timeout";
     }
-    if (str.contains("busy") || str.contains("resource_exhausted") || str.contains("model busy")) {
-      return "model_busy";
+    if (str.contains("code 9") ||
+        str.contains("errorcode 9") ||
+        str.contains("busy") ||
+        str.contains("resource_exhausted") ||
+        str.contains("model busy")) {
+      return "busy";
     }
     if (str.contains("context") || str.contains("overflow") || str.contains("max_tokens") || str.contains("token limit")) {
       return "context_overflow";
+    }
+    if (str.contains("compute_error") ||
+        str.contains("code 5") ||
+        str.contains("errorcode 5") ||
+        str.contains("inference_error")) {
+      return "compute_error";
     }
     if (str.contains("npu") || str.contains("unavailable") || str.contains("not installed") || str.contains("aicore") || str.contains("download_error")) {
       return "npu_unavailable";
@@ -4286,6 +4296,34 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         str.contains('token limit') ||
         str.contains('processing error') ||
         RegExp(r'(?:error|code|status)[\s:=]+12\b|\berror\s*12\b').hasMatch(str);
+  }
+
+  static bool _isCancellationError(dynamic error) {
+    if (error == null) return false;
+    final str = error.toString().toLowerCase();
+    return str.contains('cancel');
+  }
+
+  void _completeActiveTraceWithError(
+    String errorMessage, {
+    String? rawText,
+    String? committedText,
+  }) {
+    final collector = _activeTurnTraceCollector;
+    if (collector == null) return;
+    _activeTurnTraceCollector = null;
+    final effectiveRaw = rawText ??
+        (_lastRawUntrimmedText.isNotEmpty ? _lastRawUntrimmedText : responseText);
+    final effectiveCommitted = committedText ?? responseText;
+    final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
+    collector.complete(
+      rawUntrimmedText: effectiveRaw,
+      committedText: effectiveCommitted,
+      chatKey: chatData.currentChat,
+      thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+      totalTokens: cumulativeTokenCount,
+      error: errorMessage,
+    );
   }
 
   /// Cancels any ongoing generation
@@ -4338,6 +4376,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     streamingMessageTime = null;
     streamingUserMessageTime = null;
     status = _dictValueOrFallback('generation_cancelled', 'Generation cancelled');
+    _completeActiveTraceWithError(
+      status,
+      rawText: "",
+      committedText: "",
+    );
     if (orphanImagePath != null && orphanImagePath.isNotEmpty) {
       unawaited(
         chatData.purgeOrphanedTurnImage(orphanImagePath, chatId: orphanChatId),
@@ -4650,6 +4693,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     int? retryHistoryBudget,
     int? retrySystemPromptBudget,
     bool submittedViaVoice = false,
+    bool? enableThinkingOverride,
   }) async {
     final bool hasRetryImage = isErrorRetry &&
         chatData.lastImagePath != null &&
@@ -4692,6 +4736,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         _unavailableToastShown = true;
         await _showToast(_unavailableToastText());
       }
+      _completeActiveTraceWithError(status, rawText: "", committedText: "");
       notifyListeners();
       return;
     }
@@ -4713,10 +4758,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _lastToolResultPayload = "";
     _lastToolCall = null;
     _recoverableErrorRetries = 0;
-    if (!isEmptyStreamRetry) {
-      _emptyStreamRetryCount = 0;
-    }
     if (!isEmptyStreamRetry && !isErrorRetry) {
+      _emptyStreamRetryCount = 0;
       _streamErrorRetryCount = 0;
     }
     responseText = "";
@@ -4811,6 +4854,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           'Failed to initialize Gemini Nano.',
         );
       }
+      _completeActiveTraceWithError(status, rawText: "", committedText: "");
       notifyListeners();
       return;
     }
@@ -4839,7 +4883,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       // No maxTokens — let the model generate freely; only OS timeout (reason 1) or natural stop (reason -100) will end it
       config: GenerationConfig(
         temperature: runTemperature,
-        enableThinking: effectiveEnableThinking,
+        enableThinking: enableThinkingOverride ?? effectiveEnableThinking,
       ),
       stream: true,
       imageBytes: hasAttachedImage ? null : attachedImageBytes,
@@ -4875,6 +4919,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           retryHistoryBudget: canOverflowRetry ? 600 : retryHistoryBudget,
           retrySystemPromptBudget:
               canOverflowRetry ? 400 : retrySystemPromptBudget,
+          enableThinkingOverride: (isNanoV4Active || isThinkingModeAvailable)
+              ? false
+              : enableThinkingOverride,
         ),
       );
       return true;
@@ -5025,6 +5072,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                     promptId: _getCurrentPromptId(),
                     isMultimodal: _isCurrentSessionMultimodal,
                   );
+                  _completeActiveTraceWithError(
+                    "empty_response",
+                    rawText: "",
+                    committedText: "",
+                  );
                 } else {
                   _emptyStreamRetryCount++;
                   _resetTurnLifecycleFlags();
@@ -5034,6 +5086,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                     generateStream(
                       isEmptyStreamRetry: true,
                       isErrorRetry: hasAttachedImage,
+                      enableThinkingOverride:
+                          (rawThoughtForPromotion.trim().isNotEmpty ||
+                                  isNanoV4Active)
+                              ? false
+                              : enableThinkingOverride,
                     ),
                   );
                   return;
@@ -5063,6 +5120,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                   promptId: _getCurrentPromptId(),
                   isMultimodal: _isCurrentSessionMultimodal,
                 );
+                _completeActiveTraceWithError(responseText);
               }
             } else {
               _emptyStreamRetryCount = 0;
@@ -5194,6 +5252,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               promptId: _getCurrentPromptId(),
               isMultimodal: _isCurrentSessionMultimodal,
             );
+            _completeActiveTraceWithError(responseText);
             break;
         }
         genericRefresh();
@@ -5221,6 +5280,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           promptId: _getCurrentPromptId(),
           isMultimodal: _isCurrentSessionMultimodal,
         );
+        _completeActiveTraceWithError(e.toString());
       },
       onDone: () => _handleUnexpectedStreamClose(myGenId, receivedTerminalEvent),
     );
@@ -6672,6 +6732,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     if (!isError) {
       status = _dictValueOrFallback('stream_complete', 'Stream complete');
     }
+    _completeActiveTraceWithError(
+      isError && status.isNotEmpty ? status : 'Unexpected stream close',
+      rawText: "",
+      committedText: "",
+    );
     genericRefresh();
   }
 
@@ -6749,7 +6814,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       prompt: userTurnPrompt,
       config: GenerationConfig(
         temperature: runTemperature,
-        enableThinking: effectiveEnableThinking,
+        enableThinking: false,
       ),
       stream: true,
       imageBytes: hasAttachedImage ? null : _turnImageBytesForMemory,
@@ -7229,16 +7294,17 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             isError = true;
             status = "Error during continuation";
             if (wasSynthesizing) {
+              String committedSynthesis = "";
               if (_combinedResponse.isNotEmpty &&
                   !M3xToolCallParser.looksLikeIncompleteToolCall(_combinedResponse)) {
-                final committedText = _combinedResponse;
+                committedSynthesis = _combinedResponse;
                 responseText = "";
                 final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
                 final commitTime = streamingMessageTime ?? DateTime.now();
                 await chatData.appendMessage(
                   user: "Gemini",
                   author: assistantAuthorLabel,
-                  message: committedText,
+                  message: committedSynthesis,
                   time: commitTime,
                   thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
                 );
@@ -7249,6 +7315,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               streamingMessageTime = null;
               streamingUserMessageTime = null;
               await log("mesh", "error", "Error during tool synthesis continuation");
+              _completeActiveTraceWithError(
+                event.error ?? "Error during tool synthesis continuation",
+                rawText: committedSynthesis,
+                committedText: committedSynthesis,
+              );
             } else if (_combinedResponse.isNotEmpty &&
                 !M3xToolCallParser.looksLikeIncompleteToolCall(_combinedResponse)) {
               responseText = _combinedResponse;
@@ -7284,6 +7355,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                 promptId: _getCurrentPromptId(),
                 isMultimodal: _isCurrentSessionMultimodal,
               );
+              _completeActiveTraceWithError(responseText);
             }
             break;
         }
@@ -7295,16 +7367,17 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         final wasSynthesizing = _isSynthesizing;
         _resetTurnLifecycleFlags();
         if (wasSynthesizing) {
+          String committedSynthesis = "";
           if (_combinedResponse.isNotEmpty &&
               !M3xToolCallParser.looksLikeIncompleteToolCall(_combinedResponse)) {
-            final committedText = _combinedResponse;
+            committedSynthesis = _combinedResponse;
             responseText = "";
             final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
             final commitTime = streamingMessageTime ?? DateTime.now();
             await chatData.appendMessage(
               user: "Gemini",
               author: assistantAuthorLabel,
-              message: committedText,
+              message: committedSynthesis,
               time: commitTime,
               thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
             );
@@ -7316,6 +7389,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           streamingUserMessageTime = null;
           await log("mesh", "error", "Synthesis continuation error: $e");
           analyzeError("SynthesisContinuation", e);
+          _completeActiveTraceWithError(
+            e.toString(),
+            rawText: committedSynthesis,
+            committedText: committedSynthesis,
+          );
         } else {
           await log("model", "error", "Continuation stream error: $e", sendRemote: false);
           if (_combinedResponse.isNotEmpty &&
@@ -7352,6 +7430,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               promptId: _getCurrentPromptId(),
               isMultimodal: _isCurrentSessionMultimodal,
             );
+            _completeActiveTraceWithError(e.toString());
           }
         }
         genericRefresh();
@@ -7692,12 +7771,15 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     bool forceFinalNoTools = false,
     String? toolErrorMessage,
     bool isRecoverableError = false,
+    int synthesisRetryCount = 0,
+    bool forceCompactNoTools = false,
   }) async {
     final int myGenId = ++_streamGenerationId;
     bool receivedTerminalEvent = false;
     bool emittedFirstStreamTick = false;
     final Stopwatch uiTickStopwatch = Stopwatch()..start();
-    _forcedFinalSynthesis = forceFinalNoTools;
+    final bool effectiveNoTools = forceFinalNoTools || forceCompactNoTools;
+    _forcedFinalSynthesis = effectiveNoTools;
     status = _dictValueOrFallback('synthesizing_answer', 'Synthesizing answer...');
     isLoading = true;
     isGenerating = true;
@@ -7720,8 +7802,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     await prevSub?.cancel();
     if (myGenId != _streamGenerationId || _disposed) return;
 
-    // Re-initialize engine to ensure context includes the tool result (and strip tools if forcing final prose)
-    await initEngine(includeTools: !forceFinalNoTools, hasAttachedImage: false);
+    // Re-initialize engine to ensure context includes the tool result (and strip tools if forcing final prose or compact retry)
+    await initEngine(includeTools: !effectiveNoTools, hasAttachedImage: false);
     if (myGenId != _streamGenerationId || _disposed) return;
 
     final effectivePrompt = userPrompt.isNotEmpty
@@ -7794,7 +7876,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       prompt: _currentSynthesisPrompt,
       config: GenerationConfig(
         temperature: runTemperature,
-        enableThinking: effectiveEnableThinking,
+        enableThinking: (isNanoV4Active || isThinkingModeAvailable)
+            ? false
+            : effectiveEnableThinking,
       ),
       stream: true,
     );
@@ -7908,7 +7992,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               if (kDebugMode) print("[AUTO-CONTINUE #$_continuationCount] tool synthesis reason=$doneReason");
               await continueGenerating(
                 isSynthesis: true,
-                includeTools: !forceFinalNoTools,
+                includeTools: !effectiveNoTools,
               );
             } else if (!forceFinalNoTools &&
                 _looksLikeUnformattedToolEcho(responseText)) {
@@ -7950,19 +8034,47 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
           case AiEventStatus.error:
             receivedTerminalEvent = true;
+            final errText = event.error ?? "Error during tool synthesis";
+            if (!_isCancellationError(errText) && synthesisRetryCount < 2) {
+              await log(
+                "mesh",
+                "warning",
+                "Tool synthesis error (attempt ${synthesisRetryCount + 1}/2, type=${_classifyError(errText)}, code=${_extractErrorCode(errText)}); retrying compact without tools",
+                sendRemote: false,
+              );
+              _resetTurnLifecycleFlags();
+              await Future.delayed(
+                Duration(milliseconds: 400 * (synthesisRetryCount + 1)),
+              );
+              if (myGenId != _streamGenerationId || _disposed) return;
+              unawaited(
+                _triggerToolSynthesis(
+                  call,
+                  resultPayload,
+                  userPrompt: effectivePrompt,
+                  forceFinalNoTools: forceFinalNoTools,
+                  toolErrorMessage: toolErrorMessage,
+                  isRecoverableError: isRecoverableError,
+                  synthesisRetryCount: synthesisRetryCount + 1,
+                  forceCompactNoTools: true,
+                ),
+              );
+              return;
+            }
             _resetTurnLifecycleFlags();
             isError = true;
             status = "Error";
             _clearThoughtChunk();
             streamingMessageTime = null;
             streamingUserMessageTime = null;
-            responseText = event.error ?? "Error during tool synthesis";
+            responseText = errText;
             await log(
               "mesh",
               "error",
               "Tool synthesis error (type=${_classifyError(responseText)}, code=${_extractErrorCode(responseText)})",
               sendRemote: false,
             );
+            _completeActiveTraceWithError(responseText);
             break;
         }
         genericRefresh();
@@ -7970,12 +8082,39 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       onError: (e) async {
         if (myGenId != _streamGenerationId || _disposed) return;
         receivedTerminalEvent = true;
+        if (!_isCancellationError(e) && synthesisRetryCount < 2) {
+          await log(
+            "mesh",
+            "warning",
+            "Tool synthesis stream error (attempt ${synthesisRetryCount + 1}/2, type=${_classifyError(e)}, code=${_extractErrorCode(e)}); retrying compact without tools",
+            sendRemote: false,
+          );
+          _resetTurnLifecycleFlags();
+          await Future.delayed(
+            Duration(milliseconds: 400 * (synthesisRetryCount + 1)),
+          );
+          if (myGenId != _streamGenerationId || _disposed) return;
+          unawaited(
+            _triggerToolSynthesis(
+              call,
+              resultPayload,
+              userPrompt: effectivePrompt,
+              forceFinalNoTools: forceFinalNoTools,
+              toolErrorMessage: toolErrorMessage,
+              isRecoverableError: isRecoverableError,
+              synthesisRetryCount: synthesisRetryCount + 1,
+              forceCompactNoTools: true,
+            ),
+          );
+          return;
+        }
         _resetTurnLifecycleFlags();
         _clearThoughtChunk();
         streamingMessageTime = null;
         streamingUserMessageTime = null;
         await log("mesh", "error", "Synthesis error: $e");
         analyzeError("Synthesis", e);
+        _completeActiveTraceWithError(e.toString());
         genericRefresh();
       },
       onDone: () => _handleUnexpectedStreamClose(myGenId, receivedTerminalEvent),

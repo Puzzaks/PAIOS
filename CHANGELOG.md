@@ -1,3 +1,11 @@
+## Update 1.9.1 ([1.9.1] - 2026-12-18)
+#### Changes
+- **Nano v4 Pain-Point Eval Scenarios (`#25`–`#28`) (`scripts/paios_eval_runner.py`)**: Added `"hello"`, `"вася связь"`, `"what battery level"`, and `"what device am I using?"` scenarios plus immediate `aicore_error` detection and a `--scenarios` filter to `scripts/paios_eval_runner.py`.
+#### Fixes
+- **Nano v4 Tool Synthesis Hardening (`lib/engine.dart`)**: Disabled thinking during Nano v4 tool synthesis (`enableThinking: false`) and added transient `ErrorCode 5 (COMPUTE_ERROR)` / `BUSY` retry with compact tool-free prompt fallback.
+- **Broke Nano v4 Thinking Retry Loop (`lib/engine.dart`)**: Added `enableThinkingOverride` to `generateStream()`, automatically falling back to `enableThinking: false` when Nano v4 exhausts its 256-token budget on thoughts (0 visible text) or hits a stream error, and stopped error retries from resetting `_emptyStreamRetryCount`.
+- **Immediate Eval & Local Server Error Surfacing (`lib/engine.dart`)**: Completed `_activeTurnTraceCollector` on all terminal error paths so `/paios/v1/eval` and Local AI Server report AICore errors immediately instead of hanging until timeout; classified `5-COMPUTE_ERROR` accurately as `compute_error` instead of `npu_unavailable`.
+
 ## Update 1.9.0 ([1.9.0] - 2026-12-17)
 #### Changes
 - **Self-Hosted Flutter Web UI, Multimodal Image Ingestion & Ambient Lockscreen Dashboard (`lib/main_web.dart`, `ambient_server_dashboard.dart`, `MainActivity.kt`, `local_ai_server.dart`, `settings.dart`, `scripts/build_web_ui.ps1`)**: Embedded a 100% offline-capable Material 3 Flutter Web UI (`assets/web_ui/`) served directly by PAIOS on `:11435` with live phone chat sync (`GET /paios/v1/chats`), SSE streaming, multimodal image ingestion (file picker, clipboard `Ctrl+V` paste, drag-and-drop) with `downsampleImages` setting sync from the phone, live server tracker, and `X-PAIOS-Client` identification; added an OLED **Ambient Lockscreen Server Dashboard** (`FLAG_KEEP_SCREEN_ON`, `setShowWhenLocked`, `setTurnScreenOn`, dim-screen toggle) so Android AICore stays foreground while serving; and updated the Installed Packages modal so published `m3x_*` packages link directly to `pub.dev`.

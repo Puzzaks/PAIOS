@@ -2342,7 +2342,11 @@ class PaiosLocalAiServer {
       );
       _recordTokensPerSec(trace.tokensPerSec);
       _emitStateChanged();
-      await _sendJson(request.response, HttpStatus.ok, trace.toJson());
+      final payload = trace.toJson();
+      if (trace.error != null && trace.error!.isNotEmpty) {
+        payload['error'] = trace.error;
+      }
+      await _sendJson(request.response, HttpStatus.ok, payload);
       return;
     }
 
@@ -2355,37 +2359,54 @@ class PaiosLocalAiServer {
     response.headers.set('Connection', 'keep-alive');
     response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
-    final trace = await _enqueueGeneration(
-      () async {
-        final prepared = await _prepareSessionChat(
-          sessionId: sessionId,
-          resetSession: resetSession,
-        );
-        return await engine.runLocalServerTurn(
-          userPrompt: promptText,
-          sessionId: sessionId,
-          chatKey: prepared.chatKey,
-          onEvent: (PaiosEvalEvent event) {
-            try {
-              response.add(
-                utf8.encode(
-                  'event: ${event.sseEventName}\ndata: ${jsonEncode(event.data)}\n\n',
-                ),
-              );
-            } catch (_) {}
-          },
-        );
-      },
-      endpoint: endpoint,
-      clientLabel: clientLabel,
-    );
-    _recordTokensPerSec(trace.tokensPerSec);
-    _emitStateChanged();
-
     try {
+      final trace = await _enqueueGeneration(
+        () async {
+          final prepared = await _prepareSessionChat(
+            sessionId: sessionId,
+            resetSession: resetSession,
+          );
+          return await engine.runLocalServerTurn(
+            userPrompt: promptText,
+            sessionId: sessionId,
+            chatKey: prepared.chatKey,
+            onEvent: (PaiosEvalEvent event) {
+              try {
+                response.add(
+                  utf8.encode(
+                    'event: ${event.sseEventName}\ndata: ${jsonEncode(event.data)}\n\n',
+                  ),
+                );
+              } catch (_) {}
+            },
+          );
+        },
+        endpoint: endpoint,
+        clientLabel: clientLabel,
+      );
+      _recordTokensPerSec(trace.tokensPerSec);
+      _emitStateChanged();
+
+      if (trace.error != null && trace.error!.isNotEmpty) {
+        response.add(
+          utf8.encode(
+            'event: error\ndata: ${jsonEncode(<String, dynamic>{'error': trace.error})}\n\n',
+          ),
+        );
+      }
       response.add(utf8.encode('data: [DONE]\n\n'));
       await response.close();
-    } catch (_) {}
+    } catch (e) {
+      try {
+        response.add(
+          utf8.encode(
+            'event: error\ndata: ${jsonEncode(<String, dynamic>{'error': e.toString()})}\n\n',
+          ),
+        );
+        response.add(utf8.encode('data: [DONE]\n\n'));
+        await response.close();
+      } catch (_) {}
+    }
   }
 
   Future<void> _handleControl(HttpRequest request) async {
