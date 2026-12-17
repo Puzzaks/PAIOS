@@ -8,6 +8,7 @@ import '../../parts/translator.dart';
 import '../../services/local_ai_server.dart';
 import '../../services/toast_service.dart';
 import '../support/elements.dart';
+import 'ambient_server_dashboard.dart';
 
 class LocalServerSettingsPage extends StatefulWidget {
   final bool embedded;
@@ -150,6 +151,27 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
       }
     }
     return '127.0.0.1';
+  }
+
+  String _webUiUrlFromApiUrl(String apiUrl) {
+    final uri = Uri.tryParse(apiUrl);
+    if (uri != null && uri.host.isNotEmpty) {
+      final portPart = uri.hasPort ? ':${uri.port}' : '';
+      return '${uri.scheme}://${uri.host}$portPart/';
+    }
+    if (apiUrl.endsWith('/v1')) {
+      return '${apiUrl.substring(0, apiUrl.length - 3)}/';
+    }
+    return apiUrl.endsWith('/') ? apiUrl : '$apiUrl/';
+  }
+
+  void _openAmbientDashboard(BuildContext context) {
+    HapticFeedback.lightImpact();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const AmbientServerDashboardPage(),
+      ),
+    );
   }
 
   Widget _buildMetricPill(
@@ -705,6 +727,71 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
                 },
               ),
               if (engine.localServerEnabled) ...[
+                InkWell(
+                  onTap: () => _openAmbientDashboard(context),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 14,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            Icons.nights_stay_rounded,
+                            color: scheme.onPrimaryContainer,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _tr(
+                                  dict,
+                                  'local_server_ambient_dashboard',
+                                  'Ambient Lockscreen Dashboard',
+                                ),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 17,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _tr(
+                                  dict,
+                                  'local_server_ambient_dashboard_desc',
+                                  'Keep PAIOS awake & visible on lockscreen with live OLED status while serving',
+                                ),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Icon(
+                          Icons.open_in_full_rounded,
+                          size: 20,
+                          color: scheme.primary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
                 CardContents.turn(
                   title: _tr(
                     dict,
@@ -777,10 +864,31 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
             // 3. Connection & Generic OpenAI Setup
             if (engine.localServerEnabled) ...[
               Category.settings(
-                title: _tr(dict, 'local_server_endpoint', 'OpenAI Base URL'),
+                title: _tr(
+                  dict,
+                  'local_server_web_ui_and_api',
+                  'Web UI & OpenAI Base URL',
+                ),
                 context: context,
               ),
               cards.cardGroup([
+                ...engine.localServerUrls.map((url) {
+                  final webUiUrl = _webUiUrlFromApiUrl(url);
+                  return CardContents.tap(
+                    title: _tr(
+                      dict,
+                      'local_server_web_ui',
+                      'Web UI (Open in Browser)',
+                    ),
+                    subtitle: webUiUrl,
+                    trailing: Icon(
+                      Icons.public_rounded,
+                      size: 20,
+                      color: scheme.primary,
+                    ),
+                    action: () => _copyToClipboard(context, dict, webUiUrl),
+                  );
+                }),
                 ...engine.localServerUrls.map(
                   (url) => CardContents.tap(
                     title: _tr(dict, 'local_server_endpoint', 'OpenAI Base URL'),

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show VoidCallback;
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:geminilocal/engine.dart';
 
 /// Snapshot of a recent HTTP client connected to [PaiosLocalAiServer].
@@ -351,6 +352,7 @@ class PaiosLocalAiServer {
   HttpServer? _server;
   int _configuredPort = defaultPort;
   bool _allowLan = false;
+  bool _webUiEnabled = true;
   int _requestsServed = 0;
   String? _lastError;
   List<String> _cachedLanIps = const <String>[];
@@ -374,6 +376,12 @@ class PaiosLocalAiServer {
   int get port => _server?.port ?? _configuredPort;
   int get configuredPort => _configuredPort;
   bool get allowLan => _allowLan;
+  bool get webUiEnabled => _webUiEnabled;
+  set webUiEnabled(bool value) {
+    if (_webUiEnabled == value) return;
+    _webUiEnabled = value;
+    _emitStateChanged();
+  }
   int get requestsServed => _requestsServed;
   String? get lastError => _lastError;
   bool get isHandlingRequest => _isHandlingRequest;
@@ -449,7 +457,8 @@ class PaiosLocalAiServer {
   LocalServerClientInfo _recordClientRequest(HttpRequest request) {
     final ip = request.connectionInfo?.remoteAddress.address.trim() ?? '127.0.0.1';
     final ua = request.headers.value(HttpHeaders.userAgentHeader)?.trim() ?? '';
-    final label = parseClientLabel(ua);
+    final customClient = request.headers.value('x-paios-client')?.trim() ?? '';
+    final label = customClient.isNotEmpty ? customClient : parseClientLabel(ua);
     final key = '$ip|$label';
     final existing = _recentClientsByKey[key];
     final updated = LocalServerClientInfo(
@@ -574,7 +583,7 @@ class PaiosLocalAiServer {
     response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, Accept, X-Session-Id',
+      'Content-Type, Authorization, Accept, X-Session-Id, X-PAIOS-Client',
     );
   }
 
@@ -659,6 +668,19 @@ class PaiosLocalAiServer {
         return;
       }
 
+      if (method == 'GET' && normalizedPath == '/paios/v1/chats') {
+        await _handleChatsList(request);
+        return;
+      }
+
+      if (method == 'GET' && normalizedPath.startsWith('/paios/v1/chats/')) {
+        final rawId = normalizedPath.substring('/paios/v1/chats/'.length);
+        if (rawId.isNotEmpty && !rawId.contains('/')) {
+          await _handleChatDetail(request, Uri.decodeComponent(rawId));
+          return;
+        }
+      }
+
       if (method == 'POST' &&
           (normalizedPath == '/v1/chat/completions' ||
               normalizedPath == '/chat/completions')) {
@@ -693,6 +715,11 @@ class PaiosLocalAiServer {
       if (method == 'POST' && normalizedPath == '/paios/v1/control') {
         await _handleControl(request);
         return;
+      }
+
+      if (method == 'GET') {
+        final served = await _handleStaticWebUi(request, normalizedPath);
+        if (served) return;
       }
 
       await _sendJson(
@@ -744,6 +771,7 @@ class PaiosLocalAiServer {
         'running': isRunning,
         'port': port,
         'allowLan': _allowLan,
+        'webUiEnabled': _webUiEnabled,
         'urls': urls,
         'isAvailable': engine.isAvailable,
         'isInitialized': engine.isInitialized,
@@ -1997,6 +2025,188 @@ class PaiosLocalAiServer {
             'error': 'Unknown control action: $action',
           },
         );
+    }
+  }
+
+  Map<String, dynamic> _buildChatMetadata(
+    String chatId,
+    Map<dynamic, dynamic> raw,
+  ) {
+    return <String, dynamic>{
+      'id': chatId,
+      'name': raw['name']?.toString() ?? '',
+      'tokens': raw['tokens'] ?? '0',
+      'messageCount': raw['messageCount'] is num
+          ? (raw['messageCount'] as num).toInt()
+          : int.tryParse(raw['messageCount']?.toString() ?? '') ?? 0,
+      'pinned': raw['pinned'] == true,
+      'isArchived': raw['isArchived'] == true,
+      'promptId': raw['promptId']?.toString() ?? '',
+      'created': raw['created']?.toString() ?? '',
+      'updated': raw['updated']?.toString() ?? '',
+    };
+  }
+
+  Future<void> _handleChatsList(HttpRequest request) async {
+    final list = <Map<String, dynamic>>[];
+    for (final entry in engine.chatData.chats.entries) {
+      final key = entry.key.toString();
+      if (key == '0' || key == 'testing') continue;
+      if (entry.value is! Map) continue;
+      list.add(_buildChatMetadata(key, entry.value as Map<dynamic, dynamic>));
+    }
+
+    list.sort((a, b) {
+      final aPinned = a['pinned'] == true;
+      final bPinned = b['pinned'] == true;
+      if (aPinned != bPinned) return aPinned ? -1 : 1;
+
+      final aUpdatedStr = a['updated']?.toString() ?? '';
+      final bUpdatedStr = b['updated']?.toString() ?? '';
+      final aUpdatedNum = int.tryParse(aUpdatedStr);
+      final bUpdatedNum = int.tryParse(bUpdatedStr);
+      if (aUpdatedNum != null && bUpdatedNum != null) {
+        return bUpdatedNum.compareTo(aUpdatedNum);
+      }
+      return bUpdatedStr.compareTo(aUpdatedStr);
+    });
+
+    await _sendJson(
+      request.response,
+      HttpStatus.ok,
+      <String, dynamic>{'chats': list},
+    );
+  }
+
+  Future<void> _handleChatDetail(HttpRequest request, String chatId) async {
+    final raw = engine.chatData.chats[chatId];
+    if (raw is! Map) {
+      await _sendJson(
+        request.response,
+        HttpStatus.notFound,
+        <String, dynamic>{
+          'error': <String, dynamic>{
+            'message': 'Chat not found: $chatId',
+            'type': 'not_found_error',
+          },
+        },
+      );
+      return;
+    }
+
+    List<dynamic> decodedHistory = <dynamic>[];
+    final rawHistory = raw['history'];
+    if (rawHistory is String && rawHistory.trim().isNotEmpty) {
+      try {
+        final parsed = jsonDecode(rawHistory);
+        if (parsed is List) {
+          decodedHistory = parsed;
+        }
+      } catch (_) {}
+    } else if (rawHistory is List) {
+      decodedHistory = rawHistory;
+    }
+
+    final metadata = _buildChatMetadata(chatId, raw);
+    metadata['history'] = decodedHistory;
+
+    await _sendJson(
+      request.response,
+      HttpStatus.ok,
+      <String, dynamic>{'chat': metadata},
+    );
+  }
+
+  static String _contentTypeForPath(String assetPath) {
+    final lower = assetPath.toLowerCase();
+    if (lower.endsWith('.html')) return 'text/html; charset=utf-8';
+    if (lower.endsWith('.js') || lower.endsWith('.mjs')) {
+      return 'application/javascript; charset=utf-8';
+    }
+    if (lower.endsWith('.wasm')) return 'application/wasm';
+    if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+    if (lower.endsWith('.css')) return 'text/css; charset=utf-8';
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.svg')) return 'image/svg+xml';
+    if (lower.endsWith('.ico')) return 'image/x-icon';
+    if (lower.endsWith('.ttf')) return 'font/ttf';
+    if (lower.endsWith('.otf')) return 'font/otf';
+    if (lower.endsWith('.woff2')) return 'font/woff2';
+    return 'application/octet-stream';
+  }
+
+  Future<bool> _handleStaticWebUi(
+    HttpRequest request,
+    String normalizedPath,
+  ) async {
+    if (!_webUiEnabled) {
+      return false;
+    }
+
+    final decodedPath = Uri.decodeComponent(normalizedPath);
+    if (normalizedPath.contains('..') ||
+        decodedPath.contains('..') ||
+        request.uri.path.contains('..')) {
+      await _sendJson(
+        request.response,
+        HttpStatus.badRequest,
+        <String, dynamic>{
+          'error': <String, dynamic>{
+            'message': 'Invalid path',
+            'type': 'invalid_request_error',
+          },
+        },
+      );
+      return true;
+    }
+
+    final relPath = (decodedPath == '/' || decodedPath.isEmpty)
+        ? 'index.html'
+        : decodedPath.replaceFirst(RegExp(r'^/+'), '');
+    final assetKey = 'assets/web_ui/$relPath';
+
+    try {
+      final data = await rootBundle.load(assetKey);
+      final bytes =
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final response = request.response;
+      _applyCorsHeaders(response);
+      response.statusCode = HttpStatus.ok;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        _contentTypeForPath(assetKey),
+      );
+      response.add(bytes);
+      await response.close();
+      return true;
+    } catch (_) {
+      if (normalizedPath == '/' || normalizedPath == '/index.html') {
+        final response = request.response;
+        _applyCorsHeaders(response);
+        response.statusCode = HttpStatus.ok;
+        response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'text/html; charset=utf-8',
+        );
+        response.write(
+          '<!DOCTYPE html>'
+          '<html lang="en">'
+          '<head><meta charset="utf-8">'
+          '<meta name="viewport" content="width=device-width,initial-scale=1">'
+          '<title>PAIOS Local AI Server</title></head>'
+          '<body style="font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;">'
+          '<h1>PAIOS Local AI Server</h1>'
+          '<p>Server is running on port $port.</p>'
+          '<ul>'
+          '<li><a href="/health">/health</a></li>'
+          '<li><a href="/v1/models">/v1/models</a></li>'
+          '</ul>'
+          '</body></html>',
+        );
+        await response.close();
+        return true;
+      }
+      return false;
     }
   }
 }

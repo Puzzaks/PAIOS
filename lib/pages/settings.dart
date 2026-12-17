@@ -559,20 +559,150 @@ class SettingsPageState extends State<SettingsPage> {
 
   void _showModulesDialog(BuildContext context, AIEngine engine) {
     final deps = M3x.dependencies;
-    SettingsBentoHeader.showDependenciesDialog(
-      context,
-      title: '${engine.dict.value("installed_packages")} (${deps.length})',
-      subtitle: engine.dict.value("installed_packages_desc"),
-      workspaceBadge: engine.dict.value("package_workspace"),
-      pubBadge: engine.dict.value("package_pub"),
-      dependencies: deps,
-      onPackageTap: (name, spec, isWorkspace) {
-        if (!isWorkspace) {
-          launchUrl(
-            Uri.parse('https://pub.dev/packages/$name'),
-            mode: LaunchMode.externalApplication,
-          );
-        }
+    final entries = deps.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final title = '${engine.dict.value("installed_packages")} (${entries.length})';
+    final subtitle = engine.dict.value("installed_packages_desc");
+    final workspaceBadge = engine.dict.value("package_workspace");
+    final pubBadge = engine.dict.value("package_pub");
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final scheme = theme.colorScheme;
+        return DraggableScrollableSheet(
+          initialChildSize: 0.7,
+          minChildSize: 0.4,
+          maxChildSize: 0.92,
+          expand: false,
+          builder: (context, scrollController) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (subtitle.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          subtitle,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Divider(
+                  height: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.5),
+                ),
+                Expanded(
+                  child: ListView.separated(
+                    controller: scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    itemCount: entries.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (context, index) {
+                      final entry = entries[index];
+                      final String name = entry.key;
+                      final String spec = entry.value.trim();
+                      final bool isWorkspace =
+                          spec.startsWith('path:') || spec == 'workspace';
+
+                      return Material(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(14),
+                        child: ListTile(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          title: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodyLarge?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    fontFamily: 'monospace',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isWorkspace
+                                      ? scheme.secondaryContainer
+                                      : scheme.primaryContainer,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  isWorkspace ? workspaceBadge : pubBadge,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: isWorkspace
+                                        ? scheme.onSecondaryContainer
+                                        : scheme.onPrimaryContainer,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              spec,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontFamily: 'monospace',
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          trailing: isWorkspace
+                              ? null
+                              : Icon(
+                                  Icons.open_in_new_rounded,
+                                  size: 18,
+                                  color: scheme.primary,
+                                ),
+                          onTap: isWorkspace
+                              ? null
+                              : () {
+                                  launchUrl(
+                                    Uri.parse('https://pub.dev/packages/$name'),
+                                    mode: LaunchMode.externalApplication,
+                                  );
+                                },
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            );
+          },
+        );
       },
     );
   }

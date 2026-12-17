@@ -1,0 +1,11 @@
+{
+  "name": "PAIOS — Local AI",
+  "short_name": "PAIOS",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#121212",
+  "theme_color": "#121212",
+  "description": "PAIOS — Local AI on-device web client served by your phone.",
+  "orientation": "any",
+  "prefer_related_applications": false
+}

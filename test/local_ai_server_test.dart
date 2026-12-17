@@ -8,6 +8,26 @@ import 'package:geminilocal/services/local_ai_server.dart';
 import 'package:hive/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+Future<({int statusCode, String rawText, HttpHeaders headers})> _httpGetRaw(
+  Uri uri, {
+  Map<String, String>? headers,
+}) async {
+  final client = HttpClient();
+  try {
+    final req = await client.getUrl(uri);
+    headers?.forEach((k, v) => req.headers.set(k, v));
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    return (
+      statusCode: res.statusCode,
+      rawText: body,
+      headers: res.headers,
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<({int statusCode, Map<String, dynamic> json, HttpHeaders headers})>
     _httpGetJson(Uri uri) async {
   final client = HttpClient();
@@ -575,6 +595,163 @@ void main() {
         expect(server.activeRequestClient, isNull);
         expect(server.recentClients.first.label, 'Python');
         expect(server.recentClients.first.requestCount, 1);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('GET /paios/v1/chats and GET /paios/v1/chats/<id> return sorted metadata and decoded history', () async {
+      final port = engine.localServerPort;
+      engine.chatData.chats['0'] = <String, dynamic>{
+        'name': 'Ignored zero',
+        'updated': '9999999999999',
+        'history': '[]',
+      };
+      engine.chatData.chats['testing'] = <String, dynamic>{
+        'name': 'Ignored testing',
+        'updated': '9999999999998',
+        'history': '[]',
+      };
+      engine.chatData.chats['chat_old'] = <String, dynamic>{
+        'name': 'Older Chat',
+        'tokens': '12',
+        'messageCount': 2,
+        'pinned': false,
+        'isArchived': false,
+        'promptId': 'default',
+        'created': '1700000001000',
+        'updated': '1700000002000',
+        'history': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{'user': 'User', 'message': 'Hello old'},
+          <String, dynamic>{'user': 'Gemini', 'message': 'Hi old'},
+        ]),
+      };
+      engine.chatData.chats['chat_new'] = <String, dynamic>{
+        'name': 'Newer Chat',
+        'tokens': '25',
+        'messageCount': 2,
+        'pinned': false,
+        'isArchived': false,
+        'promptId': 'default',
+        'created': '1700000003000',
+        'updated': '1700000005000',
+        'history': <Map<String, dynamic>>[
+          <String, dynamic>{'user': 'User', 'message': 'Hello new'},
+          <String, dynamic>{'user': 'Gemini', 'message': 'Hi new'},
+        ],
+      };
+      engine.chatData.chats['chat_pinned'] = <String, dynamic>{
+        'name': 'Pinned Chat',
+        'tokens': '8',
+        'messageCount': 1,
+        'pinned': true,
+        'isArchived': false,
+        'promptId': 'default',
+        'created': '1700000000100',
+        'updated': '1700000000500',
+        'history': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{'user': 'User', 'message': 'Pinned note'},
+        ]),
+      };
+
+      // 1. List endpoint: skips '0' and 'testing', pinned first then updated desc, omits history
+      final listRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats'),
+      );
+      expect(listRes.statusCode, HttpStatus.ok);
+      final chats = listRes.json['chats'] as List<dynamic>;
+      expect(chats, hasLength(3));
+      expect(
+        chats.map((c) => (c as Map)['id']).toList(),
+        <String>['chat_pinned', 'chat_new', 'chat_old'],
+      );
+      for (final item in chats) {
+        final map = item as Map<String, dynamic>;
+        expect(map.containsKey('history'), isFalse);
+        expect(map.containsKey('name'), isTrue);
+        expect(map.containsKey('tokens'), isTrue);
+        expect(map.containsKey('messageCount'), isTrue);
+        expect(map.containsKey('pinned'), isTrue);
+        expect(map.containsKey('isArchived'), isTrue);
+        expect(map.containsKey('promptId'), isTrue);
+        expect(map.containsKey('created'), isTrue);
+        expect(map.containsKey('updated'), isTrue);
+      }
+
+      // 2. Detail endpoint for existing chat (JSON string history -> decoded List)
+      final detailRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_old'),
+      );
+      expect(detailRes.statusCode, HttpStatus.ok);
+      final chat = detailRes.json['chat'] as Map<String, dynamic>;
+      expect(chat['id'], 'chat_old');
+      expect(chat['name'], 'Older Chat');
+      expect(chat['history'], isA<List>());
+      final history = chat['history'] as List<dynamic>;
+      expect(history, hasLength(2));
+      expect((history.first as Map)['message'], 'Hello old');
+
+      // 3. Detail endpoint for existing chat with List history
+      final listHistoryRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_new'),
+      );
+      expect(listHistoryRes.statusCode, HttpStatus.ok);
+      expect(
+        ((listHistoryRes.json['chat'] as Map)['history'] as List),
+        hasLength(2),
+      );
+
+      // 4. Detail endpoint for nonexistent chat -> 404
+      final missingRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats/nonexistent_id'),
+      );
+      expect(missingRes.statusCode, HttpStatus.notFound);
+      expect(missingRes.json['error'], isA<Map>());
+    });
+
+    test('GET / serves HTML Web UI (or fallback), respects webUiEnabled, and honors X-PAIOS-Client header', () async {
+      final server = PaiosLocalAiServer(engine: engine, port: 0);
+      final started = await server.start(portOverride: 0, allowLanOverride: false);
+      expect(started, isTrue);
+
+      try {
+        // 1. Default webUiEnabled == true: GET / returns 200 text/html
+        expect(server.webUiEnabled, isTrue);
+        final rootRes = await _httpGetRaw(
+          Uri.parse('http://127.0.0.1:${server.port}/'),
+          headers: <String, String>{
+            HttpHeaders.userAgentHeader: 'Mozilla/5.0 Chrome/131.0',
+            'X-PAIOS-Client': 'PAIOS Web UI',
+          },
+        );
+        expect(rootRes.statusCode, HttpStatus.ok);
+        expect(rootRes.headers.contentType?.mimeType, 'text/html');
+        expect(
+          rootRes.headers.value('access-control-allow-headers'),
+          contains('X-PAIOS-Client'),
+        );
+        expect(server.recentClients, isNotEmpty);
+        expect(server.recentClients.first.label, 'PAIOS Web UI');
+
+        // 2. /health includes webUiEnabled
+        final healthEnabled = await _httpGetJson(
+          Uri.parse('http://127.0.0.1:${server.port}/health'),
+        );
+        expect(healthEnabled.statusCode, HttpStatus.ok);
+        expect(healthEnabled.json['webUiEnabled'], isTrue);
+
+        // 3. When webUiEnabled == false, GET / returns 404 JSON API-only response
+        server.webUiEnabled = false;
+        final healthDisabled = await _httpGetJson(
+          Uri.parse('http://127.0.0.1:${server.port}/health'),
+        );
+        expect(healthDisabled.json['webUiEnabled'], isFalse);
+
+        final disabledRoot = await _httpGetJson(
+          Uri.parse('http://127.0.0.1:${server.port}/'),
+        );
+        expect(disabledRoot.statusCode, HttpStatus.notFound);
+        expect(disabledRoot.json['error'], isA<Map>());
       } finally {
         await server.stop();
       }

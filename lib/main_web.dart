@@ -1,0 +1,1679 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:http/http.dart' as http;
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const PaiosWebApp());
+}
+
+/// Root Material 3 application for the PAIOS Local AI Web UI.
+class PaiosWebApp extends StatefulWidget {
+  const PaiosWebApp({super.key});
+
+  @override
+  State<PaiosWebApp> createState() => _PaiosWebAppState();
+}
+
+class _PaiosWebAppState extends State<PaiosWebApp> {
+  ThemeMode _themeMode = ThemeMode.dark;
+
+  void _toggleTheme() {
+    setState(() {
+      _themeMode =
+          _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final darkScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF7C83FF),
+      brightness: Brightness.dark,
+      surface: const Color(0xFF121212),
+    );
+    final lightScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF4F46E5),
+      brightness: Brightness.light,
+    );
+
+    return MaterialApp(
+      title: 'PAIOS — Local AI',
+      debugShowCheckedModeBanner: false,
+      themeMode: _themeMode,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: lightScheme,
+        scaffoldBackgroundColor: lightScheme.surface,
+      ),
+      darkTheme: ThemeData(
+        useMaterial3: true,
+        colorScheme: darkScheme,
+        scaffoldBackgroundColor: const Color(0xFF121212),
+      ),
+      home: PaiosWebHomePage(
+        isDarkMode: _themeMode == ThemeMode.dark,
+        onToggleTheme: _toggleTheme,
+      ),
+    );
+  }
+}
+
+class _ServerHealth {
+  final bool online;
+  final String modelName;
+  final bool isDemoMode;
+  final bool isGenerating;
+  final int activeToolsCount;
+  final int requestsServed;
+
+  const _ServerHealth({
+    required this.online,
+    this.modelName = '',
+    this.isDemoMode = false,
+    this.isGenerating = false,
+    this.activeToolsCount = 0,
+    this.requestsServed = 0,
+  });
+
+  static const offline = _ServerHealth(online: false);
+}
+
+class _PhoneChatSummary {
+  final String id;
+  final String name;
+  final int messageCount;
+  final String updatedRaw;
+  final bool pinned;
+
+  const _PhoneChatSummary({
+    required this.id,
+    required this.name,
+    required this.messageCount,
+    required this.updatedRaw,
+    required this.pinned,
+  });
+}
+
+class _ChatMessage {
+  final bool isUser;
+  String text;
+  String thoughtProcess;
+  final String author;
+  final String? timeRaw;
+  bool isStreaming;
+  bool isError = false;
+
+  _ChatMessage({
+    required this.isUser,
+    required this.text,
+    this.thoughtProcess = '',
+    this.author = 'PAIOS',
+    this.timeRaw,
+    this.isStreaming = false,
+  });
+}
+
+class PaiosWebHomePage extends StatefulWidget {
+  final bool isDarkMode;
+  final VoidCallback onToggleTheme;
+
+  const PaiosWebHomePage({
+    super.key,
+    required this.isDarkMode,
+    required this.onToggleTheme,
+  });
+
+  @override
+  State<PaiosWebHomePage> createState() => _PaiosWebHomePageState();
+}
+
+class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
+  static const double _wideBreakpoint = 800.0;
+  static const double _sidebarWidth = 280.0;
+  static const Map<String, String> _clientHeaders = <String, String>{
+    'X-PAIOS-Client': 'PAIOS Web UI',
+  };
+
+  late String _baseUrl;
+  _ServerHealth _health = _ServerHealth.offline;
+  List<String> _models = <String>['paios-local'];
+  String _selectedModel = 'paios-local';
+  List<_PhoneChatSummary> _chats = <_PhoneChatSummary>[];
+  String? _selectedChatId;
+  String _currentChatTitle = 'New Chat';
+  String _activeSessionId = '';
+  final List<_ChatMessage> _messages = <_ChatMessage>[];
+
+  bool _isRefreshing = false;
+  bool _isLoadingChat = false;
+  bool _isStreaming = false;
+  http.Client? _activeStreamClient;
+
+  final TextEditingController _composerController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  late final FocusNode _composerFocusNode;
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  @override
+  void initState() {
+    super.initState();
+    _baseUrl = _detectDefaultBaseUrl();
+    _activeSessionId = _newSessionId();
+    _composerFocusNode = FocusNode(onKeyEvent: _handleComposerKeyEvent);
+    _refreshAll();
+  }
+
+  @override
+  void dispose() {
+    _activeStreamClient?.close();
+    _composerController.dispose();
+    _scrollController.dispose();
+    _composerFocusNode.dispose();
+    super.dispose();
+  }
+
+  String _detectDefaultBaseUrl() {
+    try {
+      final base = Uri.base;
+      if (kIsWeb &&
+          (base.scheme == 'http' || base.scheme == 'https') &&
+          base.host.isNotEmpty) {
+        return _normalizeBaseUrl(base.origin);
+      }
+    } catch (_) {}
+    return 'http://127.0.0.1:11435';
+  }
+
+  String _normalizeBaseUrl(String raw) {
+    var cleaned = raw.trim();
+    if (cleaned.isEmpty) return 'http://127.0.0.1:11435';
+    if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) {
+      cleaned = 'http://$cleaned';
+    }
+    return cleaned.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  String _newSessionId() => 'web_${DateTime.now().millisecondsSinceEpoch}';
+
+  KeyEventResult _handleComposerKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      final isShift = HardwareKeyboard.instance.isShiftPressed;
+      if (!isShift) {
+        if (!_isStreaming && _composerController.text.trim().isNotEmpty) {
+          _sendMessage();
+        }
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _refreshAll() async {
+    if (_isRefreshing) return;
+    setState(() => _isRefreshing = true);
+    await Future.wait<void>(<Future<void>>[
+      _fetchHealth(),
+      _fetchModels(),
+      _fetchChats(),
+    ]);
+    if (mounted) {
+      setState(() => _isRefreshing = false);
+    }
+  }
+
+  Future<void> _fetchHealth() async {
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('$_baseUrl/health'),
+            headers: _clientHeaders,
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          final online = map['running'] == true || map['ok'] == true;
+          final modelInfo = (map['modelInfo'] ??
+                  map['model'] ??
+                  map['activeModel'] ??
+                  '')
+              .toString()
+              .trim();
+          final isDemo = map['isDemoMode'] == true;
+          final isGen = map['isGenerating'] == true;
+          final toolsCount = (map['activeToolsCount'] as num?)?.toInt() ?? 0;
+          final requestsServed = (map['requestsServed'] as num?)?.toInt() ?? 0;
+          if (!mounted) return;
+          setState(() {
+            _health = _ServerHealth(
+              online: online,
+              modelName: modelInfo,
+              isDemoMode: isDemo,
+              isGenerating: isGen,
+              activeToolsCount: toolsCount,
+              requestsServed: requestsServed,
+            );
+          });
+          return;
+        }
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _health = _ServerHealth.offline);
+    }
+  }
+
+  Future<void> _fetchModels() async {
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('$_baseUrl/v1/models'),
+            headers: _clientHeaders,
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        final rawList = decoded is Map ? decoded['data'] : decoded;
+        if (rawList is List) {
+          final parsed = <String>[];
+          for (final item in rawList) {
+            if (item is Map && item['id'] != null) {
+              final id = item['id'].toString().trim();
+              if (id.isNotEmpty && !parsed.contains(id)) {
+                parsed.add(id);
+              }
+            } else if (item is String && item.trim().isNotEmpty) {
+              if (!parsed.contains(item.trim())) {
+                parsed.add(item.trim());
+              }
+            }
+          }
+          if (parsed.isNotEmpty && mounted) {
+            setState(() {
+              _models = parsed;
+              if (!_models.contains(_selectedModel)) {
+                _selectedModel = _models.contains('paios-local')
+                    ? 'paios-local'
+                    : _models.first;
+              }
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _fetchChats() async {
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('$_baseUrl/paios/v1/chats'),
+            headers: _clientHeaders,
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        dynamic rawList;
+        if (decoded is List) {
+          rawList = decoded;
+        } else if (decoded is Map) {
+          rawList = decoded['chats'] ?? decoded['data'] ?? decoded['items'];
+        }
+        if (rawList is List) {
+          final parsed = <_PhoneChatSummary>[];
+          for (final entry in rawList) {
+            if (entry is! Map) continue;
+            final map = Map<String, dynamic>.from(entry);
+            final id = (map['id'] ?? map['key'] ?? map['chatKey'] ?? '')
+                .toString()
+                .trim();
+            if (id.isEmpty) continue;
+            final name =
+                (map['name'] ?? map['title'] ?? 'Untitled Chat').toString().trim();
+            final count = (map['messageCount'] as num?)?.toInt() ??
+                (map['count'] as num?)?.toInt() ??
+                0;
+            final updated =
+                (map['updated'] ?? map['created'] ?? '').toString().trim();
+            final pinned = map['pinned'] == true;
+            parsed.add(
+              _PhoneChatSummary(
+                id: id,
+                name: name.isEmpty ? 'Untitled Chat' : name,
+                messageCount: count,
+                updatedRaw: updated,
+                pinned: pinned,
+              ),
+            );
+          }
+          if (!mounted) return;
+          setState(() => _chats = parsed);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openPhoneChat(_PhoneChatSummary chat, {bool closeDrawer = false}) async {
+    if (closeDrawer && (_scaffoldKey.currentState?.isDrawerOpen ?? false)) {
+      Navigator.of(context).pop();
+    }
+    if (_isStreaming) {
+      _stopStreaming();
+    }
+    setState(() {
+      _selectedChatId = chat.id;
+      _currentChatTitle = chat.name;
+      _activeSessionId = chat.id;
+      _isLoadingChat = true;
+      _messages.clear();
+    });
+
+    try {
+      final encodedId = Uri.encodeComponent(chat.id);
+      final resp = await http
+          .get(
+            Uri.parse('$_baseUrl/paios/v1/chats/$encodedId'),
+            headers: _clientHeaders,
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          final chatObj = map['chat'] is Map
+              ? Map<String, dynamic>.from(map['chat'] as Map)
+              : map;
+          final title =
+              (chatObj['name'] ?? chatObj['title'] ?? chat.name).toString().trim();
+          final dynamic rawHistory =
+              chatObj['history'] ?? map['history'] ?? map['messages'];
+          final parsedMessages = _parseHistoryMessages(rawHistory);
+          if (!mounted) return;
+          setState(() {
+            _currentChatTitle = title.isEmpty ? chat.name : title;
+            _messages
+              ..clear()
+              ..addAll(parsedMessages);
+            _isLoadingChat = false;
+          });
+          _scrollToBottom(immediate: true);
+          return;
+        }
+      }
+      if (!mounted) return;
+      setState(() => _isLoadingChat = false);
+      _showSnack('Failed to load chat (${resp.statusCode})');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoadingChat = false);
+      _showSnack('Could not load chat: $e');
+    }
+  }
+
+  List<_ChatMessage> _parseHistoryMessages(dynamic rawHistory) {
+    dynamic listCandidate = rawHistory;
+    if (rawHistory is String && rawHistory.trim().isNotEmpty) {
+      try {
+        listCandidate = jsonDecode(rawHistory);
+      } catch (_) {
+        return <_ChatMessage>[];
+      }
+    }
+    if (listCandidate is! List) return <_ChatMessage>[];
+
+    final result = <_ChatMessage>[];
+    for (final item in listCandidate) {
+      if (item is! Map) continue;
+      final m = Map<String, dynamic>.from(item);
+      final userField = (m['user'] ?? m['role'] ?? '').toString().trim();
+      final isUser =
+          userField == 'User' || userField.toLowerCase() == 'user';
+      final messageText =
+          (m['message'] ?? m['content'] ?? '').toString();
+      final thought = (m['thoughtProcess'] ??
+              m['reasoning_content'] ??
+              m['thought'] ??
+              '')
+          .toString()
+          .trim();
+      final author = (m['author'] ?? (isUser ? 'You' : 'PAIOS'))
+          .toString()
+          .trim();
+      final timeRaw = m['time']?.toString();
+
+      if (messageText.isEmpty && thought.isEmpty) continue;
+      result.add(
+        _ChatMessage(
+          isUser: isUser,
+          text: messageText,
+          thoughtProcess: thought,
+          author: author.isEmpty ? (isUser ? 'You' : 'PAIOS') : author,
+          timeRaw: timeRaw,
+        ),
+      );
+    }
+    return result;
+  }
+
+  void _startNewChat({bool closeDrawer = false}) {
+    if (closeDrawer && (_scaffoldKey.currentState?.isDrawerOpen ?? false)) {
+      Navigator.of(context).pop();
+    }
+    if (_isStreaming) {
+      _stopStreaming();
+    }
+    setState(() {
+      _selectedChatId = null;
+      _currentChatTitle = 'New Chat';
+      _activeSessionId = _newSessionId();
+      _messages.clear();
+    });
+    _composerFocusNode.requestFocus();
+  }
+
+  void _stopStreaming() {
+    _activeStreamClient?.close();
+    _activeStreamClient = null;
+    if (mounted) {
+      setState(() {
+        _isStreaming = false;
+        for (final msg in _messages) {
+          msg.isStreaming = false;
+        }
+      });
+    }
+  }
+
+  Future<void> _sendMessage([String? presetPrompt]) async {
+    final text = (presetPrompt ?? _composerController.text).trim();
+    if (text.isEmpty || _isStreaming) return;
+
+    if (presetPrompt == null) {
+      _composerController.clear();
+    }
+
+    final userMsg = _ChatMessage(
+      isUser: true,
+      text: text,
+      author: 'You',
+    );
+    final assistantMsg = _ChatMessage(
+      isUser: false,
+      text: '',
+      thoughtProcess: '',
+      author: _selectedModel == 'paios-local' ? 'PAIOS' : _selectedModel,
+      isStreaming: true,
+    );
+
+    setState(() {
+      if (_messages.isEmpty && _currentChatTitle == 'New Chat') {
+        _currentChatTitle =
+            text.length > 36 ? '${text.substring(0, 36)}…' : text;
+      }
+      _messages.add(userMsg);
+      _messages.add(assistantMsg);
+      _isStreaming = true;
+    });
+    _scrollToBottom();
+
+    // Build OpenAI-compatible conversation history up to and including the new user prompt.
+    final payloadMessages = <Map<String, String>>[];
+    for (int i = 0; i < _messages.length - 1; i++) {
+      final msg = _messages[i];
+      if (msg.isError) continue;
+      payloadMessages.add(<String, String>{
+        'role': msg.isUser ? 'user' : 'assistant',
+        'content': msg.text,
+      });
+    }
+
+    final client = http.Client();
+    _activeStreamClient = client;
+
+    try {
+      final req = http.Request(
+        'POST',
+        Uri.parse('$_baseUrl/v1/chat/completions'),
+      );
+      req.headers.addAll(_clientHeaders);
+      req.headers['Content-Type'] = 'application/json';
+      req.headers['Accept'] = 'text/event-stream, application/json';
+      req.body = jsonEncode(<String, dynamic>{
+        'model': _selectedModel,
+        'messages': payloadMessages,
+        'session_id': _activeSessionId,
+        'stream': true,
+      });
+
+      final streamedResponse = await client.send(req);
+      if (streamedResponse.statusCode < 200 ||
+          streamedResponse.statusCode >= 300) {
+        final errBody = await streamedResponse.stream.bytesToString();
+        String errText = 'HTTP ${streamedResponse.statusCode}';
+        try {
+          final errJson = jsonDecode(errBody);
+          if (errJson is Map && errJson['error'] is Map) {
+            errText =
+                errJson['error']['message']?.toString() ?? errText;
+          } else if (errBody.trim().isNotEmpty) {
+            errText = '$errText: ${errBody.trim()}';
+          }
+        } catch (_) {
+          if (errBody.trim().isNotEmpty) {
+            errText = '$errText: ${errBody.trim()}';
+          }
+        }
+        throw Exception(errText);
+      }
+
+      final contentType =
+          (streamedResponse.headers['content-type'] ?? '').toLowerCase();
+
+      if (contentType.contains('application/json') &&
+          !contentType.contains('text/event-stream')) {
+        // Non-streaming JSON fallback.
+        final bodyStr = await streamedResponse.stream.bytesToString();
+        _applyCompletionJson(bodyStr, assistantMsg);
+      } else {
+        // SSE stream parsing.
+        final rawBuffer = StringBuffer();
+        bool sawSseData = false;
+
+        await for (final line in streamedResponse.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())) {
+          if (!mounted) break;
+          rawBuffer.writeln(line);
+          final trimmed = line.trim();
+          if (trimmed.isEmpty) continue;
+          if (!trimmed.startsWith('data:')) continue;
+
+          sawSseData = true;
+          final dataPayload = trimmed.substring(5).trim();
+          if (dataPayload == '[DONE]') {
+            break;
+          }
+          _applySsePayload(dataPayload, assistantMsg);
+        }
+
+        // Fallback if server returned raw JSON without SSE content-type header.
+        if (!sawSseData && rawBuffer.toString().trim().isNotEmpty) {
+          _applyCompletionJson(rawBuffer.toString().trim(), assistantMsg);
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          assistantMsg.isStreaming = false;
+          if (assistantMsg.text.trim().isEmpty &&
+              assistantMsg.thoughtProcess.trim().isEmpty) {
+            assistantMsg.text = '_No response returned._';
+          }
+          _isStreaming = false;
+        });
+        _scrollToBottom();
+        unawaited(_fetchChats());
+        unawaited(_fetchHealth());
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final wasCancelled = _activeStreamClient != client;
+      setState(() {
+        assistantMsg.isStreaming = false;
+        _isStreaming = false;
+        if (!wasCancelled) {
+          assistantMsg.isError = true;
+          if (assistantMsg.text.trim().isEmpty) {
+            assistantMsg.text = 'Error: $e';
+          } else {
+            assistantMsg.text = '${assistantMsg.text}\n\n_Error: ${e}_';
+          }
+        }
+      });
+    } finally {
+      if (_activeStreamClient == client) {
+        _activeStreamClient = null;
+      }
+      client.close();
+    }
+  }
+
+  void _applySsePayload(String jsonStr, _ChatMessage target) {
+    try {
+      final decoded = jsonDecode(jsonStr);
+      if (decoded is! Map) return;
+      final choices = decoded['choices'];
+      if (choices is! List || choices.isEmpty) return;
+      final first = choices.first;
+      if (first is! Map) return;
+
+      final delta = first['delta'];
+      final message = first['message'];
+      String contentChunk = '';
+      String reasoningChunk = '';
+
+      if (delta is Map) {
+        if (delta['content'] != null) {
+          contentChunk = delta['content'].toString();
+        }
+        if (delta['reasoning_content'] != null) {
+          reasoningChunk = delta['reasoning_content'].toString();
+        } else if (delta['thought'] != null) {
+          reasoningChunk = delta['thought'].toString();
+        }
+      } else if (message is Map) {
+        if (message['content'] != null) {
+          contentChunk = message['content'].toString();
+        }
+        if (message['reasoning_content'] != null) {
+          reasoningChunk = message['reasoning_content'].toString();
+        }
+      }
+
+      if (contentChunk.isNotEmpty || reasoningChunk.isNotEmpty) {
+        setState(() {
+          if (contentChunk.isNotEmpty) {
+            target.text += contentChunk;
+          }
+          if (reasoningChunk.isNotEmpty) {
+            target.thoughtProcess += reasoningChunk;
+          }
+        });
+        _scrollToBottom();
+      }
+    } catch (_) {
+      // Ignore malformed/partial SSE keep-alive lines.
+    }
+  }
+
+  void _applyCompletionJson(String bodyStr, _ChatMessage target) {
+    try {
+      final decoded = jsonDecode(bodyStr);
+      if (decoded is! Map) return;
+      final choices = decoded['choices'];
+      if (choices is! List || choices.isEmpty) return;
+      final first = choices.first;
+      if (first is! Map) return;
+      final msg = first['message'];
+      if (msg is Map) {
+        final content = (msg['content'] ?? '').toString();
+        final reasoning =
+            (msg['reasoning_content'] ?? msg['thought'] ?? '').toString();
+        if (mounted) {
+          setState(() {
+            target.text = content;
+            if (reasoning.isNotEmpty) {
+              target.thoughtProcess = reasoning;
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _scrollToBottom({bool immediate = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollController.hasClients) return;
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      if (immediate) {
+        _scrollController.jumpTo(maxExtent);
+      } else {
+        _scrollController.animateTo(
+          maxExtent,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _openServerSettingsDialog() async {
+    final controller = TextEditingController(text: _baseUrl);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('PAIOS Server URL'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Point to your phone\'s PaiosLocalAiServer address (default port 11435).',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Server Base URL',
+                hintText: 'http://192.168.1.42:11435',
+                border: OutlineInputBorder(),
+              ),
+              onSubmitted: (val) => Navigator.of(ctx).pop(val),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text),
+            child: const Text('Connect'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (result != null && result.trim().isNotEmpty) {
+      setState(() {
+        _baseUrl = _normalizeBaseUrl(result);
+      });
+      await _refreshAll();
+    }
+  }
+
+  String _formatChatSubtitle(_PhoneChatSummary chat) {
+    final parts = <String>[];
+    if (chat.messageCount > 0) {
+      parts.add('${chat.messageCount} msg${chat.messageCount == 1 ? '' : 's'}');
+    }
+    final tsMs = int.tryParse(chat.updatedRaw);
+    if (tsMs != null && tsMs > 0) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(tsMs);
+      final now = DateTime.now();
+      if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+        final hh = dt.hour.toString().padLeft(2, '0');
+        final mm = dt.minute.toString().padLeft(2, '0');
+        parts.add('$hh:$mm');
+      } else {
+        parts.add('${dt.month}/${dt.day}');
+      }
+    }
+    return parts.isEmpty ? 'Synced from phone' : parts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= _wideBreakpoint;
+        if (isWide) {
+          return Scaffold(
+            key: _scaffoldKey,
+            body: Row(
+              children: [
+                SizedBox(
+                  width: _sidebarWidth,
+                  child: _buildSidebar(isInDrawer: false),
+                ),
+                const VerticalDivider(width: 1, thickness: 1),
+                Expanded(child: _buildChatPane(isWide: true)),
+              ],
+            ),
+          );
+        }
+
+        return Scaffold(
+          key: _scaffoldKey,
+          drawer: Drawer(
+            width: _sidebarWidth + 16,
+            child: _buildSidebar(isInDrawer: true),
+          ),
+          body: _buildChatPane(isWide: false),
+        );
+      },
+    );
+  }
+
+  Widget _buildSidebar({required bool isInDrawer}) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Material(
+      color: cs.surfaceContainerLow,
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Branding header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 12, 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 20,
+                      color: cs.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'PAIOS',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                        Text(
+                          'Local AI Server',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh server & chats',
+                    onPressed: _isRefreshing ? null : _refreshAll,
+                    icon: _isRefreshing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded, size: 20),
+                  ),
+                  IconButton(
+                    tooltip: 'Server URL settings',
+                    onPressed: _openServerSettingsDialog,
+                    icon: const Icon(Icons.settings_rounded, size: 20),
+                  ),
+                ],
+              ),
+            ),
+
+            // Connection status pill
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: _buildStatusPill(theme),
+            ),
+            const SizedBox(height: 12),
+
+            // New Chat button
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: FilledButton.tonalIcon(
+                onPressed: () => _startNewChat(closeDrawer: isInDrawer),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('New Chat'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(42),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // Model selector
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'MODEL',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: _models.contains(_selectedModel)
+                            ? _selectedModel
+                            : _models.first,
+                        isExpanded: true,
+                        borderRadius: BorderRadius.circular(12),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: cs.onSurface,
+                        ),
+                        items: _models
+                            .map(
+                              (m) => DropdownMenuItem<String>(
+                                value: m,
+                                child: Text(
+                                  m,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: _isStreaming
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setState(() => _selectedModel = value);
+                                }
+                              },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Text(
+                    'PHONE CHATS',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (_chats.isNotEmpty)
+                    Text(
+                      '${_chats.length}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+
+            // Synced chats list
+            Expanded(
+              child: _chats.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          _health.online
+                              ? 'No synced chats yet.\nStart a conversation!'
+                              : 'Connect to your phone to view synced chats.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      itemCount: _chats.length,
+                      itemBuilder: (context, index) {
+                        final chat = _chats[index];
+                        final selected = chat.id == _selectedChatId;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: ListTile(
+                            dense: true,
+                            selected: selected,
+                            selectedTileColor:
+                                cs.secondaryContainer.withValues(alpha: 0.7),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            leading: Icon(
+                              chat.pinned
+                                  ? Icons.push_pin_rounded
+                                  : Icons.chat_bubble_outline_rounded,
+                              size: 17,
+                              color: selected
+                                  ? cs.onSecondaryContainer
+                                  : cs.onSurfaceVariant,
+                            ),
+                            title: Text(
+                              chat.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.normal,
+                              ),
+                            ),
+                            subtitle: Text(
+                              _formatChatSubtitle(chat),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            onTap: () => _openPhoneChat(
+                              chat,
+                              closeDrawer: isInDrawer,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusPill(ThemeData theme) {
+    final cs = theme.colorScheme;
+    final online = _health.online;
+    final busy = _health.isGenerating || _isStreaming;
+    final statusColor = online ? const Color(0xFF22C55E) : cs.error;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: statusColor.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: statusColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  online ? 'Server Running' : 'Server Offline',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: online ? cs.onSurface : cs.error,
+                  ),
+                ),
+              ),
+              if (_health.isDemoMode)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: cs.tertiaryContainer,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    'DEMO',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.onTertiaryContainer,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 4),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: _isRefreshing ? null : _fetchHealth,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.sync_rounded,
+                    size: 15,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (online) ...[
+            if (_health.modelName.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                _health.modelName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                if (busy) ...[
+                  SizedBox(
+                    width: 10,
+                    height: 10,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: cs.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Generating',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ] else ...[
+                  Icon(
+                    Icons.bolt_rounded,
+                    size: 13,
+                    color: cs.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    'Idle',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const Spacer(),
+                Icon(
+                  Icons.bar_chart_rounded,
+                  size: 13,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 3),
+                Text(
+                  '${_health.requestsServed} reqs',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChatPane({required bool isWide}) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Column(
+      children: [
+        // Top bar
+        Container(
+          height: 58,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: cs.surface,
+            border: Border(
+              bottom: BorderSide(
+                color: cs.outlineVariant.withValues(alpha: 0.35),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              if (!isWide)
+                IconButton(
+                  tooltip: 'Open sidebar',
+                  icon: const Icon(Icons.menu_rounded),
+                  onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+                ),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _currentChatTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      '$_selectedModel · $_baseUrl',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: widget.isDarkMode
+                    ? 'Switch to light theme'
+                    : 'Switch to dark theme',
+                onPressed: widget.onToggleTheme,
+                icon: Icon(
+                  widget.isDarkMode
+                      ? Icons.light_mode_rounded
+                      : Icons.dark_mode_rounded,
+                  size: 20,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Server URL',
+                onPressed: _openServerSettingsDialog,
+                icon: const Icon(Icons.dns_rounded, size: 20),
+              ),
+            ],
+          ),
+        ),
+
+        // Messages area
+        Expanded(
+          child: _isLoadingChat
+              ? const Center(child: CircularProgressIndicator())
+              : _messages.isEmpty
+                  ? _buildEmptyState(theme)
+                  : SelectionArea(
+                      child: ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 20,
+                        ),
+                        itemCount: _messages.length,
+                        itemBuilder: (context, index) {
+                          return _buildMessageBubble(theme, _messages[index]);
+                        },
+                      ),
+                    ),
+        ),
+
+        // Bottom composer
+        _buildComposer(theme),
+      ],
+    );
+  }
+
+  Widget _buildEmptyState(ThemeData theme) {
+    final cs = theme.colorScheme;
+    final suggestions = <String>[
+      'What tools do you have available right now?',
+      'Summarize what PAIOS Local AI can do on-device.',
+      'Write a clean Dart function to debounce search input.',
+    ];
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 600),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 28,
+                  color: cs.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'PAIOS — Local AI',
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _health.online
+                    ? 'Connected to your phone on $_baseUrl using $_selectedModel.'
+                    : 'Server appears offline at $_baseUrl. Check your phone or edit the Server URL.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: suggestions
+                    .map(
+                      (prompt) => ActionChip(
+                        label: Text(prompt),
+                        onPressed: _isStreaming
+                            ? null
+                            : () => _sendMessage(prompt),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageBubble(ThemeData theme, _ChatMessage msg) {
+    final cs = theme.colorScheme;
+    final isUser = msg.isUser;
+
+    final bubbleColor = isUser
+        ? cs.primaryContainer
+        : (msg.isError ? cs.errorContainer : cs.surfaceContainerHigh);
+    final textColor = isUser
+        ? cs.onPrimaryContainer
+        : (msg.isError ? cs.onErrorContainer : cs.onSurface);
+
+    final borderRadius = BorderRadius.only(
+      topLeft: const Radius.circular(18),
+      topRight: const Radius.circular(18),
+      bottomLeft: Radius.circular(isUser ? 18 : 4),
+      bottomRight: Radius.circular(isUser ? 4 : 18),
+    );
+
+    final mdSheet = MarkdownStyleSheet.fromTheme(theme).copyWith(
+      p: theme.textTheme.bodyMedium?.copyWith(
+        color: textColor,
+        height: 1.45,
+      ),
+      code: theme.textTheme.bodySmall?.copyWith(
+        fontFamily: 'monospace',
+        color: textColor,
+        backgroundColor: cs.surface.withValues(alpha: 0.45),
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: cs.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
+      ),
+    );
+
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Column(
+            crossAxisAlignment:
+                isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            children: [
+              // Author label + copy button row
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      msg.author,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (!msg.isStreaming && msg.text.trim().isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () {
+                          Clipboard.setData(ClipboardData(text: msg.text));
+                          _showSnack('Copied to clipboard');
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(3),
+                          child: Icon(
+                            Icons.copy_rounded,
+                            size: 14,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              // Bubble body
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
+                decoration: BoxDecoration(
+                  color: bubbleColor,
+                  borderRadius: borderRadius,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (msg.thoughtProcess.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Theme(
+                          data: theme.copyWith(dividerColor: Colors.transparent),
+                          child: ExpansionTile(
+                            tilePadding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                            ),
+                            childrenPadding: const EdgeInsets.fromLTRB(
+                              10,
+                              0,
+                              10,
+                              8,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            collapsedBackgroundColor:
+                                cs.surface.withValues(alpha: 0.35),
+                            backgroundColor:
+                                cs.surface.withValues(alpha: 0.35),
+                            collapsedShape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            leading: Icon(
+                              Icons.psychology_rounded,
+                              size: 16,
+                              color: cs.onSurfaceVariant,
+                            ),
+                            title: Text(
+                              'Thought process',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: cs.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            children: [
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  msg.thoughtProcess.trim(),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (msg.text.isEmpty && msg.isStreaming)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: cs.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Thinking…',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      MarkdownBody(
+                        data: msg.isStreaming ? '${msg.text} ▍' : msg.text,
+                        selectable: true,
+                        styleSheet: mdSheet,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildComposer(ThemeData theme) {
+    final cs = theme.colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        border: Border(
+          top: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: 0.35),
+          ),
+        ),
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _composerController,
+                  focusNode: _composerFocusNode,
+                  minLines: 1,
+                  maxLines: 6,
+                  textInputAction: TextInputAction.newline,
+                  keyboardType: TextInputType.multiline,
+                  decoration: InputDecoration(
+                    hintText:
+                        'Message $_selectedModel… (Enter to send, Shift+Enter for newline)',
+                    filled: true,
+                    fillColor: cs.surfaceContainerHigh,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(18),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (_isStreaming)
+                FilledButton(
+                  onPressed: _stopStreaming,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: cs.errorContainer,
+                    foregroundColor: cs.onErrorContainer,
+                    minimumSize: const Size(48, 48),
+                    padding: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: const Tooltip(
+                    message: 'Stop generating',
+                    child: Icon(Icons.stop_rounded),
+                  ),
+                )
+              else
+                FilledButton(
+                  onPressed: () => _sendMessage(),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: const Tooltip(
+                    message: 'Send message',
+                    child: Icon(Icons.arrow_upward_rounded),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -3,9 +3,11 @@ package page.puzzak.geminilocal
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import androidx.annotation.NonNull
 import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -118,6 +120,38 @@ class MainActivity : FlutterActivity() {
                         result.success(readBatteryStatus())
                     } catch (e: Exception) {
                         result.error("BATTERY_ERROR", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "page.puzzak.paios/server"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setAmbientServerMode" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val dimScreen = call.argument<Boolean>("dimScreen") ?: false
+                    mainHandler.post {
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            setShowWhenLocked(enabled)
+                            setTurnScreenOn(enabled)
+                        }
+                        window.attributes = window.attributes.apply {
+                            screenBrightness = if (enabled && dimScreen) {
+                                0.05f
+                            } else {
+                                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                            }
+                        }
+                        result.success(true)
                     }
                 }
                 else -> result.notImplemented()
