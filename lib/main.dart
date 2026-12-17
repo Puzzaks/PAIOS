@@ -60,6 +60,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
         engine == null ||
         !engine.localServerAutoDashboard ||
         AmbientServerDashboardPage.isOpen ||
+        !engine.isPhoneIdleForAmbientDashboard ||
         _pendingAmbientDashboardPush) {
       return;
     }
@@ -72,7 +73,8 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
           nav == null ||
           currentEngine == null ||
           !currentEngine.localServerAutoDashboard ||
-          AmbientServerDashboardPage.isOpen) {
+          AmbientServerDashboardPage.isOpen ||
+          !currentEngine.isPhoneIdleForAmbientDashboard) {
         return;
       }
       nav.push(
@@ -228,7 +230,15 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
         builder: (context, child) {
           final engine = _engine ?? Provider.of<AIEngine>(context, listen: false);
           engine.updateThemeSnapshot(Theme.of(context).colorScheme);
-          return child ?? const SizedBox.shrink();
+          return Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) {
+              if (!AmbientServerDashboardPage.isOpen) {
+                engine.recordPhoneUserInteraction();
+              }
+            },
+            child: child ?? const SizedBox.shrink(),
+          );
         },
         initialRoute: 'ChatsPage',
         onGenerateRoute: (settings) {

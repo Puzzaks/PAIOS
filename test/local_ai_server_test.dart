@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -1029,6 +1030,103 @@ void main() {
         updatedHistory.any((m) => (m as Map)['message'] == 'Follow-up from Web UI'),
         isTrue,
       );
+    });
+
+    test('GET /paios/v1/events streams event: connected and immediately receives broadcastEvent chat_updated', () async {
+      final port = engine.localServerPort;
+      final client = HttpClient();
+      StreamSubscription<String>? sub;
+      try {
+        final req = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port/paios/v1/events'),
+        );
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.ok);
+        expect(res.headers.contentType?.mimeType, 'text/event-stream');
+
+        final buffer = StringBuffer();
+        final connectedCompleter = Completer<void>();
+        final updatedCompleter = Completer<void>();
+
+        sub = utf8.decoder.bind(res).listen((chunk) {
+          buffer.write(chunk);
+          final text = buffer.toString();
+          if (!connectedCompleter.isCompleted &&
+              text.contains('event: connected\ndata: {"ok":true}\n\n')) {
+            connectedCompleter.complete();
+          }
+          if (!updatedCompleter.isCompleted &&
+              text.contains(
+                'event: chat_updated\ndata: {"chatId":"chat_sse_42"}\n\n',
+              )) {
+            updatedCompleter.complete();
+          }
+        });
+
+        await connectedCompleter.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => throw TimeoutException(
+            'connected timeout; buffer=${jsonEncode(buffer.toString())}',
+          ),
+        );
+
+        engine.localAiServer.broadcastEvent(
+          'chat_updated',
+          <String, dynamic>{'chatId': 'chat_sse_42'},
+        );
+
+        await updatedCompleter.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => throw TimeoutException(
+            'updated timeout; buffer=${jsonEncode(buffer.toString())}',
+          ),
+        );
+        expect(
+          buffer.toString(),
+          contains('event: chat_updated\ndata: {"chatId":"chat_sse_42"}\n\n'),
+        );
+      } finally {
+        await sub?.cancel();
+        client.close(force: true);
+      }
+    });
+
+    test('GET /paios/v1/chats does not fire onExternalClientConnected and recordPhoneUserInteraction gates isPhoneIdleForAmbientDashboard', () async {
+      final port = engine.localServerPort;
+      int externalClientHits = 0;
+      engine.onExternalClientConnected = () {
+        externalClientHits++;
+      };
+
+      const webUiHeaders = <String, String>{
+        'X-PAIOS-Client': 'PAIOS Web UI',
+      };
+
+      final chatsRes = await _httpGetRaw(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/chats'),
+        headers: webUiHeaders,
+      );
+      expect(chatsRes.statusCode, HttpStatus.ok);
+      expect(externalClientHits, 0);
+
+      final themeRes = await _httpGetRaw(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/theme'),
+        headers: webUiHeaders,
+      );
+      expect(themeRes.statusCode, HttpStatus.ok);
+      expect(externalClientHits, 0);
+
+      final healthRes = await _httpGetRaw(
+        Uri.parse('http://127.0.0.1:$port/health'),
+        headers: webUiHeaders,
+      );
+      expect(healthRes.statusCode, HttpStatus.ok);
+      expect(externalClientHits, 0);
+
+      // Phone inactivity gate starts idle (true) and becomes false on user interaction
+      expect(engine.isPhoneIdleForAmbientDashboard, isTrue);
+      engine.recordPhoneUserInteraction();
+      expect(engine.isPhoneIdleForAmbientDashboard, isFalse);
     });
 
     test('python -m py_compile scripts/paios_eval_runner.py passes with exit code 0', () async {

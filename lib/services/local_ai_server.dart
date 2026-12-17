@@ -363,6 +363,8 @@ class PaiosLocalAiServer {
   final Map<String, LocalServerClientInfo> _recentClientsByKey =
       <String, LocalServerClientInfo>{};
   final Map<String, String> _sessionChatKeys = <String, String>{};
+  final Set<HttpResponse> _eventSubscribers = <HttpResponse>{};
+  Timer? _eventKeepaliveTimer;
   Future<void> _generationQueue = Future<void>.value();
 
   PaiosLocalAiServer({
@@ -549,6 +551,7 @@ class PaiosLocalAiServer {
         _configuredPort,
         shared: true,
       );
+      _server!.autoCompress = false;
       _lastError = null;
       _server!.listen(
         _handleHttpRequest,
@@ -571,10 +574,96 @@ class PaiosLocalAiServer {
     _isHandlingRequest = false;
     _activeRequestEndpoint = null;
     _activeRequestClient = null;
+    _eventKeepaliveTimer?.cancel();
+    _eventKeepaliveTimer = null;
+    final subscribers = _eventSubscribers.toList();
+    _eventSubscribers.clear();
+    for (final sub in subscribers) {
+      try {
+        await sub.close();
+      } catch (_) {}
+    }
     if (srv != null) {
       try {
         await srv.close(force: true);
       } catch (_) {}
+    }
+  }
+
+  void _removeEventSubscriber(HttpResponse response) {
+    _eventSubscribers.remove(response);
+    if (_eventSubscribers.isEmpty) {
+      _eventKeepaliveTimer?.cancel();
+      _eventKeepaliveTimer = null;
+    }
+  }
+
+  void _ensureEventKeepaliveTimer() {
+    if (_eventKeepaliveTimer != null || _eventSubscribers.isEmpty) return;
+    _eventKeepaliveTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (_eventSubscribers.isEmpty) {
+        _eventKeepaliveTimer?.cancel();
+        _eventKeepaliveTimer = null;
+        return;
+      }
+      final dead = <HttpResponse>[];
+      for (final sub in _eventSubscribers.toList()) {
+        try {
+          sub.add(utf8.encode(': keepalive\n\n'));
+        } catch (_) {
+          dead.add(sub);
+        }
+      }
+      for (final sub in dead) {
+        _removeEventSubscriber(sub);
+      }
+    });
+  }
+
+  Future<void> _handleEvents(HttpRequest request) async {
+    final response = request.response;
+    _applyCorsHeaders(response);
+    response.statusCode = HttpStatus.ok;
+    response.headers.set(
+      HttpHeaders.contentTypeHeader,
+      'text/event-stream; charset=utf-8',
+    );
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+    response.headers.set(HttpHeaders.connectionHeader, 'keep-alive');
+    response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
+    response.bufferOutput = false;
+
+    _eventSubscribers.add(response);
+    _ensureEventKeepaliveTimer();
+
+    response.done.then(
+      (_) => _removeEventSubscriber(response),
+      onError: (_) => _removeEventSubscriber(response),
+    );
+
+    try {
+      response.add(utf8.encode('event: connected\ndata: {"ok":true}\n\n'));
+    } catch (_) {
+      _removeEventSubscriber(response);
+      try {
+        await response.close();
+      } catch (_) {}
+    }
+  }
+
+  void broadcastEvent(String event, Map<String, dynamic> data) {
+    if (_eventSubscribers.isEmpty) return;
+    final bytes = utf8.encode('event: $event\ndata: ${jsonEncode(data)}\n\n');
+    final dead = <HttpResponse>[];
+    for (final sub in _eventSubscribers.toList()) {
+      try {
+        sub.add(bytes);
+      } catch (_) {
+        dead.add(sub);
+      }
+    }
+    for (final sub in dead) {
+      _removeEventSubscriber(sub);
     }
   }
 
@@ -668,6 +757,11 @@ class PaiosLocalAiServer {
 
       if (method == 'GET' && normalizedPath == '/paios/v1/theme') {
         await _handleTheme(request);
+        return;
+      }
+
+      if (method == 'GET' && normalizedPath == '/paios/v1/events') {
+        await _handleEvents(request);
         return;
       }
 
@@ -776,16 +870,8 @@ class PaiosLocalAiServer {
     HttpRequest request,
   ) {
     if (!engine.localServerAutoDashboard) return false;
-    final isHealthPoll = method == 'GET' &&
-        (normalizedPath == '/health' ||
-            normalizedPath == '/paios/v1/status' ||
-            normalizedPath == '/v1/status');
-    if (isHealthPoll) return false;
-
     if (method == 'GET' &&
-        (normalizedPath == '/' ||
-            normalizedPath == '/index.html' ||
-            normalizedPath == '/paios/v1/chats')) {
+        (normalizedPath == '/' || normalizedPath == '/index.html')) {
       return true;
     }
     if (method == 'POST' &&
@@ -795,8 +881,7 @@ class PaiosLocalAiServer {
             normalizedPath == '/completions')) {
       return true;
     }
-    final paiosClient = request.headers.value('x-paios-client')?.trim() ?? '';
-    return paiosClient.isNotEmpty;
+    return false;
   }
 
   String _resolveActiveVariantModelId() {

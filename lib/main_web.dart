@@ -292,9 +292,16 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
   bool _isHealthPollInFlight = false;
   bool _isChatsPollInFlight = false;
   bool _isSyncingActiveChat = false;
+  String? _pendingSilentRefreshChatId;
+  bool _sseConnected = false;
+  bool _isDisposed = false;
+  int _sseConnectionGen = 0;
   int _consecutiveHealthFailures = 0;
   Timer? _heartbeatTimer;
+  Timer? _sseReconnectTimer;
   http.Client? _activeStreamClient;
+  http.Client? _sseClient;
+  StreamSubscription<String>? _sseSubscription;
 
   bool get _isSending => _isStreaming;
 
@@ -310,6 +317,7 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     _activeSessionId = _newSessionId();
     _composerFocusNode = FocusNode(onKeyEvent: _handleComposerKeyEvent);
     _refreshAll();
+    unawaited(_connectSseEvents());
     _heartbeatTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) => _onHeartbeatTick(),
@@ -318,14 +326,166 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
 
   void _onHeartbeatTick() {
     unawaited(_fetchHealth(isHeartbeat: true));
-    if (!_isSending) {
+    if (!_sseConnected && !_isSending) {
       unawaited(_fetchChats(syncActiveIfChanged: true));
     }
   }
 
+  Future<void> _connectSseEvents() async {
+    if (_isDisposed || !mounted) return;
+    _sseReconnectTimer?.cancel();
+    _sseReconnectTimer = null;
+
+    final int gen = ++_sseConnectionGen;
+    unawaited(_sseSubscription?.cancel());
+    _sseSubscription = null;
+    _sseClient?.close();
+    _sseClient = null;
+    _sseConnected = false;
+
+    final client = http.Client();
+    _sseClient = client;
+
+    try {
+      final req = http.Request(
+        'GET',
+        Uri.parse('$_baseUrl/paios/v1/events'),
+      );
+      req.headers.addAll(_clientHeaders);
+      req.headers['Accept'] = 'text/event-stream';
+      req.headers['Cache-Control'] = 'no-cache';
+
+      final streamedResponse = await client.send(req);
+      if (_isDisposed || !mounted || gen != _sseConnectionGen) {
+        client.close();
+        return;
+      }
+
+      if (streamedResponse.statusCode < 200 ||
+          streamedResponse.statusCode >= 300) {
+        client.close();
+        if (gen == _sseConnectionGen) {
+          _sseClient = null;
+          _sseConnected = false;
+          _scheduleSseReconnect();
+        }
+        return;
+      }
+
+      _sseConnected = true;
+
+      String currentEvent = '';
+      final List<String> dataLines = <String>[];
+
+      _sseSubscription = streamedResponse.stream
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(
+            (String line) {
+              if (_isDisposed || !mounted || gen != _sseConnectionGen) return;
+              if (line.isEmpty) {
+                if (currentEvent.isNotEmpty || dataLines.isNotEmpty) {
+                  _handleSseEvent(currentEvent, dataLines.join('\n'));
+                }
+                currentEvent = '';
+                dataLines.clear();
+                return;
+              }
+              if (line.startsWith(':')) return;
+              if (line.startsWith('event:')) {
+                currentEvent = line.substring(6).trim();
+              } else if (line.startsWith('data:')) {
+                var payload = line.substring(5);
+                if (payload.startsWith(' ')) {
+                  payload = payload.substring(1);
+                }
+                dataLines.add(payload);
+              }
+            },
+            onError: (_) {
+              if (gen != _sseConnectionGen) return;
+              _sseConnected = false;
+              _sseSubscription = null;
+              _sseClient?.close();
+              _sseClient = null;
+              _scheduleSseReconnect();
+            },
+            onDone: () {
+              if (gen != _sseConnectionGen) return;
+              _sseConnected = false;
+              _sseSubscription = null;
+              _sseClient?.close();
+              _sseClient = null;
+              _scheduleSseReconnect();
+            },
+            cancelOnError: true,
+          );
+    } catch (_) {
+      client.close();
+      if (gen == _sseConnectionGen) {
+        _sseClient = null;
+        _sseSubscription = null;
+        _sseConnected = false;
+        _scheduleSseReconnect();
+      }
+    }
+  }
+
+  void _handleSseEvent(String eventName, String dataStr) {
+    if (_isDisposed || !mounted) return;
+    if (eventName != 'chat_updated') return;
+
+    String? chatId;
+    if (dataStr.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(dataStr);
+        if (decoded is Map) {
+          final rawId = decoded['chatId'] ??
+              decoded['chat_id'] ??
+              decoded['id'] ??
+              decoded['chatKey'];
+          if (rawId != null) {
+            final trimmed = rawId.toString().trim();
+            if (trimmed.isNotEmpty) {
+              chatId = trimmed;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!_isSending) {
+      unawaited(_fetchChats());
+      if (_activeChatId != null &&
+          (chatId == null || chatId.isEmpty || chatId == _activeChatId)) {
+        unawaited(_refreshActiveChatSilently(_activeChatId!));
+      }
+    }
+  }
+
+  void _scheduleSseReconnect() {
+    if (_isDisposed || !mounted) return;
+    _sseReconnectTimer?.cancel();
+    _sseReconnectTimer = Timer(const Duration(seconds: 3), () {
+      _sseReconnectTimer = null;
+      if (!_isDisposed && mounted && !_sseConnected) {
+        unawaited(_connectSseEvents());
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _isDisposed = true;
+    _sseConnectionGen++;
     _heartbeatTimer?.cancel();
+    _sseReconnectTimer?.cancel();
+    _sseReconnectTimer = null;
+    unawaited(_sseSubscription?.cancel());
+    _sseSubscription = null;
+    _sseClient?.close();
+    _sseClient = null;
+    _sseConnected = false;
     _activeStreamClient?.close();
     _composerController.dispose();
     _scrollController.dispose();
@@ -476,6 +636,9 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
             unawaited(_fetchTheme());
             unawaited(_fetchModels());
             unawaited(_fetchChats(syncActiveIfChanged: true));
+            if (!_sseConnected) {
+              unawaited(_connectSseEvents());
+            }
           }
           return;
         }
@@ -499,6 +662,9 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
 
   Future<void> _reconnect() async {
     await _refreshAll();
+    if (!_sseConnected) {
+      unawaited(_connectSseEvents());
+    }
   }
 
   Future<void> _fetchModels() async {
@@ -622,7 +788,11 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
   }
 
   Future<void> _refreshActiveChatSilently(String chatId) async {
-    if (_isSyncingActiveChat || _isSending) return;
+    if (_isSending) return;
+    if (_isSyncingActiveChat) {
+      _pendingSilentRefreshChatId = chatId;
+      return;
+    }
     _isSyncingActiveChat = true;
     try {
       final encodedId = Uri.encodeComponent(chatId);
@@ -680,6 +850,14 @@ class _PaiosWebHomePageState extends State<PaiosWebHomePage> {
     } catch (_) {
     } finally {
       _isSyncingActiveChat = false;
+      final pendingId = _pendingSilentRefreshChatId;
+      _pendingSilentRefreshChatId = null;
+      if (pendingId != null &&
+          mounted &&
+          !_isSending &&
+          _activeChatId == pendingId) {
+        unawaited(_refreshActiveChatSilently(pendingId));
+      }
     }
   }
 

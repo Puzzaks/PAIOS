@@ -387,8 +387,25 @@ class AIEngine with md.ChangeNotifier {
   bool _localServerAutoDashboard = true;
   Map<String, dynamic>? _themeSnapshot;
   VoidCallback? onExternalClientConnected;
+  DateTime? _lastPhoneInteractionAt;
   String _lastRawUntrimmedText = "";
   PaiosTurnTraceCollector? _activeTurnTraceCollector;
+
+  void recordPhoneUserInteraction() {
+    _lastPhoneInteractionAt = DateTime.now();
+  }
+
+  bool get isPhoneIdleForAmbientDashboard =>
+      _lastPhoneInteractionAt == null ||
+      DateTime.now().difference(_lastPhoneInteractionAt!) >=
+          const Duration(seconds: 45);
+
+  void _broadcastLocalServerChatUpdated([String? chatId]) {
+    if (!_localAiServer.isRunning) return;
+    _localAiServer.broadcastEvent('chat_updated', <String, dynamic>{
+      'chatId': chatId ?? chatData.currentChat,
+    });
+  }
 
   /// Compatibility alias for [prompt] text controller.
   md.TextEditingController get inputController => prompt;
@@ -3583,6 +3600,7 @@ class AIEngine with md.ChangeNotifier {
     if (_currentTurnSubmittedViaVoice) {
       await _tagRecentContextMessagesViaVoice(count: 2);
     }
+    _broadcastLocalServerChatUpdated(chatData.currentChat);
     _activeTurnTraceCollector?.complete(
       rawUntrimmedText: rawUntrimmed,
       committedText: committedResponse,
@@ -3594,7 +3612,10 @@ class AIEngine with md.ChangeNotifier {
   }
 
   /// Persists the current in-memory chats map to Hive via ChatRepository.
-  Future<void> saveChats() => chatData.saveChats();
+  Future<void> saveChats() async {
+    await chatData.saveChats();
+    _broadcastLocalServerChatUpdated();
+  }
 
   /// Removes a chat from Hive (no-op for sentinel IDs "0" / "testing").
   Future<void> deleteChat(String chatID) async {
@@ -3605,6 +3626,7 @@ class AIEngine with md.ChangeNotifier {
       }
     }
     await chatData.deleteChat(chatID);
+    _broadcastLocalServerChatUpdated(chatID);
   }
 
 
@@ -3659,6 +3681,7 @@ class AIEngine with md.ChangeNotifier {
           chatData.chats.containsKey(targetChatId)) {
         chatData.chats[targetChatId]!['name'] = cleanTitle;
         await chatData.saveChats();
+        _broadcastLocalServerChatUpdated(targetChatId);
       }
     } catch (_) {}
   }
@@ -4472,6 +4495,7 @@ class AIEngine with md.ChangeNotifier {
                 if (submittedViaVoice) {
                   await _tagRecentContextMessagesViaVoice(count: 1);
                 }
+                _broadcastLocalServerChatUpdated(chatData.currentChat);
               } else {
                 await addToContext();
                 if (submittedViaVoice) {
@@ -7058,6 +7082,7 @@ class AIEngine with md.ChangeNotifier {
                 );
                 await log("mesh", "info", "Tool synthesis complete (via continuation)");
                 await chatData.saveChat(chatData.context, chatID: chatData.currentChat);
+                _broadcastLocalServerChatUpdated(chatData.currentChat);
                 _checkAndTriggerTitle();
                 unawaited(_captureVisualMemoryIfNeeded());
                 try {
@@ -7267,6 +7292,7 @@ class AIEngine with md.ChangeNotifier {
     );
     await log("mesh", "info", logNote);
     await chatData.saveChat(chatData.context, chatID: chatData.currentChat);
+    _broadcastLocalServerChatUpdated(chatData.currentChat);
     _checkAndTriggerTitle();
     unawaited(_captureVisualMemoryIfNeeded());
     try {

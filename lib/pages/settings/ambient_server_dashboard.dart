@@ -54,10 +54,17 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
     'Dec',
   ];
 
+  AIEngine? _engine;
   bool _dimmed = false;
   DateTime _now = DateTime.now();
   Timer? _clockTimer;
   late final AnimationController _pulseController;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _engine = context.read<AIEngine>();
+  }
 
   @override
   void initState() {
@@ -83,6 +90,7 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
   @override
   void dispose() {
     AmbientServerDashboardPage.isOpen = false;
+    _engine?.recordPhoneUserInteraction();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _clockTimer?.cancel();
     _pulseController.dispose();
