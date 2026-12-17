@@ -210,7 +210,7 @@ void main() {
         ),
       );
 
-      expect(AIEngine.maxProseContinuations, 3);
+      expect(AIEngine.maxProseContinuations, 5);
       expect(engine.shouldContinueOnDoneForTest('1', 'Partial'), isTrue);
       expect(engine.shouldContinueOnDoneForTest('-100', 'Partial'), isTrue);
       expect(engine.shouldContinueOnDoneForTest('MAX_TOKENS', 'Partial'), isTrue);
@@ -219,13 +219,13 @@ void main() {
       expect(engine.shouldContinueOnDoneForTest('0', 'I prioritize your'), isFalse);
       expect(engine.shouldContinueOnDoneForTest('STOP', 'I prioritize your'), isFalse);
 
-      // Runaway prose cap = 3 (count 2 passes, count 3 stops)
+      // Runaway prose cap = 5 (count 4 passes, count 5 stops)
       expect(
-        engine.shouldContinueOnDoneForTest('1', 'Partial prose', continuationCount: 2),
+        engine.shouldContinueOnDoneForTest('1', 'Partial prose', continuationCount: 4),
         isTrue,
       );
       expect(
-        engine.shouldContinueOnDoneForTest('1', 'Partial prose', continuationCount: 3),
+        engine.shouldContinueOnDoneForTest('1', 'Partial prose', continuationCount: 5),
         isFalse,
       );
 
@@ -298,6 +298,14 @@ void main() {
       engine.modelInfo = {'isNanoV4': true};
       expect(
         engine.shouldContinueOnDoneForTest(null, 'I prioritize your'),
+        isTrue,
+      );
+      expect(
+        engine.shouldContinueOnDoneForTest(
+          null,
+          'I prioritize your',
+          nullReasonCount: AIEngine.maxNullReasonContinuations,
+        ),
         isFalse,
       );
     });

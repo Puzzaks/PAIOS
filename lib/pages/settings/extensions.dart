@@ -2,15 +2,24 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
-import 'package:m3x_ui/m3x_ui.dart' show MotionBlurContainer;
+import 'package:m3x_ui/m3x_ui.dart'
+    show M3xAdaptiveContentFrame, MotionBlurContainer;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
 import '../../services/internal_tools_service.dart';
+import '../../services/toast_service.dart';
 import '../support/elements.dart';
 
 class ExtensionsSettingsPage extends StatefulWidget {
-  const ExtensionsSettingsPage({super.key});
+  final bool embedded;
+  final VoidCallback? onBack;
+
+  const ExtensionsSettingsPage({
+    super.key,
+    this.embedded = false,
+    this.onBack,
+  });
 
   @override
   State<ExtensionsSettingsPage> createState() => _ExtensionsSettingsPageState();
@@ -31,6 +40,12 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
 
   String _proposalPackage(Map<String, dynamic> p) =>
       ((p['package']?.toString().trim().isNotEmpty ?? false) ? p['package'] : p['packageName'])?.toString().trim() ?? '';
+
+  static const String _speechPackageId = 'page.puzzak.speech';
+
+  bool _isSpeechPackage(String pkg) =>
+      AIEngine.canonicalExtensionId(pkg) ==
+      AIEngine.canonicalExtensionId(_speechPackageId);
 
   Map<String, dynamic>? _findProposal(String pkg) {
     final canon = AIEngine.canonicalExtensionId(pkg);
@@ -189,6 +204,12 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
       }
     }
 
+    // Ensure Speech Services appears in Connected Extensions when detected
+    final speechCanon = AIEngine.canonicalExtensionId(_speechPackageId);
+    if (engine.isSpeechAvailable && !allPkgs.contains(speechCanon)) {
+      allPkgs.add(speechCanon);
+    }
+
     // 3. Dynamically resolve human-readable app labels via Android PackageManager
     final Map<String, String> labels = {};
     for (final pkg in allPkgs) {
@@ -330,6 +351,22 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                     controller: scrollController,
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                     children: [
+                      if (_isSpeechPackage(pkg) &&
+                          (engine.isSpeechAvailable ||
+                              _connectedPackages.contains(AIEngine.canonicalExtensionId(pkg)))) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: FilledButton.tonalIcon(
+                            key: const ValueKey<String>('open_speech_services_sheet_btn'),
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              engine.openSpeechServicesApp();
+                            },
+                            icon: const Icon(Icons.open_in_new_rounded),
+                            label: Text(engine.dict.value('voice_open_speech_services')),
+                          ),
+                        ),
+                      ],
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Text(
@@ -524,26 +561,51 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                 return !_connectedPackages.contains(canon) && !_groupedTools.containsKey(canon);
               }).toList();
 
+              final Widget? leadingWidget = widget.embedded
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.only(left: 5),
+                      child: IconButton(
+                        onPressed:
+                            widget.onBack ?? () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
+                    );
+
               return Scaffold(
+                backgroundColor: widget.embedded ? Colors.transparent : null,
                 body: CustomScrollView(
                   slivers: [
-                    SliverAppBar.large(
-                      surfaceTintColor: Colors.transparent,
-                      leading: Padding(
-                        padding: const EdgeInsets.only(left: 5),
-                        child: IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.arrow_back_rounded),
+                    if (widget.embedded)
+                      SliverAppBar(
+                        surfaceTintColor: Colors.transparent,
+                        backgroundColor: Colors.transparent,
+                        automaticallyImplyLeading: false,
+                        toolbarHeight: 56,
+                        title: Text(
+                          engine.dict.value("extensions"),
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w600),
                         ),
+                        pinned: true,
+                      )
+                    else
+                      SliverAppBar.large(
+                        surfaceTintColor: Colors.transparent,
+                        automaticallyImplyLeading: false,
+                        leading: leadingWidget,
+                        title: Text(engine.dict.value("extensions")),
+                        pinned: true,
                       ),
-                      title: Text(engine.dict.value("extensions")),
-                      pinned: true,
-                    ),
                     SliverToBoxAdapter(
                       child: MotionBlurContainer(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
+                        child: M3xAdaptiveContentFrame(
+                          maxWidth: 880,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                             // Section 1: Master Switch
                             Category.settings(
                               title: engine.dict.value("settings_app"),
@@ -564,6 +626,92 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                 },
                                 value: engine.allowAllNewExtensions,
                               ),
+                            ]),
+
+                            // Section 1b: Local AI Server (OpenAI & QA API)
+                            Category.settings(
+                              title: engine.dict.value("local_server_category"),
+                              context: context,
+                            ),
+                            cards.cardGroup([
+                              CardContents.turn(
+                                title: engine.dict.value("local_server_enable"),
+                                subtitle: engine.dict.value("local_server_enable_desc"),
+                                action: () async {
+                                  final newVal = !engine.localServerEnabled;
+                                  await engine.setLocalServerEnabled(newVal);
+                                  setState(() {});
+                                },
+                                switcher: (val) async {
+                                  await engine.setLocalServerEnabled(val);
+                                  setState(() {});
+                                },
+                                value: engine.localServerEnabled,
+                              ),
+                              if (engine.localServerEnabled) ...[
+                                CardContents.turn(
+                                  title: engine.dict.value("local_server_allow_lan"),
+                                  subtitle: engine.dict.value("local_server_allow_lan_desc"),
+                                  action: () async {
+                                    final newVal = !engine.localServerAllowLan;
+                                    await engine.setLocalServerAllowLan(newVal);
+                                    setState(() {});
+                                  },
+                                  switcher: (val) async {
+                                    await engine.setLocalServerAllowLan(val);
+                                    setState(() {});
+                                  },
+                                  value: engine.localServerAllowLan,
+                                ),
+                                CardContents.static(
+                                  title: engine.dict.value("local_server_status_title"),
+                                  subtitle: (engine.localServerLastError != null &&
+                                          engine.localServerLastError!.trim().isNotEmpty)
+                                      ? engine.localServerLastError!
+                                      : "${engine.localServerRunning ? engine.dict.value("local_server_running") : engine.dict.value("local_server_stopped")} • ${engine.localServerRequestsServed} ${engine.dict.value("local_server_requests")}",
+                                ),
+                                ...engine.localServerUrls.map(
+                                  (url) => CardContents.tap(
+                                    title: engine.dict.value("local_server_endpoint"),
+                                    subtitle: url,
+                                    trailing: Icon(
+                                      Icons.copy_rounded,
+                                      size: 20,
+                                      color: scheme.primary,
+                                    ),
+                                    action: () async {
+                                      HapticFeedback.lightImpact();
+                                      await Clipboard.setData(ClipboardData(text: url));
+                                      if (!context.mounted) return;
+                                      await showAppToast(
+                                        "${engine.dict.value("local_server_copied")}: $url",
+                                        context: context,
+                                      );
+                                    },
+                                  ),
+                                ),
+                                CardContents.tap(
+                                  title: engine.dict.value("local_server_copy_adb"),
+                                  subtitle:
+                                      "adb forward tcp:${engine.localServerPort} tcp:${engine.localServerPort}",
+                                  trailing: Icon(
+                                    Icons.terminal_rounded,
+                                    size: 20,
+                                    color: scheme.primary,
+                                  ),
+                                  action: () async {
+                                    final cmd =
+                                        "adb forward tcp:${engine.localServerPort} tcp:${engine.localServerPort}";
+                                    HapticFeedback.lightImpact();
+                                    await Clipboard.setData(ClipboardData(text: cmd));
+                                    if (!context.mounted) return;
+                                    await showAppToast(
+                                      "${engine.dict.value("local_server_copied")}: $cmd",
+                                      context: context,
+                                    );
+                                  },
+                                ),
+                              ],
                             ]),
 
                             // Section 2: PAIOS Built-in Extensions
@@ -780,6 +928,18 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                               ],
                                             ),
                                           ),
+                                          if (_isSpeechPackage(pkg) &&
+                                              (engine.isSpeechAvailable ||
+                                                  _connectedPackages.contains(AIEngine.canonicalExtensionId(pkg))))
+                                            IconButton(
+                                              key: const ValueKey<String>('open_speech_services_card_btn'),
+                                              icon: const Icon(Icons.open_in_new_rounded),
+                                              tooltip: engine.dict.value("voice_open_speech_services"),
+                                              onPressed: () {
+                                                HapticFeedback.lightImpact();
+                                                engine.openSpeechServicesApp();
+                                              },
+                                            ),
                                           Switch(
                                             value: isEnabled,
                                             onChanged: (val) async {
@@ -916,6 +1076,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                         ),
                       ),
                     ),
+                  ),
                   ],
                 ),
               );

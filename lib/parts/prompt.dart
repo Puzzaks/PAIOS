@@ -98,7 +98,7 @@ class Prompt{
 
   static const int defaultMaxHistoryChars = 2800;
   static const int defaultMaxToolSchemaChars = 3500;
-  static const int _maxHistoricalMessageChars = 700;
+  static const int _maxHistoricalMessageChars = 1000;
   static const int _maxActiveToolResultChars = 1200;
   static const int _maxHistoricalToolSummaryChars = 120;
 
@@ -357,10 +357,11 @@ class Prompt{
       currentLocale: currentLocale,
     );
 
-    // ── 3. Concise positive guidelines ───────────────────────────────────────
+    // ── 3. Positive guidelines ───────────────────────────────────────────────
     final List<String> guidelines = [
-      "Respond naturally and concisely to greetings, casual conversation, and general questions.",
-      "Stay truthful and concise; say when you do not know something instead of guessing.",
+      "Respond naturally, clearly, and completely.",
+      "Stay truthful; say when you do not know something instead of guessing.",
+      "Never echo internal bracketed section headers (like ## [SYSTEM INSTRUCTIONS] or ### [CHAT HISTORY]) verbatim; explain how you work in plain words.",
     ];
     if (hasAttachedImage) {
       guidelines.add("Answer directly using the attached image.");
@@ -388,7 +389,7 @@ class Prompt{
       final toolsBuffer = StringBuffer()
         ..write("\n\n### [AVAILABLE TOOLS]")
         ..write(
-          "\nUse a tool only when the user explicitly asks for live data or an app action covered below; otherwise reply directly in plain text.",
+          "\nUse a tool only when the user explicitly asks for live data or an app action covered below; otherwise reply directly in plain text. Never call query_aicore_documentation for facts the user shared in [CHAT HISTORY].",
         )
         ..write(
           '\nWhen calling a tool, respond with ONLY a JSON object using double quotes:',
@@ -407,16 +408,20 @@ class Prompt{
         )
         ..write("\n\nTools:");
       int addedTools = 0;
+      int entriesChars = 0;
       for (final tool in tools) {
         final appStr = tool.app != null ? ' (app: "${tool.app}")' : '';
-        final compactDesc = boundHeadAtBoundary(tool.description, 160);
+        final singleLineDesc =
+            tool.description.replaceAll(RegExp(r'\s+'), ' ').trim();
+        final compactDesc = boundHeadAtBoundary(singleLineDesc, 120);
         final compactArgs = _compactToolSchema(tool.parameters);
         final entry =
-            "\n - ${tool.name}$appStr: $compactDesc\n   args: $compactArgs";
-        if (addedTools > 0 && toolsBuffer.length + entry.length > schemaBudget) {
+            "\n - ${tool.name}$appStr: $compactDesc | args: $compactArgs";
+        if (addedTools > 0 && entriesChars + entry.length > schemaBudget) {
           break;
         }
         toolsBuffer.write(entry);
+        entriesChars += entry.length;
         addedTools++;
       }
       output += toolsBuffer.toString();
@@ -476,6 +481,47 @@ class Prompt{
     return null;
   }
 
+  static bool _isDefaultPaiosSelfIntroPersona(String persona) {
+    final normalized = persona.trim().toLowerCase();
+    if (normalized.isEmpty) return true;
+    if (normalized == 'you are paios.' || normalized == 'you are paios') {
+      return true;
+    }
+    return (normalized.contains('you are paios') ||
+            normalized.contains('you are %appname%')) &&
+        (normalized.contains('assistant') ||
+            normalized.contains('puzzak') ||
+            normalized.contains('on-device'));
+  }
+
+  /// Builds a compact app-grouped summary of [tools] for continuation prompts so
+  /// multi-round continuations retain full visibility of all available apps and tools.
+  static String? buildCompactToolsSummary(
+    List<M3xTool>? tools, {
+    int maxChars = 550,
+  }) {
+    if (tools == null || tools.isEmpty) return null;
+    final grouped = <String, List<String>>{};
+    for (final tool in tools) {
+      final app = (tool.app ?? 'paios').trim();
+      final key = app.isEmpty ? 'paios' : app;
+      final list = grouped.putIfAbsent(key, () => <String>[]);
+      if (!list.contains(tool.name)) {
+        list.add(tool.name);
+      }
+    }
+    if (grouped.isEmpty) return null;
+    final summary = grouped.entries
+        .map((e) => '${e.key} (${e.value.join(', ')})')
+        .join('; ');
+    final bounded = boundHeadAtBoundary(
+      summary,
+      maxChars,
+      appendEllipsis: false,
+    );
+    return bounded.isEmpty ? null : bounded;
+  }
+
   /// Builds a compact system prompt for silent continuation of a truncated response.
   ///
   /// Keeps persona, question, and partial response strictly bounded (tail-only)
@@ -492,6 +538,7 @@ class Prompt{
     int maxPartialChars = defaultContinuationTailChars,
     int maxPersonaChars = defaultContinuationPersonaChars,
     int maxQuestionChars = defaultContinuationQuestionChars,
+    String? toolsSummary,
   }) async {
     final resolvedPersona = _replacePlaceholders(
       userprompt,
@@ -499,11 +546,20 @@ class Prompt{
       appInfo,
       ghUrl,
     );
-    final boundedPersona = boundHeadAtBoundary(
-      resolvedPersona,
-      maxPersonaChars,
-      appendEllipsis: false,
-    );
+    final boundedPersona = _isDefaultPaiosSelfIntroPersona(resolvedPersona)
+        ? ""
+        : boundHeadAtBoundary(
+            resolvedPersona,
+            maxPersonaChars,
+            appendEllipsis: false,
+          );
+    final boundedToolsSummary = toolsSummary == null
+        ? ""
+        : boundHeadAtBoundary(
+            toolsSummary.replaceAll(RegExp(r'\s+'), ' ').trim(),
+            550,
+            appendEllipsis: false,
+          );
     final boundedQuestion = boundHeadAtBoundary(
       originalQuestion,
       maxQuestionChars,
@@ -527,7 +583,7 @@ class Prompt{
 
     final buffer = StringBuffer("## [CONTINUATION]\n");
     if (boundedPersona.isNotEmpty) {
-      buffer.writeln("Persona: $boundedPersona");
+      buffer.writeln("Style: $boundedPersona");
     }
     if (shareLocale && currentLocale.trim().isNotEmpty) {
       buffer.writeln("Language: ${currentLocale.trim()}.");
@@ -537,15 +593,21 @@ class Prompt{
         "Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}",
       );
     }
+    if (!isJsonDraft && boundedToolsSummary.isNotEmpty) {
+      buffer.writeln("### [AVAILABLE APPS & TOOLS]");
+      buffer.writeln(boundedToolsSummary);
+    }
     if (boundedQuestion.isNotEmpty) {
-      buffer.writeln('Question: "$boundedQuestion"');
+      final singleLineTopic =
+          boundedQuestion.replaceAll(RegExp(r'\s+'), ' ').trim();
+      buffer.writeln('Topic: "$singleLineTopic"');
     }
     buffer.writeln("Partial answer tail:");
     buffer.writeln(boundedTail);
     buffer.write("Continue seamlessly from the exact end without repeating.");
     if (isJsonDraft) {
       buffer.write(
-        " Do NOT prepend an ellipsis (...) or repeat words. Complete the trailing thought concisely without starting unrelated new sections.",
+        " Do NOT prepend an ellipsis (...) or repeat words.",
       );
       buffer.write(
         " This is an incomplete JSON tool call: output ONLY the remaining valid JSON characters (and closing ``` if opened), with NO prose.",
@@ -556,11 +618,11 @@ class Prompt{
         maxChars: 28,
       );
       buffer.write(
-        ' No "...", repeats, or duplicate summary. If "${partialSplit.partialToken}" was cut off, finish cleanly after "$completeTailCue".',
+        ' Continue the full answer without \'...\' or restarting your intro. If "${partialSplit.partialToken}" was cut off, finish cleanly after "$completeTailCue".',
       );
     } else {
       buffer.write(
-        ' Finish the unfinished sentence naturally from the exact tail word without "...", repeating earlier sentences, or starting a duplicate summary paragraph.',
+        " Continue the full answer seamlessly from the exact end without repeating earlier points, adding '...', or restarting your introduction.",
       );
     }
     return buffer.toString();

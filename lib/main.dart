@@ -19,6 +19,9 @@ import 'firebase_options.dart';
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> _initFirebaseNonBlocking() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    return;
+  }
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
@@ -53,6 +56,16 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
       final nav = appNavigatorKey.currentState;
       if (nav == null || !mounted) return;
       nav.popUntil((route) => route.isFirst);
+      final engine = _engine;
+      if (engine != null &&
+          !engine.firstLaunch &&
+          engine.currentChat != "0" &&
+          engine.chats.containsKey(engine.currentChat)) {
+        // ChatsPage's M3xAdaptiveMasterDetail automatically opens currentChat
+        // in compact or split-pane mode without pushing a duplicate route.
+        engine.notify();
+        return;
+      }
       nav.push(
         MaterialPageRoute(
           builder: (_) => const ChatPage(),

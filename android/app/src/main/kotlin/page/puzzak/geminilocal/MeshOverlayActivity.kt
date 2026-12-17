@@ -1,5 +1,6 @@
 package page.puzzak.geminilocal
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.Context
@@ -26,9 +27,12 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
+import android.speech.SpeechRecognizer
+import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
@@ -44,9 +48,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -54,6 +61,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.Keep
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -109,6 +118,7 @@ class MeshOverlayActivity : Activity() {
         private const val TAG = "MeshOverlayActivity"
         private const val REQUEST_CODE_BUBBLE_IMAGE = 0x4249
         private const val REQUEST_CODE_BUBBLE_CAMERA = 0x424A
+        private const val REQUEST_CODE_RECORD_AUDIO = 0x424B
         private const val MAX_DOWNSAMPLE_DIMENSION = 768
         private const val ASSIST_CACHE_TTL_MS = 1500L
         private const val SCREEN_CONTEXT_TTL_TURNS = PaiosModelHelper.SCREEN_CONTEXT_TTL_TURNS
@@ -344,7 +354,80 @@ class MeshOverlayActivity : Activity() {
     private var callId: Any = "overlay-${System.currentTimeMillis()}"
     private var isInteractiveMode = false
     private var isLaunchingImagePicker = false
+    private var isRequestingMicPermission = false
     private var isDismissing = false
+
+    // Voice STT & TTS state (strictly gated on `page.puzzak.speech`)
+    private var isSpeechAvailable = false
+    private var isListeningForVoice = false
+    private var currentTurnIsVoice = false
+    private var userSwitchedToTextMode = false
+    private var isProgrammaticInputUpdate = false
+    private var isOverlaySpeaking = false
+    private var activeSpeakingBubbleId = -1L
+    private var activeSpeakingButton: ImageButton? = null
+    private var nextBubbleId = 1L
+    private var micButtonView: ImageButton? = null
+    private var streamingTtsTurnId = -1L
+    private var streamingTtsBubbleId = -1L
+    private var streamingTtsSpokenOffset = 0
+    private var streamingTtsHasSpokenFirstChunk = false
+    private var streamingTtsMutedForTurn = false
+
+    private val overlaySpeechListener = object : PaiosSpeechBridge.SpeechListener {
+        override fun onReady() {
+            runOnUiThread {
+                if (isDismissing || isFinishing || userSwitchedToTextMode) return@runOnUiThread
+                isListeningForVoice = true
+                updateVoiceListeningUi()
+            }
+        }
+
+        override fun onPartialResult(text: String) {
+            runOnUiThread {
+                if (!isListeningForVoice || isDismissing || isFinishing || userSwitchedToTextMode) return@runOnUiThread
+                val trimmed = text.trim()
+                if (trimmed.isNotEmpty()) {
+                    setPromptInputProgrammatically(trimmed)
+                }
+            }
+        }
+
+        override fun onFinalResult(text: String, results: List<String>) {
+            runOnUiThread {
+                val wasListening = isListeningForVoice
+                isListeningForVoice = false
+                updateVoiceListeningUi()
+                if (!wasListening || isDismissing || isFinishing || userSwitchedToTextMode) return@runOnUiThread
+
+                val finalPrompt = text.trim()
+                if (finalPrompt.isNotEmpty()) {
+                    setPromptInputProgrammatically("")
+                    currentTurnIsVoice = true
+                    startInteractiveStreaming(finalPrompt, submittedViaVoice = true)
+                }
+            }
+        }
+
+        override fun onEndOfSpeech() {
+            // Wait for onFinalResult or onError before updating UI
+        }
+
+        override fun onError(code: Int, message: String) {
+            runOnUiThread {
+                isListeningForVoice = false
+                updateVoiceListeningUi()
+                if (code != SpeechRecognizer.ERROR_NO_MATCH &&
+                    code != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
+                    code != SpeechRecognizer.ERROR_CLIENT &&
+                    !isDismissing &&
+                    !isFinishing
+                ) {
+                    Log.w(TAG, "[VOICE STT] Error $code: $message")
+                }
+            }
+        }
+    }
     private var skipPendingArchiveOnDismiss = false
     private var isSheetExpanded = false
     private var activeSheetAnimator: android.animation.ValueAnimator? = null
@@ -599,13 +682,18 @@ class MeshOverlayActivity : Activity() {
     override fun onResume() {
         super.onResume()
         isLaunchingImagePicker = false
+        isRequestingMicPermission = false
     }
 
     override fun onStop() {
         super.onStop()
+        if (isListeningForVoice || isOverlaySpeaking) {
+            teardownOverlaySpeech()
+        }
         val elapsedSinceLaunch = System.currentTimeMillis() - lastLaunchTimestampMs
         if (isInteractiveMode &&
             !isLaunchingImagePicker &&
+            !isRequestingMicPermission &&
             !isChangingConfigurations &&
             !isFinishing &&
             elapsedSinceLaunch > 600L
@@ -613,6 +701,326 @@ class MeshOverlayActivity : Activity() {
             Log.d(TAG, "[LIFECYCLE] onStop -> closing interactive overlay")
             closeInteractiveSession()
         }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_RECORD_AUDIO) {
+            isRequestingMicPermission = false
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted && isSpeechAvailable && !isDismissing && !isFinishing) {
+                userSwitchedToTextMode = false
+                currentTurnIsVoice = true
+                startOverlayVoiceListening(autoStarted = false)
+            }
+        }
+    }
+
+    private fun setPromptInputProgrammatically(text: String) {
+        val edit = promptInput ?: return
+        isProgrammaticInputUpdate = true
+        try {
+            edit.setText(text)
+            edit.setSelection(text.length)
+        } finally {
+            isProgrammaticInputUpdate = false
+        }
+    }
+
+    private fun hideSoftKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        val token = promptInput?.windowToken ?: sheetCardView?.windowToken ?: window?.decorView?.windowToken
+        if (token != null) {
+            imm?.hideSoftInputFromWindow(token, 0)
+        }
+        promptInput?.clearFocus()
+        sheetCardView?.requestFocus()
+    }
+
+    private fun updateVoiceListeningUi() {
+        val micBtn = micButtonView
+        val edit = promptInput
+        if (micBtn != null) {
+            if (!isSpeechAvailable) {
+                micBtn.visibility = View.GONE
+            } else {
+                micBtn.visibility = View.VISIBLE
+                if (isListeningForVoice) {
+                    micBtn.contentDescription = trWithFallback("voice_listening", "Listening...")
+                    micBtn.setImageDrawable(
+                        M3VectorDrawable(
+                            M3IconType.STOP,
+                            palette.onAccent,
+                            dp(18)
+                        )
+                    )
+                    micBtn.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(palette.accent)
+                    }
+                } else {
+                    micBtn.contentDescription = trWithFallback("voice_input", "Voice input")
+                    micBtn.setImageDrawable(
+                        M3VectorDrawable(
+                            M3IconType.MIC,
+                            palette.accent,
+                            dp(20)
+                        )
+                    )
+                    micBtn.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(palette.chipBg)
+                        setStroke(dp(1), palette.cardBorder)
+                    }
+                }
+            }
+        }
+        if (edit != null) {
+            edit.hint = if (isListeningForVoice && isSpeechAvailable) {
+                trWithFallback("voice_listening", "Listening...")
+            } else {
+                tr("assistant_hint")
+            }
+            edit.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(22).toFloat()
+                setColor(palette.surfaceContainer)
+                setStroke(
+                    dp(if (isListeningForVoice && isSpeechAvailable) 2 else 1),
+                    if (isListeningForVoice && isSpeechAvailable) palette.accent else palette.cardBorder
+                )
+            }
+        }
+    }
+
+    private fun onUserEnteredTextMode() {
+        userSwitchedToTextMode = true
+        currentTurnIsVoice = false
+        if (isListeningForVoice) {
+            cancelOverlayVoiceListening()
+        }
+    }
+
+    private fun startOverlayVoiceListening(autoStarted: Boolean) {
+        if (!isSpeechAvailable || isDismissing || isFinishing) return
+        val hasMicPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMicPerm) {
+            if (!autoStarted) {
+                isRequestingMicPermission = true
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.RECORD_AUDIO),
+                    REQUEST_CODE_RECORD_AUDIO
+                )
+            }
+            return
+        }
+        if (isOverlaySpeaking) {
+            stopOverlayTts()
+        }
+        hideSoftKeyboard()
+        userSwitchedToTextMode = false
+        currentTurnIsVoice = true
+        isListeningForVoice = true
+        updateVoiceListeningUi()
+        PaiosSpeechBridge.startListening(
+            context = this,
+            listener = overlaySpeechListener
+        )
+    }
+
+    private fun cancelOverlayVoiceListening() {
+        isListeningForVoice = false
+        PaiosSpeechBridge.cancelListening()
+        updateVoiceListeningUi()
+    }
+
+    private fun styleReadAloudButton(button: ImageButton, isSpeaking: Boolean) {
+        if (isSpeaking) {
+            button.contentDescription = trWithFallback("voice_stop_speaking", "Stop speaking")
+            button.setImageDrawable(
+                M3VectorDrawable(
+                    M3IconType.STOP,
+                    palette.onAccent,
+                    dp(13)
+                )
+            )
+            button.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.accent)
+            }
+        } else {
+            button.contentDescription = trWithFallback("voice_read_aloud", "Read aloud")
+            button.setImageDrawable(
+                M3VectorDrawable(
+                    M3IconType.SPEAKER,
+                    palette.subtitle,
+                    dp(14)
+                )
+            )
+            button.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.chipBg)
+                setStroke(dp(1), palette.cardBorder)
+            }
+        }
+    }
+
+    private fun resetStreamingTtsForTurn(
+        turnId: Long,
+        bubbleViews: AiBubbleViews,
+        enabled: Boolean
+    ) {
+        streamingTtsTurnId = if (enabled) turnId else -1L
+        streamingTtsBubbleId = if (enabled) bubbleViews.bubbleId else -1L
+        streamingTtsSpokenOffset = 0
+        streamingTtsHasSpokenFirstChunk = false
+        streamingTtsMutedForTurn = false
+    }
+
+    private fun looksLikeToolCallOrThoughtForTts(text: String): Boolean {
+        val trimmed = text.trimStart()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.startsWith("{") ||
+            trimmed.startsWith("```json") ||
+            trimmed.startsWith("<ctrl") ||
+            trimmed.startsWith("<thought") ||
+            (trimmed.startsWith("`") && trimmed.length < 4) ||
+            (trimmed.startsWith("<") && !trimmed.contains(">"))
+        ) {
+            return true
+        }
+        if (text.contains("<thought") && !text.contains("</thought>")) {
+            return true
+        }
+        return looksLikeIncompleteToolCall(text) ||
+            PaiosModelHelper.extractToolCallJson(text, allowTruncatedRepair = false) != null
+    }
+
+    private fun markBubbleSpeakingUi(bubbleViews: AiBubbleViews) {
+        activeSpeakingButton?.let { prevBtn ->
+            if (prevBtn !== bubbleViews.readAloudButton) {
+                styleReadAloudButton(prevBtn, isSpeaking = false)
+            }
+        }
+        isOverlaySpeaking = true
+        activeSpeakingBubbleId = bubbleViews.bubbleId
+        activeSpeakingButton = bubbleViews.readAloudButton
+        bubbleViews.readAloudRow.visibility = View.VISIBLE
+        styleReadAloudButton(bubbleViews.readAloudButton, isSpeaking = true)
+    }
+
+    private fun feedOverlayStreamingTts(
+        turnId: Long,
+        bubbleViews: AiBubbleViews,
+        cleanDisplayText: String
+    ) {
+        if (!isSpeechAvailable || isDismissing || isFinishing) return
+        if (overlayTurnSequence != turnId ||
+            streamingTtsTurnId != turnId ||
+            streamingTtsBubbleId != bubbleViews.bubbleId ||
+            streamingTtsMutedForTurn
+        ) {
+            return
+        }
+        if (looksLikeToolCallOrThoughtForTts(cleanDisplayText)) return
+        if (streamingTtsSpokenOffset > cleanDisplayText.length) {
+            streamingTtsSpokenOffset = cleanDisplayText.length
+        }
+
+        while (streamingTtsSpokenOffset < cleanDisplayText.length) {
+            val next = PaiosSpeechBridge.extractStreamingTtsChunk(
+                fullText = cleanDisplayText,
+                spokenOffset = streamingTtsSpokenOffset,
+                minCleanChars = 24
+            ) ?: break
+            val (chunk, nextOffset) = next
+            streamingTtsSpokenOffset = nextOffset
+            val queueMode = if (streamingTtsHasSpokenFirstChunk) "add" else "flush"
+            streamingTtsHasSpokenFirstChunk = true
+            markBubbleSpeakingUi(bubbleViews)
+            PaiosSpeechBridge.speakText(this, chunk, queueMode = queueMode)
+        }
+    }
+
+    private fun flushOverlayStreamingTtsFinal(
+        turnId: Long,
+        bubbleViews: AiBubbleViews,
+        finalText: String
+    ) {
+        if (!isSpeechAvailable || isDismissing || isFinishing) return
+        if (overlayTurnSequence != turnId ||
+            streamingTtsTurnId != turnId ||
+            streamingTtsBubbleId != bubbleViews.bubbleId ||
+            streamingTtsMutedForTurn
+        ) {
+            return
+        }
+        if (finalText.isBlank() || looksLikeToolCallOrThoughtForTts(finalText)) return
+        if (streamingTtsSpokenOffset > finalText.length) {
+            streamingTtsSpokenOffset = if (streamingTtsHasSpokenFirstChunk) finalText.length else 0
+        }
+        val remaining = finalText.substring(streamingTtsSpokenOffset)
+        streamingTtsSpokenOffset = finalText.length
+        val cleanTail = PaiosSpeechBridge.sanitizeTextForSpeech(remaining)
+        if (cleanTail.isEmpty()) return
+
+        val queueMode = if (streamingTtsHasSpokenFirstChunk) "add" else "flush"
+        streamingTtsHasSpokenFirstChunk = true
+        markBubbleSpeakingUi(bubbleViews)
+        PaiosSpeechBridge.speakText(this, cleanTail, queueMode = queueMode)
+    }
+
+    private fun speakOverlayResponse(bubbleId: Long, button: ImageButton, rawMarkdown: String) {
+        if (!isSpeechAvailable || isDismissing || isFinishing) return
+        val sanitized = PaiosSpeechBridge.sanitizeTextForSpeech(rawMarkdown)
+        if (sanitized.isBlank()) return
+
+        if (isListeningForVoice) {
+            cancelOverlayVoiceListening()
+        }
+        activeSpeakingButton?.let { prevBtn ->
+            if (prevBtn !== button) {
+                styleReadAloudButton(prevBtn, isSpeaking = false)
+            }
+        }
+        isOverlaySpeaking = true
+        activeSpeakingBubbleId = bubbleId
+        activeSpeakingButton = button
+        styleReadAloudButton(button, isSpeaking = true)
+        PaiosSpeechBridge.speakText(this, sanitized, queueMode = "flush")
+    }
+
+    private fun stopOverlayTts() {
+        streamingTtsMutedForTurn = true
+        val wasSpeaking = isOverlaySpeaking
+        isOverlaySpeaking = false
+        activeSpeakingBubbleId = -1L
+        activeSpeakingButton?.let { btn ->
+            styleReadAloudButton(btn, isSpeaking = false)
+        }
+        activeSpeakingButton = null
+        if (wasSpeaking && isSpeechAvailable) {
+            PaiosSpeechBridge.stopSpeakingAsync(this)
+        }
+    }
+
+    private fun teardownOverlaySpeech() {
+        val wasListening = isListeningForVoice
+        isListeningForVoice = false
+        if (wasListening) {
+            PaiosSpeechBridge.cancelListening()
+        }
+        PaiosSpeechBridge.destroy(overlaySpeechListener)
+        stopOverlayTts()
+        updateVoiceListeningUi()
     }
 
     override fun onTouchEvent(event: MotionEvent?): Boolean {
@@ -642,11 +1050,14 @@ class MeshOverlayActivity : Activity() {
     }
 
     private fun handleIncomingIntent(launchIntent: Intent) {
+        teardownOverlaySpeech()
         activeStreamJob?.cancel()
         visualSummaryJob?.cancel()
         overlayTurnSequence++
         isDismissing = false
         skipPendingArchiveOnDismiss = false
+        userSwitchedToTextMode = false
+        currentTurnIsVoice = false
         lastLaunchTimestampMs = System.currentTimeMillis()
 
         // Reset isolated session context on every hotkey / assist invocation
@@ -1720,6 +2131,10 @@ class MeshOverlayActivity : Activity() {
         val expandedScrollHeightPx = (screenHeight * 0.60f).toInt().coerceAtLeast(dp(380))
         currentScrollMaxHeightPx = compactScrollHeightPx
         isSheetExpanded = false
+        isSpeechAvailable = PaiosSpeechBridge.isSpeechServicesAvailable(this)
+        isListeningForVoice = false
+        currentTurnIsVoice = false
+        userSwitchedToTextMode = false
         downsampleSetting = if (intent.hasExtra("downsample")) {
             intent.getBooleanExtra("downsample", true)
         } else {
@@ -1845,6 +2260,8 @@ class MeshOverlayActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             minimumWidth = targetCardWidth
             isClickable = true // Consume touches inside sheet so they don't trigger rootContainer dismiss
+            isFocusable = true
+            isFocusableInTouchMode = true
             setPadding(
                 dp(CARD_PADDING_HORIZONTAL_DP),
                 dp(6),
@@ -2262,6 +2679,7 @@ class MeshOverlayActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             maxLines = 3
             minimumHeight = dp(44)
+            imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(dp(18), dp(10), dp(18), dp(10))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -2271,11 +2689,98 @@ class MeshOverlayActivity : Activity() {
             }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(8)
-                rightMargin = dp(8)
+                rightMargin = dp(6)
+            }
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_DOWN) {
+                    onUserEnteredTextMode()
+                }
+                false
+            }
+            setOnClickListener {
+                onUserEnteredTextMode()
+            }
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus && !isProgrammaticInputUpdate) {
+                    onUserEnteredTextMode()
+                }
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    if (!isProgrammaticInputUpdate) {
+                        onUserEnteredTextMode()
+                    }
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    val userText = text?.toString()?.trim() ?: ""
+                    if (userText.isNotEmpty()) {
+                        if (isListeningForVoice) {
+                            cancelOverlayVoiceListening()
+                        }
+                        setPromptInputProgrammatically("")
+                        currentTurnIsVoice = false
+                        startInteractiveStreaming(userText, submittedViaVoice = false)
+                    }
+                    true
+                } else {
+                    false
+                }
             }
         }
         promptInput = edit
         inputRow.addView(edit)
+
+        val micBtn = ImageButton(this).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = trWithFallback("voice_input", "Voice input")
+            visibility = if (isSpeechAvailable) View.VISIBLE else View.GONE
+            setImageDrawable(
+                M3VectorDrawable(
+                    M3IconType.MIC,
+                    palette.accent,
+                    dp(20)
+                )
+            )
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.chipBg)
+                setStroke(dp(1), palette.cardBorder)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                rightMargin = dp(6)
+            }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                if (!isSpeechAvailable) return@setOnClickListener
+                if (isListeningForVoice) {
+                    cancelOverlayVoiceListening()
+                } else {
+                    if (isOverlaySpeaking) {
+                        stopOverlayTts()
+                    }
+                    val hasMicPerm = ContextCompat.checkSelfPermission(
+                        this@MeshOverlayActivity,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasMicPerm) {
+                        isRequestingMicPermission = true
+                        ActivityCompat.requestPermissions(
+                            this@MeshOverlayActivity,
+                            arrayOf(Manifest.permission.RECORD_AUDIO),
+                            REQUEST_CODE_RECORD_AUDIO
+                        )
+                    } else {
+                        startOverlayVoiceListening(autoStarted = false)
+                    }
+                }
+            }
+        }
+        micButtonView = micBtn
+        inputRow.addView(micBtn)
 
         val sendBtn = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER
@@ -2295,8 +2800,12 @@ class MeshOverlayActivity : Activity() {
                 it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 val userText = edit.text?.toString()?.trim() ?: ""
                 if (userText.isNotEmpty()) {
-                    edit.setText("")
-                    startInteractiveStreaming(userText)
+                    if (isListeningForVoice) {
+                        cancelOverlayVoiceListening()
+                    }
+                    setPromptInputProgrammatically("")
+                    currentTurnIsVoice = false
+                    startInteractiveStreaming(userText, submittedViaVoice = false)
                 }
             }
         }
@@ -2359,8 +2868,21 @@ class MeshOverlayActivity : Activity() {
             }
 
             if (initialPrompt.isNotBlank()) {
-                startInteractiveStreaming(initialPrompt)
+                startInteractiveStreaming(initialPrompt, submittedViaVoice = false)
             } else {
+                if (isSpeechAvailable &&
+                    ContextCompat.checkSelfPermission(
+                        this@MeshOverlayActivity,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    sheetCard.requestFocus()
+                    sheetCard.post {
+                        if (!isDismissing && !isFinishing && !userSwitchedToTextMode && !isListeningForVoice) {
+                            startOverlayVoiceListening(autoStarted = true)
+                        }
+                    }
+                }
                 withContext(Dispatchers.IO) {
                     val resolved = getOverlayResolvedClient()
                     if (resolved.statusCode == FeatureStatus.AVAILABLE && !isDismissing) {
@@ -2478,6 +3000,7 @@ class MeshOverlayActivity : Activity() {
     private fun dismissSheetAnimated() {
         if (isDismissing) return
         isDismissing = true
+        teardownOverlaySpeech()
         (sheetCardView ?: window?.decorView)?.performHapticFeedback(HapticFeedbackConstants.REJECT)
         val card = sheetCardView
         if (card != null) {
@@ -2713,13 +3236,17 @@ class MeshOverlayActivity : Activity() {
     }
 
     private data class AiBubbleViews(
+        val bubbleId: Long,
         val cardContainer: LinearLayout,
         val thoughtContainer: LinearLayout,
         val thoughtTogglePill: TextView,
         val thoughtBodyView: TextView,
         val answerView: TextView,
+        val readAloudRow: LinearLayout,
+        val readAloudButton: ImageButton,
         val thinkingLabel: String,
         val thoughtProcessLabel: String,
+        var completedText: String = "",
         var isThoughtExpanded: Boolean = true,
         var userToggledThought: Boolean = false,
         var isStillThinking: Boolean = true
@@ -2753,7 +3280,38 @@ class MeshOverlayActivity : Activity() {
         }
     }
 
+    private fun bindCompletedBubbleSpeech(
+        bubbleViews: AiBubbleViews,
+        responseText: String,
+        autoSpeak: Boolean,
+        turnId: Long = overlayTurnSequence
+    ) {
+        bubbleViews.completedText = responseText
+        if (!isSpeechAvailable || responseText.isBlank()) {
+            bubbleViews.readAloudRow.visibility = View.GONE
+            return
+        }
+        val sanitized = PaiosSpeechBridge.sanitizeTextForSpeech(responseText)
+        if (sanitized.isBlank()) {
+            bubbleViews.readAloudRow.visibility = View.GONE
+            return
+        }
+        bubbleViews.readAloudRow.visibility = View.VISIBLE
+        styleReadAloudButton(
+            bubbleViews.readAloudButton,
+            isSpeaking = isOverlaySpeaking && activeSpeakingBubbleId == bubbleViews.bubbleId
+        )
+        if (autoSpeak && !isDismissing && !isFinishing) {
+            if (streamingTtsTurnId == turnId && streamingTtsBubbleId == bubbleViews.bubbleId) {
+                flushOverlayStreamingTtsFinal(turnId, bubbleViews, responseText)
+            } else if (!streamingTtsMutedForTurn) {
+                speakOverlayResponse(bubbleViews.bubbleId, bubbleViews.readAloudButton, responseText)
+            }
+        }
+    }
+
     private fun addAiThinkingBubble(initialStatus: String): AiBubbleViews {
+        val bubbleId = nextBubbleId++
         val thinkingLabel = trWithFallback("thinking_in_progress", "Thinking…")
         val thoughtProcessLabel = trWithFallback("thought_process", "Thought process")
         val container = messagesContainer
@@ -2763,12 +3321,17 @@ class MeshOverlayActivity : Activity() {
             val fallbackPill = TextView(this)
             val fallbackThoughtBody = TextView(this)
             val fallbackAnswer = TextView(this)
+            val fallbackReadAloudRow = LinearLayout(this)
+            val fallbackReadAloudBtn = ImageButton(this)
             return AiBubbleViews(
+                bubbleId = bubbleId,
                 cardContainer = fallbackCard,
                 thoughtContainer = fallbackThoughtContainer,
                 thoughtTogglePill = fallbackPill,
                 thoughtBodyView = fallbackThoughtBody,
                 answerView = fallbackAnswer,
+                readAloudRow = fallbackReadAloudRow,
+                readAloudButton = fallbackReadAloudBtn,
                 thinkingLabel = thinkingLabel,
                 thoughtProcessLabel = thoughtProcessLabel
             )
@@ -2864,15 +3427,48 @@ class MeshOverlayActivity : Activity() {
             )
         }
 
+        val readAloudRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+                gravity = Gravity.END
+            }
+        }
+
+        val readAloudBtn = ImageButton(this).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+        }
+        styleReadAloudButton(readAloudBtn, isSpeaking = false)
+        readAloudRow.addView(readAloudBtn)
+
         val bubbleViews = AiBubbleViews(
+            bubbleId = bubbleId,
             cardContainer = cardContainer,
             thoughtContainer = thoughtContainer,
             thoughtTogglePill = thoughtTogglePill,
             thoughtBodyView = thoughtBodyView,
             answerView = answerView,
+            readAloudRow = readAloudRow,
+            readAloudButton = readAloudBtn,
             thinkingLabel = thinkingLabel,
             thoughtProcessLabel = thoughtProcessLabel
         )
+
+        readAloudBtn.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            if (!isSpeechAvailable) return@setOnClickListener
+            if (isOverlaySpeaking && activeSpeakingBubbleId == bubbleViews.bubbleId) {
+                stopOverlayTts()
+            } else if (bubbleViews.completedText.isNotBlank()) {
+                speakOverlayResponse(bubbleViews.bubbleId, readAloudBtn, bubbleViews.completedText)
+            }
+        }
 
         thoughtTogglePill.setOnClickListener {
             bubbleViews.userToggledThought = true
@@ -2888,6 +3484,7 @@ class MeshOverlayActivity : Activity() {
 
         cardContainer.addView(thoughtContainer)
         cardContainer.addView(answerView)
+        cardContainer.addView(readAloudRow)
         row.addView(cardContainer)
         container.addView(row)
         outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
@@ -3099,7 +3696,7 @@ class MeshOverlayActivity : Activity() {
         } else {
             visualMemorySnapshot
         }
-        val historyCharLimit = if (isCompactBudget) 600 else 1600
+        val historyCharLimit = if (isCompactBudget) 1400 else 2400
 
         if (effectivePersona.isNotBlank()) {
             append("## [SYSTEM INSTRUCTIONS]\n")
@@ -3123,9 +3720,9 @@ class MeshOverlayActivity : Activity() {
         if (effectivePersona.isNotBlank()) {
             append(" - Follow the active persona instructions above.\n")
         }
-        append(" - Respond naturally and concisely to greetings, casual conversation, and general questions.\n")
-        append(" - Stay truthful and concise; say when you do not know something instead of guessing.\n")
-        append(" - Reply directly without prepending \"PAIOS:\".\n")
+        append(" - Respond naturally, clearly, and completely.\n")
+        append(" - Stay truthful; say when you do not know something instead of guessing.\n")
+        append(" - Reply directly without prepending \"PAIOS:\" or \"Assistant:\".\n")
         if (hasAnySessionImage) {
             append(" - Inspect and answer directly from the attached image.\n")
         }
@@ -3232,6 +3829,7 @@ class MeshOverlayActivity : Activity() {
                                             if (cleanDisplay.isNotBlank()) {
                                                 bubbleViews.collapseThoughtIfAuto()
                                                 aiBubbleView.text = formatMarkdownToSpannable(cleanDisplay)
+                                                feedOverlayStreamingTts(turnId, bubbleViews, cleanDisplay)
                                             }
                                         }
                                         outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
@@ -3353,6 +3951,7 @@ class MeshOverlayActivity : Activity() {
                                         )
                                         if (cleanDisplay.isNotBlank()) {
                                             aiBubbleView.text = formatMarkdownToSpannable(cleanDisplay)
+                                            feedOverlayStreamingTts(turnId, bubbleViews, cleanDisplay)
                                         }
                                     }
                                     outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
@@ -3398,7 +3997,10 @@ class MeshOverlayActivity : Activity() {
         }
     }
 
-    private fun startInteractiveStreaming(userPrompt: String) {
+    private fun startInteractiveStreaming(userPrompt: String, submittedViaVoice: Boolean = false) {
+        if (isOverlaySpeaking) {
+            stopOverlayTts()
+        }
         activeStreamJob?.cancel()
         visualSummaryJob?.cancel()
         if (activeTurnIdPendingTtlConsume > 0L) {
@@ -3429,6 +4031,11 @@ class MeshOverlayActivity : Activity() {
 
         val bubbleViews = addAiThinkingBubble(tr("assistant_thinking"))
         val aiBubbleView = bubbleViews.answerView
+        resetStreamingTtsForTurn(
+            turnId = turnId,
+            bubbleViews = bubbleViews,
+            enabled = submittedViaVoice && isSpeechAvailable
+        )
         sheetProgressBar?.visibility = View.VISIBLE
 
         val visualMemorySnapshot = if (hasUserPhotos || isPureGreeting || activeSessionBitmaps.isEmpty()) {
@@ -3634,12 +4241,18 @@ class MeshOverlayActivity : Activity() {
                                 }
                             }
 
+                            val compactToolsSummary = if (!incompleteTool) {
+                                PaiosModelHelper.extractCompactToolsSummary(meshToolsPrompt)
+                            } else {
+                                null
+                            }
                             val contSpec = PaiosModelHelper.buildOverlayContinuationPrompt(
                                 originalQuestion = userPrompt,
                                 partialText = accumulatedText,
                                 personaAnchor = personaSystemPrompt,
                                 languageCode = if (shareLocale) appLang else null,
-                                isJsonDraft = incompleteTool
+                                isJsonDraft = incompleteTool,
+                                toolsSummary = compactToolsSummary
                             )
                             val contRequest = PaiosModelHelper.buildRequest(
                                 prompt = contSpec.userPrompt,
@@ -3700,7 +4313,8 @@ class MeshOverlayActivity : Activity() {
                             aiBubbleView = aiBubbleView,
                             bubbleViews = bubbleViews,
                             temperatureValue = temperatureValue,
-                            turnId = turnId
+                            turnId = turnId,
+                            submittedViaVoice = submittedViaVoice
                         )
                         val turnBitmap = activeSessionBitmaps.firstOrNull()
                         if (outcome.first && turnBitmap != null && overlayTurnSequence == turnId && !isDismissing) {
@@ -3786,7 +4400,8 @@ class MeshOverlayActivity : Activity() {
         aiBubbleView: TextView,
         bubbleViews: AiBubbleViews,
         temperatureValue: Float,
-        turnId: Long
+        turnId: Long,
+        submittedViaVoice: Boolean = false
     ): Pair<Boolean, String> {
         val finalToolCall = extractToolCallJson(streamedText)
         if (finalToolCall != null) {
@@ -3820,7 +4435,8 @@ class MeshOverlayActivity : Activity() {
                 description = desc,
                 arguments = args,
                 personaSystemPrompt = personaSystemPrompt,
-                turnId = turnId
+                turnId = turnId,
+                submittedViaVoice = submittedViaVoice
             )
             return Pair(false, "")
         }
@@ -3841,8 +4457,10 @@ class MeshOverlayActivity : Activity() {
                 historySnapshot = historySnapshot,
                 userBitmapsSnapshot = userBitmapsSnapshot,
                 aiBubbleView = aiBubbleView,
+                bubbleViews = bubbleViews,
                 temperatureValue = temperatureValue,
                 turnId = turnId,
+                submittedViaVoice = submittedViaVoice,
                 emptyFallbackMessage = trWithFallback(
                     "tool_fallback_invalid_request",
                     "The assistant could not complete a valid tool request for this query. Please try rephrasing or try again."
@@ -3875,8 +4493,10 @@ class MeshOverlayActivity : Activity() {
                 historySnapshot = historySnapshot,
                 userBitmapsSnapshot = userBitmapsSnapshot,
                 aiBubbleView = aiBubbleView,
+                bubbleViews = bubbleViews,
                 temperatureValue = temperatureValue,
-                turnId = turnId
+                turnId = turnId,
+                submittedViaVoice = submittedViaVoice
             )
             withContext(Dispatchers.Main) {
                 if (activeTurnIdPendingTtlConsume == turnId) {
@@ -3896,7 +4516,7 @@ class MeshOverlayActivity : Activity() {
             if (cleanStreamedText != streamedText) {
                 aiBubbleView.text = formatMarkdownToSpannable(cleanStreamedText)
             }
-            conversationHistoryPrompt += "\nUser: $userPrompt\nPAIOS: $cleanStreamedText\n"
+            conversationHistoryPrompt += "\nUser: $userPrompt\nAssistant: $cleanStreamedText\n"
             lastResponseText = cleanStreamedText
             if (effectiveBitmaps.isNotEmpty() || activeSessionBitmaps.isNotEmpty()) {
                 visualContextMemory = cleanStreamedText.take(1200)
@@ -3908,6 +4528,12 @@ class MeshOverlayActivity : Activity() {
                 put("time", System.currentTimeMillis().toString())
             }
             sessionMessages.add(aiMsg)
+            bindCompletedBubbleSpeech(
+                bubbleViews = bubbleViews,
+                responseText = cleanStreamedText,
+                autoSpeak = submittedViaVoice && overlayTurnSequence == turnId,
+                turnId = turnId
+            )
             consumePendingScreenTurnIfNeeded(turnId)
         }
         val shouldSummarize = userBitmapsSnapshot.isNotEmpty() &&
@@ -3950,16 +4576,20 @@ class MeshOverlayActivity : Activity() {
         historySnapshot: String,
         userBitmapsSnapshot: List<Bitmap>,
         aiBubbleView: TextView,
+        bubbleViews: AiBubbleViews,
         temperatureValue: Float,
-        turnId: Long
+        turnId: Long,
+        submittedViaVoice: Boolean = false
     ): Pair<Boolean, String> = runToolFreeFallbackAttempt(
         userPrompt = userPrompt,
         personaSystemPrompt = personaSystemPrompt,
         historySnapshot = historySnapshot,
         userBitmapsSnapshot = userBitmapsSnapshot,
         aiBubbleView = aiBubbleView,
+        bubbleViews = bubbleViews,
         temperatureValue = temperatureValue,
         turnId = turnId,
+        submittedViaVoice = submittedViaVoice,
         emptyFallbackMessage = resolveEmptyResponseFallback(),
         forceOverrideOnError = false
     )
@@ -3970,12 +4600,23 @@ class MeshOverlayActivity : Activity() {
         historySnapshot: String,
         userBitmapsSnapshot: List<Bitmap>,
         aiBubbleView: TextView,
+        bubbleViews: AiBubbleViews,
         temperatureValue: Float,
         turnId: Long,
+        submittedViaVoice: Boolean = false,
         emptyFallbackMessage: String,
         forceOverrideOnError: Boolean
     ): Pair<Boolean, String> {
         val hasUserPhotos = userBitmapsSnapshot.isNotEmpty()
+        withContext(Dispatchers.Main) {
+            if (overlayTurnSequence == turnId && !isDismissing) {
+                resetStreamingTtsForTurn(
+                    turnId = turnId,
+                    bubbleViews = bubbleViews,
+                    enabled = submittedViaVoice && isSpeechAvailable
+                )
+            }
+        }
         Log.w(TAG, "[TOOL-FREE FALLBACK] Retrying once without tool schemas (hasUserPhotos=$hasUserPhotos)")
         val retryInstructions = buildString {
             val boundedPersona = PaiosModelHelper.trimSystemInstructionToWordLimit(personaSystemPrompt)
@@ -3984,7 +4625,7 @@ class MeshOverlayActivity : Activity() {
             }
             if (isNotEmpty()) append("\n\n")
             append("## [GUIDELINES]\n")
-            append(" - Reply directly without prepending \"PAIOS:\".")
+            append(" - Reply directly without prepending \"PAIOS:\" or \"Assistant:\".")
             if (!hasUserPhotos && historySnapshot.isNotBlank()) {
                 append("\n\n### [CHAT HISTORY]\n")
                 append(historySnapshot.takeLast(1200))
@@ -4031,6 +4672,7 @@ class MeshOverlayActivity : Activity() {
                         val formatted = formatMarkdownToSpannable(cleanPreview)
                         withContext(Dispatchers.Main) {
                             aiBubbleView.text = formatted
+                            feedOverlayStreamingTts(turnId, bubbleViews, cleanPreview)
                             outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                         }
                     }
@@ -4078,6 +4720,7 @@ class MeshOverlayActivity : Activity() {
                             val formatted = formatMarkdownToSpannable(cleanPreview)
                             withContext(Dispatchers.Main) {
                                 aiBubbleView.text = formatted
+                                feedOverlayStreamingTts(turnId, bubbleViews, cleanPreview)
                                 outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                             }
                         }
@@ -4170,6 +4813,7 @@ class MeshOverlayActivity : Activity() {
                             withContext(Dispatchers.Main) {
                                 if (overlayTurnSequence == turnId && !isDismissing) {
                                     aiBubbleView.text = formatted
+                                    feedOverlayStreamingTts(turnId, bubbleViews, stitchedPreview)
                                     outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                                 }
                             }
@@ -4242,7 +4886,7 @@ class MeshOverlayActivity : Activity() {
             sheetProgressBar?.visibility = View.GONE
             if (cleanRetryText.isNotBlank()) {
                 aiBubbleView.text = formatMarkdownToSpannable(cleanRetryText)
-                conversationHistoryPrompt += "\nUser: $userPrompt\nPAIOS: $cleanRetryText\n"
+                conversationHistoryPrompt += "\nUser: $userPrompt\nAssistant: $cleanRetryText\n"
                 lastResponseText = cleanRetryText
                 if (hasUserPhotos) {
                     visualContextMemory = cleanRetryText.take(1200)
@@ -4254,6 +4898,12 @@ class MeshOverlayActivity : Activity() {
                     put("time", System.currentTimeMillis().toString())
                 }
                 sessionMessages.add(aiMsg)
+                bindCompletedBubbleSpeech(
+                    bubbleViews = bubbleViews,
+                    responseText = cleanRetryText,
+                    autoSpeak = submittedViaVoice && overlayTurnSequence == turnId,
+                    turnId = turnId
+                )
             } else {
                 aiBubbleView.text = formatMarkdownToSpannable(emptyFallbackMessage)
             }
@@ -4271,7 +4921,12 @@ class MeshOverlayActivity : Activity() {
     private fun applyToolChipStyle(view: TextView, description: String) {
         val parentCard = view.parent as? LinearLayout
         if (parentCard != null && parentCard.childCount > 1) {
-            parentCard.getChildAt(0)?.visibility = View.GONE
+            for (i in 0 until parentCard.childCount) {
+                val child = parentCard.getChildAt(i)
+                if (child !== view) {
+                    child.visibility = View.GONE
+                }
+            }
             parentCard.background = null
             parentCard.setPadding(0, 0, 0, 0)
         }
@@ -4295,7 +4950,8 @@ class MeshOverlayActivity : Activity() {
         description: String,
         arguments: JSONObject,
         personaSystemPrompt: String,
-        turnId: Long = overlayTurnSequence
+        turnId: Long = overlayTurnSequence,
+        submittedViaVoice: Boolean = false
     ) {
         activityScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
@@ -4337,9 +4993,16 @@ class MeshOverlayActivity : Activity() {
             sessionMessages.add(sysMsg)
 
             // 2. Add synthesis AI bubble below tool chip
-            val synthesisBubble = withContext(Dispatchers.Main) {
-                addAiMessageBubble(tr("assistant_thinking"))
+            val synthesisBubbleViews = withContext(Dispatchers.Main) {
+                addAiThinkingBubble(tr("assistant_thinking")).also { views ->
+                    resetStreamingTtsForTurn(
+                        turnId = turnId,
+                        bubbleViews = views,
+                        enabled = submittedViaVoice && isSpeechAvailable
+                    )
+                }
             }
+            val synthesisBubble = synthesisBubbleViews.answerView
 
             // 3. Build natural language synthesis prompt
             val isShareLocale = isShareLocaleEnabled()
@@ -4398,6 +5061,7 @@ class MeshOverlayActivity : Activity() {
                             val formatted = formatMarkdownToSpannable(cleanPreview)
                             withContext(Dispatchers.Main) {
                                 synthesisBubble.text = formatted
+                                feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, cleanPreview)
                                 outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                             }
                         }
@@ -4439,9 +5103,11 @@ class MeshOverlayActivity : Activity() {
                             }
                             synthText += piece
                             if (synthText.isNotBlank()) {
-                                val formatted = formatMarkdownToSpannable(synthText)
+                                val snapshotSynth = synthText
+                                val formatted = formatMarkdownToSpannable(snapshotSynth)
                                 withContext(Dispatchers.Main) {
                                     synthesisBubble.text = formatted
+                                    feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, snapshotSynth)
                                     outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                                 }
                             }
@@ -4526,6 +5192,7 @@ class MeshOverlayActivity : Activity() {
                                 withContext(Dispatchers.Main) {
                                     if (overlayTurnSequence == synthTurnId && !isDismissing) {
                                         synthesisBubble.text = formatted
+                                        feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, stitchedPreview)
                                         outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                                     }
                                 }
@@ -4578,7 +5245,7 @@ class MeshOverlayActivity : Activity() {
                             if (cleanSynthText != synthText) {
                                 synthesisBubble.text = formatMarkdownToSpannable(cleanSynthText)
                             }
-                            conversationHistoryPrompt += "\nUser: $userPrompt\nPAIOS: $cleanSynthText\n"
+                            conversationHistoryPrompt += "\nUser: $userPrompt\nAssistant: $cleanSynthText\n"
                             lastResponseText = cleanSynthText
                             val aiMsg = JSONObject().apply {
                                 put("user", "Gemini")
@@ -4587,6 +5254,12 @@ class MeshOverlayActivity : Activity() {
                                 put("time", System.currentTimeMillis().toString())
                             }
                             sessionMessages.add(aiMsg)
+                            bindCompletedBubbleSpeech(
+                                bubbleViews = synthesisBubbleViews,
+                                responseText = cleanSynthText,
+                                autoSpeak = submittedViaVoice && overlayTurnSequence == synthTurnId,
+                                turnId = synthTurnId
+                            )
                         } else {
                             val fallbackMsg = if (isToolError) {
                                 trWithFallback(
@@ -5429,6 +6102,7 @@ class MeshOverlayActivity : Activity() {
     }
 
     private fun closeInteractiveSession() {
+        teardownOverlaySpeech()
         PaiosVoiceInteractionSession.dismissActiveSession()
 
         // Auto-archive assistant session if messages were exchanged
@@ -5632,6 +6306,7 @@ class MeshOverlayActivity : Activity() {
     }
 
     override fun onDestroy() {
+        teardownOverlaySpeech()
         activeSheetAnimator?.cancel()
         activeSheetAnimator = null
         activeStreamJob?.cancel()
@@ -5694,7 +6369,10 @@ class MeshOverlayActivity : Activity() {
         OPEN_IN_FULL,
         ADD_PHOTO,
         CAMERA,
-        SEND
+        SEND,
+        MIC,
+        STOP,
+        SPEAKER
     }
 
     private class M3VectorDrawable(
@@ -5820,6 +6498,63 @@ class MeshOverlayActivity : Activity() {
                         close()
                     }
                     canvas.drawPath(path, fillPaint)
+                }
+
+                M3IconType.MIC -> {
+                    val capsule = RectF(
+                        cx - r * 0.28f,
+                        cy - r * 0.80f,
+                        cx + r * 0.28f,
+                        cy + r * 0.14f
+                    )
+                    canvas.drawRoundRect(capsule, r * 0.28f, r * 0.28f, strokePaint)
+                    val arcRect = RectF(
+                        cx - r * 0.54f,
+                        cy - r * 0.28f,
+                        cx + r * 0.54f,
+                        cy + r * 0.42f
+                    )
+                    canvas.drawArc(arcRect, 0f, 180f, false, strokePaint)
+                    canvas.drawLine(cx, cy + r * 0.42f, cx, cy + r * 0.78f, strokePaint)
+                    canvas.drawLine(cx - r * 0.30f, cy + r * 0.78f, cx + r * 0.30f, cy + r * 0.78f, strokePaint)
+                }
+
+                M3IconType.STOP -> {
+                    val stopRect = RectF(
+                        cx - r * 0.50f,
+                        cy - r * 0.50f,
+                        cx + r * 0.50f,
+                        cy + r * 0.50f
+                    )
+                    val cr = r * 0.16f
+                    canvas.drawRoundRect(stopRect, cr, cr, fillPaint)
+                }
+
+                M3IconType.SPEAKER -> {
+                    val cone = Path().apply {
+                        moveTo(cx - r * 0.76f, cy - r * 0.24f)
+                        lineTo(cx - r * 0.34f, cy - r * 0.24f)
+                        lineTo(cx + r * 0.08f, cy - r * 0.62f)
+                        lineTo(cx + r * 0.08f, cy + r * 0.62f)
+                        lineTo(cx - r * 0.34f, cy + r * 0.24f)
+                        lineTo(cx - r * 0.76f, cy + r * 0.24f)
+                        close()
+                    }
+                    canvas.drawPath(cone, fillPaint)
+                    val innerWave = RectF(
+                        cx - r * 0.06f,
+                        cy - r * 0.34f,
+                        cx + r * 0.42f,
+                        cy + r * 0.34f
+                    )
+                    canvas.drawArc(innerWave, -45f, 90f, false, strokePaint)
+                    val outerWave = RectF(
+                        cx - r * 0.02f,
+                        cy - r * 0.60f,
+                        cx + r * 0.76f,
+                        cy + r * 0.60f
+                    )
+                    canvas.drawArc(outerWave, -48f, 96f, false, strokePaint)
                 }
             }
         }

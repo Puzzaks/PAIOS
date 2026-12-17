@@ -84,6 +84,14 @@ class FlutterLocalAiPlugin(
 
         @androidx.annotation.Keep
         @JvmStatic
+        fun warmupActiveClientIfIdle() {
+            val plugin = pluginInstanceRef?.get() ?: return
+            val resolved = synchronized(plugin.clientLock) { plugin.activeResolvedClient } ?: return
+            plugin.triggerWarmupIfIdle(resolved)
+        }
+
+        @androidx.annotation.Keep
+        @JvmStatic
         fun deliverAssistantChat(messagesJson: String, unarchived: Boolean = true) {
             val plugin = pluginInstanceRef?.get()
             if (plugin != null) {
@@ -275,9 +283,20 @@ class FlutterLocalAiPlugin(
             !PaiosModelHelper.overlayActiveFlag
         ) {
             coroutineScope.launch(Dispatchers.IO) {
-                if (activeGenerationCount.get() == 0 && !PaiosModelHelper.overlayActiveFlag) {
-                    runCatching { resolved.model.warmup() }
-                        .onFailure { e -> Log.d("FlutterLocalAi", "warmup() skipped: ${e.message}") }
+                if (activeGenerationCount.get() != 0 || PaiosModelHelper.overlayActiveFlag) {
+                    return@launch
+                }
+                if (!PaiosModelHelper.inferenceMutex.tryLock()) {
+                    Log.d("FlutterLocalAi", "warmup() skipped: inference mutex busy")
+                    return@launch
+                }
+                try {
+                    if (activeGenerationCount.get() == 0 && !PaiosModelHelper.overlayActiveFlag) {
+                        runCatching { resolved.model.warmup() }
+                            .onFailure { e -> Log.d("FlutterLocalAi", "warmup() skipped: ${e.message}") }
+                    }
+                } finally {
+                    PaiosModelHelper.inferenceMutex.unlock()
                 }
             }
         }
@@ -608,12 +627,23 @@ class FlutterLocalAiPlugin(
                 val argStage = call.argument<String>("releaseStage")
                 val argPref = call.argument<String>("preference")
                 val argThinking = call.argument<Boolean>("enableThinking")
+                val forceRefresh = call.argument<Boolean>("forceRefresh") == true
+                val stage = resolveRequestedStage(argStage)
+                val pref = resolveRequestedPreference(argPref)
+                resolveRequestedEnableThinking(argThinking)
+                val existing = synchronized(clientLock) { activeResolvedClient }
+                if (!forceRefresh &&
+                    existing != null &&
+                    existing.requestedStage == stage &&
+                    existing.requestedPreference == pref &&
+                    existing.statusCode == FeatureStatus.AVAILABLE
+                ) {
+                    result.success("Available=Available=0")
+                    return
+                }
                 coroutineScope.launch {
                     try {
-                        val stage = resolveRequestedStage(argStage)
-                        val pref = resolveRequestedPreference(argPref)
-                        resolveRequestedEnableThinking(argThinking)
-                        val available = initAiCore(stage, pref)
+                        val available = initAiCore(stage, pref, forceRefresh = forceRefresh)
                         result.success(available)
                     } catch (e: Exception) {
                         result.error("INIT_ERROR", e.message, null)
@@ -1495,14 +1525,24 @@ class FlutterLocalAiPlugin(
 
     private suspend fun initAiCore(
         stage: String = resolveRequestedStage(),
-        preference: String = resolveRequestedPreference()
+        preference: String = resolveRequestedPreference(),
+        forceRefresh: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         try {
+            val existing = synchronized(clientLock) { activeResolvedClient }
+            if (!forceRefresh &&
+                existing != null &&
+                existing.requestedStage == stage &&
+                existing.requestedPreference == preference &&
+                existing.statusCode == FeatureStatus.AVAILABLE
+            ) {
+                return@withContext "Available=Available=0"
+            }
             val resolved = ensureClient(
                 stage = stage,
                 preference = preference,
                 allowDownloadable = true,
-                forceRefresh = true
+                forceRefresh = forceRefresh
             )
             when (resolved.statusCode) {
                 FeatureStatus.AVAILABLE -> {
@@ -1558,7 +1598,8 @@ class FlutterLocalAiPlugin(
             val effectiveTopK = topK ?: (configMap?.get("topK") as? Number)?.toInt()
             val effectiveSeed = seed ?: (configMap?.get("seed") as? Number)?.toInt()
             bitmap = prepareBitmap(imageBytes, imagePath, imageBase64, downsample)
-            val promptPrefixConfig = if (resolved.capabilities.isCachingAvailable && bitmap == null) {
+            val enablePrefixCaching = (configMap?.get("enablePrefixCaching") as? Boolean) == true
+            val promptPrefixConfig = if (enablePrefixCaching && resolved.capabilities.isCachingAvailable && bitmap == null) {
                 PromptPrefix(cacheSystemInstruction = true, cacheTools = true)
             } else {
                 null
@@ -1644,11 +1685,7 @@ class FlutterLocalAiPlugin(
             }
             val cleanInstructions = oneShotInstructions?.takeIf { it.isNotBlank() }
             val clampedTokens = maxTokens.coerceIn(1, 256)
-            val promptPrefixConfig = if (resolved.capabilities.isCachingAvailable && bitmap == null) {
-                PromptPrefix(cacheSystemInstruction = true, cacheTools = true)
-            } else {
-                null
-            }
+            val promptPrefixConfig: PromptPrefix? = null
 
             val request = PaiosModelHelper.buildRequest(
                 prompt = prompt,
@@ -1732,7 +1769,8 @@ class FlutterLocalAiPlugin(
                     allowDownloadable = false
                 )
                 val useThinking = enableThinking && resolved.capabilities.isThinkingModeAvailable
-                val promptPrefixConfig = if (resolved.capabilities.isCachingAvailable && bitmap == null) {
+                val enablePrefixCaching = (configMap?.get("enablePrefixCaching") as? Boolean) == true
+                val promptPrefixConfig = if (enablePrefixCaching && resolved.capabilities.isCachingAvailable && bitmap == null) {
                     PromptPrefix(cacheSystemInstruction = true, cacheTools = true)
                 } else {
                     null

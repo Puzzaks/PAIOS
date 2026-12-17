@@ -62,8 +62,12 @@
     - `Stable` (`gemini-nano-v3`) & `Preview` (`gemini-nano-v4-full` / `fast`) model switcher, live capability badges, collapsible streaming `ChatThoughtsBlock`, and decoupled parallel background downloader with speed (`B/s`–`GB/s`) & remaining-bytes progress.
  - [x] **Overlay Camera & On-Demand `inspect_screen` (3-Turn TTL)** `1.6.0`, `1.8.5`, `1.8.6`
     - Assistant overlay `Take Photo` camera capture with EXIF orientation fix, 768px fast vision downsampling + background visual memory, and lazy `inspect_screen` tool (`3`-turn TTL) replacing passive auto-attached screenshots.
- - [x] **`m3x_chat` UI, Cutoff Rescue & Cancel Hardening** `1.8.3`, `1.8.4`, `1.8.5`, `1.8.6`, `1.8.7`, `1.8.8`, `1.8.9`
-    - Standardized `m3x_chat` shrink-wrap bubbles with author attribution & tap-to-reveal timestamps, auto-continuation + mid-clause/contraction `STOP` rescue, 240-char overlap + earlier-sentence loop deduplication, `trimTrailingIncompleteSentence` (including unpunctuated multi-sentence cutoff trimming), token-budgeted sliding window, stutter guard, tool JSON repair/fallback, and stream cancel lifecycle hardening.
+ - [x] **`m3x_chat` UI, Cutoff Rescue & Cancel Hardening** `1.8.3`, `1.8.4`, `1.8.5`, `1.8.6`, `1.8.7`, `1.8.8`, `1.8.9`, `1.9.0`
+    - Standardized `m3x_chat` shrink-wrap bubbles with author attribution & tap-to-reveal timestamps, auto-continuation + mid-clause/contraction `STOP` rescue, 240-char overlap + earlier-sentence & bulleted-list loop deduplication, `enableThinking: false` continuation budget recovery, `trimTrailingIncompleteSentence` + trailing partial-markdown scrubbing, token-budgeted sliding window, stutter guard, tool JSON repair/fallback, and stream cancel lifecycle hardening.
+ - [x] **Local AI Server (OpenAI API Bridge) & QA Eval Runner** `1.9.0`
+    - On-device OpenAI-compatible HTTP server (`:11435`, LAN toggle) supporting `/v1/models`, `/v1/chat/completions`, `/v1/completions`, OpenAI `tools` (`tool_calls`), monotonic SSE streaming, and the 24-scenario `scripts/paios_eval_runner.py` benchmark suite.
+ - [ ] **Phone-Hosted Flutter Web UI & Ambient Lockscreen Server Dashboard**
+    - Serve a compiled Flutter Web (`kIsWeb`) PAIOS UI directly from the phone's Local AI Server with live chat sync, paired with an optional foreground/wake-lock ambient server dashboard showing LAN URLs, active model, requests served, and tok/s.
  - [x] **Nightly CI/CD & Release Automation** `1.8.3`
     - Hardened `build_releases.ps1` (`-ApkOnly` / `-AabOnly`) and `publish_nightly.ps1` (`dev` branch push, GitHub Nightly Prereleases, Google Play Internal Testing upload).
  - [ ] **Ephemeral Context**

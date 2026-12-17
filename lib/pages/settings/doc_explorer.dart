@@ -1,6 +1,11 @@
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
@@ -9,9 +14,17 @@ import '../../services/doc_service.dart';
 import '../support/elements.dart' show formatTimeAgo;
 
 /// In-App Multi-Page Documentation Explorer & Technical Reference for Google ML Kit GenAI & AICore.
-/// Supports 3-Tier SWR caching, instant offline availability, and cross-page live search.
+/// Supports 3-Tier SWR caching, instant offline availability, cross-page live search,
+/// and an animated persistent TOC & Guides sidebar on wide windows (`>= 840dp`).
 class DocExplorerPage extends StatefulWidget {
-  const DocExplorerPage({super.key});
+  final bool embedded;
+  final VoidCallback? onBack;
+
+  const DocExplorerPage({
+    super.key,
+    this.embedded = false,
+    this.onBack,
+  });
 
   /// Navigates directly to [DocExplorerPage].
   static Future<void> open(BuildContext context) {
@@ -44,6 +57,15 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
   String _searchQuery = '';
   int? _activeChipIndex;
   bool _isLoading = false;
+
+  bool get _isAndroid {
+    if (kIsWeb) return false;
+    try {
+      return Platform.isAndroid;
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   void initState() {
@@ -128,6 +150,20 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
     }
   }
 
+  void _selectDocPage(DocService docService, DocPage page) {
+    HapticFeedback.lightImpact();
+    docService.selectPage(page.id);
+    _activeChipIndex = null;
+    _ensureSectionKeys();
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
   void _scrollToSection(int index, String keyId) {
     HapticFeedback.lightImpact();
     setState(() => _activeChipIndex = index);
@@ -184,28 +220,298 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
 
   IconData _getSectionIcon(String id) {
     final lower = id.toLowerCase();
-    if (lower.contains('device') || lower.contains('hardware')) return Icons.devices_rounded;
-    if (lower.contains('aicore') || lower.contains('prerequisite') || lower.contains('beta')) {
+    if (lower.contains('device') || lower.contains('hardware')) {
+      return Icons.devices_rounded;
+    }
+    if (lower.contains('aicore') ||
+        lower.contains('prerequisite') ||
+        lower.contains('beta')) {
       return Icons.memory_rounded;
     }
-    if (lower.contains('prompt') || lower.contains('instruction') || lower.contains('model')) {
+    if (lower.contains('prompt') ||
+        lower.contains('instruction') ||
+        lower.contains('model')) {
       return Icons.terminal_rounded;
     }
-    if (lower.contains('token') || lower.contains('quota') || lower.contains('limit')) {
+    if (lower.contains('token') ||
+        lower.contains('quota') ||
+        lower.contains('limit')) {
       return Icons.data_usage_rounded;
     }
-    if (lower.contains('error') || lower.contains('troubleshoot')) return Icons.bug_report_rounded;
-    if (lower.contains('vision') || lower.contains('multimodal')) return Icons.visibility_rounded;
-    if (lower.contains('agent') || lower.contains('workflow')) return Icons.smart_toy_rounded;
-    if (lower.contains('speech') || lower.contains('voice') || lower.contains('tts')) {
+    if (lower.contains('error') || lower.contains('troubleshoot')) {
+      return Icons.bug_report_rounded;
+    }
+    if (lower.contains('vision') || lower.contains('multimodal')) {
+      return Icons.visibility_rounded;
+    }
+    if (lower.contains('agent') || lower.contains('workflow')) {
+      return Icons.smart_toy_rounded;
+    }
+    if (lower.contains('speech') ||
+        lower.contains('voice') ||
+        lower.contains('tts')) {
       return Icons.record_voice_over_rounded;
     }
-    if (lower.contains('struct') || lower.contains('schema') || lower.contains('json')) {
+    if (lower.contains('struct') ||
+        lower.contains('schema') ||
+        lower.contains('json')) {
       return Icons.data_object_rounded;
     }
     if (lower.contains('translat')) return Icons.translate_rounded;
-    if (lower.contains('summar') || lower.contains('rewrit')) return Icons.auto_stories_rounded;
+    if (lower.contains('summar') || lower.contains('rewrit')) {
+      return Icons.auto_stories_rounded;
+    }
     return Icons.article_rounded;
+  }
+
+  Widget _buildSyncStatusPill(
+    BuildContext context,
+    AIEngine engine,
+    DocService docService,
+    DocPage currentPage,
+  ) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: docService.isSyncing ? null : () => _onRefreshTapped(currentPage),
+        child: Tooltip(
+          message: engine.dict.value("docs_tap_to_refresh"),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: currentPage.isOfflineFallback
+                  ? colorScheme.surfaceContainerHighest
+                  : colorScheme.primaryContainer,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: currentPage.isOfflineFallback
+                    ? colorScheme.outlineVariant
+                    : colorScheme.primary.withValues(alpha: 0.3),
+                width: 1,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (docService.isSyncing)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.5,
+                        color: currentPage.isOfflineFallback
+                            ? colorScheme.onSurfaceVariant
+                            : colorScheme.onPrimaryContainer,
+                      ),
+                    ),
+                  )
+                else
+                  Icon(
+                    currentPage.isOfflineFallback
+                        ? Icons.cloud_off_rounded
+                        : Icons.cloud_done_rounded,
+                    size: 13,
+                    color: currentPage.isOfflineFallback
+                        ? colorScheme.onSurfaceVariant
+                        : colorScheme.onPrimaryContainer,
+                  ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    currentPage.isOfflineFallback
+                        ? (engine.dict.value("docs_bundled_offline").isNotEmpty
+                            ? '${engine.dict.value("docs_bundled_offline")} ↻'
+                            : 'Bundled Offline ↻')
+                        : (engine.dict.value("docs_synced").isNotEmpty
+                            ? '${engine.dict.value("docs_synced")}${currentPage.lastUpdated != null ? " • ${_formatTime(currentPage.lastUpdated!, engine.dict)}" : ""}'
+                            : 'Synced${currentPage.lastUpdated != null ? " • ${_formatTime(currentPage.lastUpdated!, engine.dict)}" : ""}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: currentPage.isOfflineFallback
+                          ? colorScheme.onSurfaceVariant
+                          : colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWideTocSidebar(
+    BuildContext context,
+    AIEngine engine,
+    DocService docService,
+    DocPage? currentPage,
+  ) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Container(
+      key: const ValueKey<String>('docs_wide_toc_sidebar'),
+      color: colorScheme.surfaceContainerLow,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 16, 12, 24),
+        children: [
+          if (currentPage != null) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+              child: _buildSyncStatusPill(context, engine, docService, currentPage),
+            ),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+            child: Text(
+              engine.dict.value("docs_guides_categories"),
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: colorScheme.primary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          for (final page in docService.pages) ...[
+            Builder(
+              builder: (context) {
+                final bool isSelected = page.id == docService.selectedPageId;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Material(
+                    color: isSelected
+                        ? colorScheme.secondaryContainer
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(14),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => _selectDocPage(docService, page),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _getPageIcon(page.icon),
+                              size: 18,
+                              color: isSelected
+                                  ? colorScheme.onSecondaryContainer
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                page.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: isSelected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: isSelected
+                                      ? colorScheme.onSecondaryContainer
+                                      : colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+          if (_searchQuery.isEmpty &&
+              currentPage != null &&
+              currentPage.sections.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Divider(height: 1),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              child: Text(
+                engine.dict.value("docs_table_of_contents").isNotEmpty
+                    ? engine.dict.value("docs_table_of_contents")
+                    : 'Table of Contents',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: colorScheme.primary,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            for (int index = 0; index < currentPage.sections.length; index++) ...[
+              Builder(
+                builder: (context) {
+                  final section = currentPage.sections[index];
+                  final isSelected = _activeChipIndex == index;
+                  final keyId = '${currentPage.id}_${section.id}';
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Material(
+                      color: isSelected
+                          ? colorScheme.primaryContainer.withValues(alpha: 0.7)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => _scrollToSection(index, keyId),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                _getSectionIcon(section.id),
+                                size: 15,
+                                color: isSelected
+                                    ? colorScheme.onPrimaryContainer
+                                    : colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  section.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    fontWeight: isSelected
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
+                                    color: isSelected
+                                        ? colorScheme.onPrimaryContainer
+                                        : colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
   }
 
   @override
@@ -272,544 +578,621 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
     );
 
     final currentPage = docService.currentPage;
-    final searchResults = _searchQuery.isNotEmpty ? docService.searchAll(_searchQuery) : <DocSearchResult>[];
+    final searchResults = _searchQuery.isNotEmpty
+        ? docService.searchAll(_searchQuery)
+        : <DocSearchResult>[];
 
     return Scaffold(
-      body: CustomScrollView(
-        controller: _scrollCtrl,
-        slivers: [
-          SliverAppBar(
-            pinned: true,
-            floating: true,
-            surfaceTintColor: Colors.transparent,
-            title: Text(
-              engine.dict.value("doc_explorer_title").isNotEmpty
-                  ? engine.dict.value("doc_explorer_title")
-                  : 'Documentation Explorer',
-            ),
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () => Navigator.pop(context),
-            ),
-            actions: [
-              if (docService.isSyncing)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  child: Center(
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+      backgroundColor: widget.embedded ? Colors.transparent : null,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final bool showSidebar = constraints.maxWidth >= 840.0;
+          final double clampedSidebarWidth =
+              math.min(268.0, math.max(0.0, constraints.maxWidth * 0.34));
+          final double targetSidebarWidth =
+              showSidebar ? clampedSidebarWidth : 0.0;
+
+          final Widget mainScroll = CustomScrollView(
+            controller: _scrollCtrl,
+            slivers: [
+              SliverAppBar(
+                pinned: true,
+                floating: true,
+                scrolledUnderElevation: 0,
+                surfaceTintColor: Colors.transparent,
+                backgroundColor:
+                    widget.embedded ? Colors.transparent : colorScheme.surface,
+                automaticallyImplyLeading: false,
+                title: Text(
+                  engine.dict.value("doc_explorer_title").isNotEmpty
+                      ? engine.dict.value("doc_explorer_title")
+                      : 'Documentation Explorer',
+                ),
+                leading: widget.embedded
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        onPressed:
+                            widget.onBack ?? () => Navigator.pop(context),
+                      ),
+                actions: [
+                  if (docService.isSyncing)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12),
+                      child: Center(
+                        child: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      icon: const Icon(Icons.sync_rounded),
+                      tooltip: engine.dict.value("docs_sync_now").isNotEmpty
+                          ? engine.dict.value("docs_sync_now")
+                          : 'Sync Documentation',
+                      onPressed: () async {
+                        HapticFeedback.lightImpact();
+                        await docService.syncRemoteDocs(force: true);
+                      },
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.open_in_new_rounded),
+                    tooltip: currentPage != null
+                        ? engine.dict
+                            .value("docs_open_in_browser")
+                            .replaceAll("%s", currentPage.title)
+                        : engine.dict.value("docs_official_google_docs"),
+                    onPressed: () async {
+                      HapticFeedback.lightImpact();
+                      final targetUrl = currentPage?.officialUrl ??
+                          'https://developers.google.com/ml-kit/genai';
+                      await launchUrl(
+                        Uri.parse(targetUrl),
+                        mode: LaunchMode.externalApplication,
+                      );
+                    },
+                  ),
+                ],
+                bottom: PreferredSize(
+                  preferredSize: const Size.fromHeight(64),
+                  child: M3xAdaptiveContentFrame(
+                    maxWidth: 820,
+                    compactPadding: EdgeInsets.zero,
+                    mediumPadding: EdgeInsets.zero,
+                    expandedPadding: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: SearchBar(
+                        controller: _searchCtrl,
+                        hintText: engine.dict.value("search_docs").isNotEmpty
+                            ? engine.dict.value("search_docs")
+                            : 'Search all documentation topics...',
+                        leading: const Icon(Icons.search_rounded),
+                        trailing: [
+                          if (_searchQuery.isNotEmpty)
+                            IconButton(
+                              icon: const Icon(Icons.clear_rounded),
+                              onPressed: () {
+                                HapticFeedback.lightImpact();
+                                _searchCtrl.clear();
+                              },
+                            ),
+                        ],
+                        elevation: const WidgetStatePropertyAll(0),
+                        backgroundColor: WidgetStatePropertyAll(
+                          colorScheme.surfaceContainerHigh,
+                        ),
+                      ),
                     ),
                   ),
-                )
-              else
-                IconButton(
-                  icon: const Icon(Icons.sync_rounded),
-                  tooltip: engine.dict.value("docs_sync_now").isNotEmpty
-                      ? engine.dict.value("docs_sync_now")
-                      : 'Sync Documentation',
-                  onPressed: () async {
-                    HapticFeedback.lightImpact();
-                    await docService.syncRemoteDocs(force: true);
-                  },
-                ),
-              IconButton(
-                icon: const Icon(Icons.open_in_new_rounded),
-                tooltip: currentPage != null
-                    ? engine.dict.value("docs_open_in_browser").replaceAll("%s", currentPage.title)
-                    : engine.dict.value("docs_official_google_docs"),
-                onPressed: () async {
-                  HapticFeedback.lightImpact();
-                  final targetUrl = currentPage?.officialUrl ?? 'https://developers.google.com/ml-kit/genai';
-                  await launchUrl(
-                    Uri.parse(targetUrl),
-                    mode: LaunchMode.externalApplication,
-                  );
-                },
-              ),
-            ],
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(64),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: SearchBar(
-                  controller: _searchCtrl,
-                  hintText: engine.dict.value("search_docs").isNotEmpty
-                      ? engine.dict.value("search_docs")
-                      : 'Search all documentation topics...',
-                  leading: const Icon(Icons.search_rounded),
-                  trailing: [
-                    if (_searchQuery.isNotEmpty)
-                      IconButton(
-                        icon: const Icon(Icons.clear_rounded),
-                        onPressed: () {
-                          HapticFeedback.lightImpact();
-                          _searchCtrl.clear();
-                        },
-                      ),
-                  ],
-                  elevation: const WidgetStatePropertyAll(0),
-                  backgroundColor: WidgetStatePropertyAll(
-                    colorScheme.surfaceContainerHigh,
-                  ),
                 ),
               ),
-            ),
-          ),
-
-          SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Quick Action Buttons
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Row(
+              SliverToBoxAdapter(
+                child: M3xAdaptiveContentFrame(
+                  maxWidth: 820,
+                  compactPadding: EdgeInsets.zero,
+                  mediumPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  expandedPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: () async {
-                            HapticFeedback.lightImpact();
-                            await engine.gemini.openAICoreDevSettings();
-                          },
-                          icon: const Icon(Icons.developer_mode_rounded, size: 18),
-                          label: Text(
-                            engine.dict.value("aicore_sys_settings").isNotEmpty
-                                ? engine.dict.value("aicore_sys_settings")
-                                : 'AICore Settings',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: () async {
-                            HapticFeedback.lightImpact();
-                            await engine.gemini.openAICorePlayStore();
-                          },
-                          icon: const Icon(Icons.storefront_rounded, size: 18),
-                          label: Text(
-                            engine.dict.value("check_play_store").isNotEmpty
-                                ? engine.dict.value("check_play_store")
-                                : 'Check Play Store',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Multi-Page Category Chips (Horizontal Selector)
-                if (docService.pages.isNotEmpty) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          engine.dict.value("docs_guides_categories"),
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        if (currentPage != null)
-                          Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(8),
-                              onTap: docService.isSyncing
-                                  ? null
-                                  : () => _onRefreshTapped(currentPage),
-                              child: Tooltip(
-                                message: engine.dict.value("docs_tap_to_refresh"),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: currentPage.isOfflineFallback
-                                        ? colorScheme.surfaceContainerHighest
-                                        : colorScheme.primaryContainer,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: currentPage.isOfflineFallback
-                                          ? colorScheme.outlineVariant
-                                          : colorScheme.primary.withValues(alpha: 0.3),
-                                      width: 1,
+                      // Android-only AICore Quick Action Buttons
+                      if (_isAndroid)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: FilledButton.tonalIcon(
+                                  onPressed: () async {
+                                    HapticFeedback.lightImpact();
+                                    await engine.gemini.openAICoreDevSettings();
+                                  },
+                                  icon: const Icon(
+                                    Icons.developer_mode_rounded,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    engine.dict
+                                            .value("aicore_sys_settings")
+                                            .isNotEmpty
+                                        ? engine.dict
+                                            .value("aicore_sys_settings")
+                                        : 'AICore Settings',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                      horizontal: 8,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
                                     ),
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: FilledButton.tonalIcon(
+                                  onPressed: () async {
+                                    HapticFeedback.lightImpact();
+                                    await engine.gemini.openAICorePlayStore();
+                                  },
+                                  icon: const Icon(
+                                    Icons.storefront_rounded,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    engine.dict
+                                            .value("check_play_store")
+                                            .isNotEmpty
+                                        ? engine.dict.value("check_play_store")
+                                        : 'Check Play Store',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                      horizontal: 8,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                      // Compact Horizontal Category & TOC Chips (only when < 840dp)
+                      if (!showSidebar && docService.pages.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                engine.dict.value("docs_guides_categories"),
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if (currentPage != null)
+                                Flexible(
+                                  child: _buildSyncStatusPill(
+                                    context,
+                                    engine,
+                                    docService,
+                                    currentPage,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        SizedBox(
+                          height: 48,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            itemCount: docService.pages.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (context, index) {
+                              final page = docService.pages[index];
+                              final isSelected =
+                                  page.id == docService.selectedPageId;
+                              return FilterChip(
+                                selected: isSelected,
+                                showCheckmark: false,
+                                avatar: Icon(
+                                  _getPageIcon(page.icon),
+                                  size: 16,
+                                  color: isSelected
+                                      ? colorScheme.onPrimaryContainer
+                                      : colorScheme.onSurfaceVariant,
+                                ),
+                                label: Text(page.title),
+                                onSelected: (_) =>
+                                    _selectDocPage(docService, page),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                      if (!showSidebar &&
+                          _searchQuery.isEmpty &&
+                          currentPage != null &&
+                          currentPage.sections.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                          child: Text(
+                            engine.dict
+                                    .value("docs_table_of_contents")
+                                    .isNotEmpty
+                                ? engine.dict.value("docs_table_of_contents")
+                                : 'Table of Contents',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          height: 42,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            itemCount: currentPage.sections.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (context, index) {
+                              final section = currentPage.sections[index];
+                              final isSelected = _activeChipIndex == index;
+                              final keyId = '${currentPage.id}_${section.id}';
+                              return FilterChip(
+                                selected: isSelected,
+                                showCheckmark: false,
+                                avatar: Icon(
+                                  _getSectionIcon(section.id),
+                                  size: 15,
+                                  color: isSelected
+                                      ? colorScheme.onPrimaryContainer
+                                      : colorScheme.onSurfaceVariant,
+                                ),
+                                label: Text(section.title),
+                                onSelected: (_) =>
+                                    _scrollToSection(index, keyId),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+
+                      // Content Area
+                      if (_isLoading) ...[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 48),
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                      ] else if (_searchQuery.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                          child: Text(
+                            engine.dict
+                                .value("docs_search_results_for")
+                                .replaceAll("%s", _searchQuery)
+                                .replaceAll(
+                                  "%d",
+                                  searchResults.length.toString(),
+                                ),
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: colorScheme.primary,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        if (searchResults.isEmpty) ...[
+                          Padding(
+                            padding: const EdgeInsets.all(32.0),
+                            child: Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.search_off_rounded,
+                                    size: 56,
+                                    color: colorScheme.outline,
+                                  ),
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    engine.dict
+                                        .value("docs_no_results_for")
+                                        .replaceAll("%s", _searchQuery),
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.bodyLarge?.copyWith(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  FilledButton.tonal(
+                                    onPressed: () {
+                                      HapticFeedback.lightImpact();
+                                      _searchCtrl.clear();
+                                    },
+                                    child: Text(
+                                      engine.dict.value("docs_clear_search"),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ] else ...[
+                          ...searchResults.map((res) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              child: Card(
+                                elevation: 0,
+                                margin: EdgeInsets.zero,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(20),
+                                  side: BorderSide(
+                                    color: colorScheme.outlineVariant,
+                                  ),
+                                ),
+                                color: colorScheme.surfaceContainerLow,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16.0),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      if (docService.isSyncing)
-                                        Padding(
-                                          padding: const EdgeInsets.only(right: 4),
-                                          child: SizedBox(
-                                            width: 11,
-                                            height: 11,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 1.5,
-                                              color: currentPage.isOfflineFallback
-                                                  ? colorScheme.onSurfaceVariant
-                                                  : colorScheme.onPrimaryContainer,
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            _getSectionIcon(res.sectionTitle),
+                                            color: colorScheme.primary,
+                                            size: 20,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              res.sectionTitle,
+                                              style: theme.textTheme.titleMedium
+                                                  ?.copyWith(
+                                                fontWeight: FontWeight.bold,
+                                                color: colorScheme.primary,
+                                              ),
                                             ),
                                           ),
-                                        )
-                                      else
-                                        Icon(
-                                          currentPage.isOfflineFallback
-                                              ? Icons.cloud_off_rounded
-                                              : Icons.cloud_done_rounded,
-                                          size: 13,
-                                          color: currentPage.isOfflineFallback
-                                              ? colorScheme.onSurfaceVariant
-                                              : colorScheme.onPrimaryContainer,
-                                        ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        currentPage.isOfflineFallback
-                                            ? (engine.dict.value("docs_bundled_offline").isNotEmpty
-                                                ? '${engine.dict.value("docs_bundled_offline")} ↻'
-                                                : 'Bundled Offline ↻')
-                                            : (engine.dict.value("docs_synced").isNotEmpty
-                                                ? '${engine.dict.value("docs_synced")}${currentPage.lastUpdated != null ? " • ${_formatTime(currentPage.lastUpdated!, engine.dict)}" : ""}'
-                                                : 'Synced${currentPage.lastUpdated != null ? " • ${_formatTime(currentPage.lastUpdated!, engine.dict)}" : ""}'),
-                                        style: theme.textTheme.labelSmall?.copyWith(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: currentPage.isOfflineFallback
-                                              ? colorScheme.onSurfaceVariant
-                                              : colorScheme.onPrimaryContainer,
-                                        ),
+                                          if (res.pageTitle.isNotEmpty)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: colorScheme
+                                                    .surfaceContainerHigh,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                              child: Text(
+                                                res.pageTitle,
+                                                style: theme
+                                                    .textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontSize: 11,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const Divider(height: 20),
+                                      MarkdownBody(
+                                        data: res.content,
+                                        selectable: true,
+                                        styleSheet: markdownStyle,
+                                        onTapLink: (text, href, title) async {
+                                          if (href != null) {
+                                            final uri = Uri.tryParse(href);
+                                            if (uri != null) {
+                                              await launchUrl(
+                                                uri,
+                                                mode: LaunchMode
+                                                    .externalApplication,
+                                              );
+                                            }
+                                          }
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                          const SizedBox(height: 32),
+                        ],
+                      ] else if (currentPage != null) ...[
+                        const SizedBox(height: 8),
+                        ...currentPage.sections.map((section) {
+                          final keyId = '${currentPage.id}_${section.id}';
+                          final key = _sectionKeys[keyId];
+                          return KeyedSubtree(
+                            key: key,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              child: Card(
+                                elevation: 0,
+                                margin: EdgeInsets.zero,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(20),
+                                  side: BorderSide(
+                                    color: colorScheme.outlineVariant,
+                                  ),
+                                ),
+                                color: colorScheme.surfaceContainerLow,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16.0),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            _getSectionIcon(section.id),
+                                            color: colorScheme.primary,
+                                            size: 22,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Text(
+                                              section.title,
+                                              style: theme.textTheme.titleMedium
+                                                  ?.copyWith(
+                                                fontWeight: FontWeight.bold,
+                                                color: colorScheme.primary,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const Divider(height: 24),
+                                      MarkdownBody(
+                                        data: section.content,
+                                        selectable: true,
+                                        styleSheet: markdownStyle,
+                                        onTapLink: (text, href, title) async {
+                                          if (href != null) {
+                                            final uri = Uri.tryParse(href);
+                                            if (uri != null) {
+                                              await launchUrl(
+                                                uri,
+                                                mode: LaunchMode
+                                                    .externalApplication,
+                                              );
+                                            }
+                                          }
+                                        },
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
                             ),
+                          );
+                        }),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
                           ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(
-                    height: 48,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: docService.pages.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (context, index) {
-                        final page = docService.pages[index];
-                        final isSelected = page.id == docService.selectedPageId;
-                        return FilterChip(
-                          selected: isSelected,
-                          showCheckmark: false,
-                          avatar: Icon(
-                            _getPageIcon(page.icon),
-                            size: 16,
-                            color: isSelected
-                                ? colorScheme.onPrimaryContainer
-                                : colorScheme.onSurfaceVariant,
-                          ),
-                          label: Text(page.title),
-                          onSelected: (_) {
-                            HapticFeedback.lightImpact();
-                            docService.selectPage(page.id);
-                            _ensureSectionKeys();
-                            if (_scrollCtrl.hasClients) {
-                              _scrollCtrl.animateTo(
-                                0,
-                                duration: const Duration(milliseconds: 300),
-                                curve: Curves.easeOutCubic,
-                              );
-                            }
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ],
-
-                // Table of Contents for Active Page (shown when not searching)
-                if (_searchQuery.isEmpty && currentPage != null && currentPage.sections.isNotEmpty) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                    child: Text(
-                      engine.dict.value("docs_table_of_contents").isNotEmpty
-                          ? engine.dict.value("docs_table_of_contents")
-                          : 'Table of Contents',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    height: 42,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: currentPage.sections.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (context, index) {
-                        final section = currentPage.sections[index];
-                        final isSelected = _activeChipIndex == index;
-                        final keyId = '${currentPage.id}_${section.id}';
-                        return FilterChip(
-                          selected: isSelected,
-                          showCheckmark: false,
-                          avatar: Icon(
-                            _getSectionIcon(section.id),
-                            size: 15,
-                            color: isSelected
-                                ? colorScheme.onPrimaryContainer
-                                : colorScheme.onSurfaceVariant,
-                          ),
-                          label: Text(section.title),
-                          onSelected: (_) => _scrollToSection(index, keyId),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-
-                // Content Area
-                if (_isLoading) ...[
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 48),
-                    child: Center(child: CircularProgressIndicator()),
-                  ),
-                ] else if (_searchQuery.isNotEmpty) ...[
-                  // Global Search Results View
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-                    child: Text(
-                      engine.dict.value("docs_search_results_for").replaceAll("%s", _searchQuery).replaceAll("%d", searchResults.length.toString()),
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: colorScheme.primary,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  if (searchResults.isEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.all(32.0),
-                      child: Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.search_off_rounded,
-                              size: 56,
-                              color: colorScheme.outline,
-                            ),
-                            const SizedBox(height: 16),
-                            Text(
-                              engine.dict.value("docs_no_results_for").replaceAll("%s", _searchQuery),
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
+                          child: Center(
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                HapticFeedback.lightImpact();
+                                final targetUrl = currentPage.officialUrl ??
+                                    'https://developers.google.com/ml-kit/genai';
+                                await launchUrl(
+                                  Uri.parse(targetUrl),
+                                  mode: LaunchMode.externalApplication,
+                                );
+                              },
+                              icon:
+                                  const Icon(Icons.open_in_new_rounded, size: 16),
+                              label: Text(
+                                engine.dict
+                                    .value("docs_open_in_browser")
+                                    .replaceAll("%s", currentPage.title),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 16),
-                            FilledButton.tonal(
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                _searchCtrl.clear();
-                              },
-                              child: Text(engine.dict.value("docs_clear_search")),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ] else ...[
-                    ...searchResults.map((res) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        child: Card(
-                          elevation: 0,
-                          margin: EdgeInsets.zero,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                            side: BorderSide(color: colorScheme.outlineVariant),
-                          ),
-                          color: colorScheme.surfaceContainerLow,
-                          child: Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Icon(
-                                      _getSectionIcon(res.sectionTitle),
-                                      color: colorScheme.primary,
-                                      size: 20,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        res.sectionTitle,
-                                        style: theme.textTheme.titleMedium?.copyWith(
-                                          fontWeight: FontWeight.bold,
-                                          color: colorScheme.primary,
-                                        ),
-                                      ),
-                                    ),
-                                    if (res.pageTitle.isNotEmpty)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: colorScheme.surfaceContainerHigh,
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: Text(
-                                          res.pageTitle,
-                                          style: theme.textTheme.labelSmall?.copyWith(
-                                            color: colorScheme.onSurfaceVariant,
-                                            fontSize: 11,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                const Divider(height: 20),
-                                MarkdownBody(
-                                  data: res.content,
-                                  selectable: true,
-                                  styleSheet: markdownStyle,
-                                  onTapLink: (text, href, title) async {
-                                    if (href != null) {
-                                      final uri = Uri.tryParse(href);
-                                      if (uri != null) {
-                                        await launchUrl(
-                                          uri,
-                                          mode: LaunchMode.externalApplication,
-                                        );
-                                      }
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
                           ),
                         ),
-                      );
-                    }),
-                    const SizedBox(height: 32),
-                  ],
-                ] else if (currentPage != null) ...[
-                  // Active Page Markdown Sections
-                  const SizedBox(height: 8),
-                  ...currentPage.sections.map((section) {
-                    final keyId = '${currentPage.id}_${section.id}';
-                    final key = _sectionKeys[keyId];
-                    return KeyedSubtree(
-                      key: key,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        child: Card(
-                          elevation: 0,
-                          margin: EdgeInsets.zero,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                            side: BorderSide(color: colorScheme.outlineVariant),
-                          ),
-                          color: colorScheme.surfaceContainerLow,
-                          child: Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Icon(
-                                      _getSectionIcon(section.id),
-                                      color: colorScheme.primary,
-                                      size: 22,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        section.title,
-                                        style: theme.textTheme.titleMedium?.copyWith(
-                                          fontWeight: FontWeight.bold,
-                                          color: colorScheme.primary,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const Divider(height: 24),
-                                MarkdownBody(
-                                  data: section.content,
-                                  selectable: true,
-                                  styleSheet: markdownStyle,
-                                  onTapLink: (text, href, title) async {
-                                    if (href != null) {
-                                      final uri = Uri.tryParse(href);
-                                      if (uri != null) {
-                                        await launchUrl(
-                                          uri,
-                                          mode: LaunchMode.externalApplication,
-                                        );
-                                      }
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    child: Center(
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          HapticFeedback.lightImpact();
-                          final targetUrl = currentPage.officialUrl ?? 'https://developers.google.com/ml-kit/genai';
-                          await launchUrl(
-                            Uri.parse(targetUrl),
-                            mode: LaunchMode.externalApplication,
-                          );
-                        },
-                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                        label: Text(
-                          engine.dict.value("docs_open_in_browser").replaceAll("%s", currentPage.title),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
-                    ),
+                        const SizedBox(height: 36),
+                      ],
+                    ],
                   ),
-                  const SizedBox(height: 32),
-                ],
-              ],
-            ),
-          ),
-        ],
+                ),
+              ),
+            ],
+          );
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+                width: targetSidebarWidth,
+                clipBehavior: Clip.hardEdge,
+                decoration: const BoxDecoration(),
+                child: clampedSidebarWidth > 0
+                    ? OverflowBox(
+                        alignment: AlignmentDirectional.centerStart,
+                        minWidth: clampedSidebarWidth,
+                        maxWidth: clampedSidebarWidth,
+                        child: SizedBox(
+                          width: clampedSidebarWidth,
+                          child: IgnorePointer(
+                            ignoring: !showSidebar,
+                            child: ExcludeSemantics(
+                              excluding: !showSidebar,
+                              child: ExcludeFocus(
+                                excluding: !showSidebar,
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      child: _buildWideTocSidebar(
+                                        context,
+                                        engine,
+                                        docService,
+                                        currentPage,
+                                      ),
+                                    ),
+                                    VerticalDivider(
+                                      width: 1,
+                                      thickness: 1,
+                                      color: colorScheme.outlineVariant
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              Expanded(child: mainScroll),
+            ],
+          );
+        },
       ),
     );
   }

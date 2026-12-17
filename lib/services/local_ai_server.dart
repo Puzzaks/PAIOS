@@ -1,0 +1,1738 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:geminilocal/engine.dart';
+
+/// Event types emitted during a live PAIOS evaluation or generation trace.
+enum PaiosEvalEventType {
+  chunk,
+  thought,
+  toolCall,
+  toolResult,
+  continuation,
+  result,
+}
+
+/// A live evaluation event emitted while `AIEngine.generateStream()` runs.
+class PaiosEvalEvent {
+  final PaiosEvalEventType type;
+  final Map<String, dynamic> data;
+
+  const PaiosEvalEvent({
+    required this.type,
+    required this.data,
+  });
+
+  String get sseEventName => switch (type) {
+        PaiosEvalEventType.chunk => 'chunk',
+        PaiosEvalEventType.thought => 'thought',
+        PaiosEvalEventType.toolCall => 'tool_call',
+        PaiosEvalEventType.toolResult => 'tool_result',
+        PaiosEvalEventType.continuation => 'continuation',
+        PaiosEvalEventType.result => 'result',
+      };
+}
+
+/// Full diagnostic trace captured during a single turn through `AIEngine.generateStream()`.
+class PaiosEvalTrace {
+  final String prompt;
+  final String sessionId;
+  String chatKey;
+  String modelVersion;
+  bool isDemoMode;
+  bool isNanoV4;
+  final List<String> rawChunks = <String>[];
+  String rawUntrimmedText = '';
+  String committedText = '';
+  int deletedTailChars = 0;
+  String deletedTailText = '';
+  String thoughtProcess = '';
+  final List<Map<String, dynamic>> toolCalls = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> continuationRounds = <Map<String, dynamic>>[];
+  int ttftMs = 0;
+  int totalMs = 0;
+  int tokenCount = 0;
+  double tokensPerSec = 0.0;
+  String? error;
+
+  PaiosEvalTrace({
+    required this.prompt,
+    required this.sessionId,
+    required this.chatKey,
+    required this.modelVersion,
+    required this.isDemoMode,
+    required this.isNanoV4,
+  });
+
+  /// Computes [deletedTailChars] and [deletedTailText] deterministically from
+  /// [rawUntrimmedText] vs [committedText].
+  void finalizeCommit({
+    required String rawUntrimmed,
+    required String committed,
+    String? finalThought,
+    int? elapsedMs,
+    int? tokens,
+    String? errorMsg,
+  }) {
+    rawUntrimmedText = rawUntrimmed;
+    committedText = committed;
+    if (finalThought != null && finalThought.trim().isNotEmpty) {
+      thoughtProcess = finalThought.trim();
+    }
+    if (rawUntrimmed.isNotEmpty &&
+        committed.isNotEmpty &&
+        rawUntrimmed.length > committed.length &&
+        rawUntrimmed.startsWith(committed)) {
+      deletedTailText = rawUntrimmed.substring(committed.length);
+      deletedTailChars = deletedTailText.trim().isEmpty
+          ? 0
+          : (rawUntrimmed.length - committed.length);
+      if (deletedTailChars == 0) {
+        deletedTailText = '';
+      }
+    } else {
+      deletedTailChars = 0;
+      deletedTailText = '';
+    }
+    if (elapsedMs != null && elapsedMs >= 0) {
+      totalMs = elapsedMs;
+    }
+    if (tokens != null && tokens >= 0) {
+      tokenCount = tokens;
+    }
+    if (tokenCount <= 0 && committedText.trim().isNotEmpty) {
+      tokenCount = committedText.trim().split(RegExp(r'\s+')).length;
+    }
+    if (totalMs > 0 && tokenCount > 0) {
+      tokensPerSec =
+          double.parse(((tokenCount * 1000.0) / totalMs).toStringAsFixed(2));
+    } else {
+      tokensPerSec = 0.0;
+    }
+    if (errorMsg != null && errorMsg.trim().isNotEmpty) {
+      error = errorMsg.trim();
+    }
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'prompt': prompt,
+        'session_id': sessionId,
+        'chat_key': chatKey,
+        'model_version': modelVersion,
+        'is_demo_mode': isDemoMode,
+        'is_nano_v4': isNanoV4,
+        'raw_chunks': List<String>.unmodifiable(rawChunks),
+        'raw_untrimmed_text': rawUntrimmedText,
+        'committed_text': committedText,
+        'deleted_tail_chars': deletedTailChars,
+        'deleted_tail_text': deletedTailText,
+        'thought_process': thoughtProcess,
+        'tool_calls': List<Map<String, dynamic>>.unmodifiable(toolCalls),
+        'continuation_rounds':
+            List<Map<String, dynamic>>.unmodifiable(continuationRounds),
+        'ttft_ms': ttftMs,
+        'total_ms': totalMs,
+        'token_count': tokenCount,
+        'tokens_per_sec': tokensPerSec,
+        'error': error,
+      };
+}
+
+/// Active per-turn trace collector attached to `AIEngine` during generation.
+class PaiosTurnTraceCollector {
+  final PaiosEvalTrace trace;
+  final void Function(PaiosEvalEvent event)? onEvent;
+  final Stopwatch _stopwatch = Stopwatch()..start();
+  final Completer<PaiosEvalTrace> _completer = Completer<PaiosEvalTrace>();
+  String _lastObservedDisplayedText = '';
+  String _lastObservedThought = '';
+  bool _recordedTtft = false;
+  bool _completed = false;
+
+  PaiosTurnTraceCollector({
+    required this.trace,
+    this.onEvent,
+  });
+
+  Future<PaiosEvalTrace> get future => _completer.future;
+  bool get isCompleted => _completed;
+
+  void _ensureTtft() {
+    if (!_recordedTtft) {
+      _recordedTtft = true;
+      trace.ttftMs = _stopwatch.elapsedMilliseconds;
+    }
+  }
+
+  /// Records a raw cumulative or delta stream update from AICore or Demo Mode.
+  void onTextUpdate(String fullDisplayedText, {String? rawDeltaOverride}) {
+    _ensureTtft();
+    String delta = '';
+    if (rawDeltaOverride != null && rawDeltaOverride.isNotEmpty) {
+      delta = rawDeltaOverride;
+    } else if (fullDisplayedText.length > _lastObservedDisplayedText.length &&
+        fullDisplayedText.startsWith(_lastObservedDisplayedText)) {
+      delta = fullDisplayedText.substring(_lastObservedDisplayedText.length);
+    } else if (fullDisplayedText != _lastObservedDisplayedText) {
+      delta = fullDisplayedText;
+    }
+    _lastObservedDisplayedText = fullDisplayedText;
+    if (delta.isNotEmpty) {
+      trace.rawChunks.add(delta);
+      onEvent?.call(
+        PaiosEvalEvent(
+          type: PaiosEvalEventType.chunk,
+          data: <String, dynamic>{
+            'delta': delta,
+            'text': fullDisplayedText,
+            'elapsed_ms': _stopwatch.elapsedMilliseconds,
+          },
+        ),
+      );
+    }
+  }
+
+  /// Reset cumulative displayed text tracking when tool call resets `responseText` for synthesis.
+  void resetDisplayedTextBaseline() {
+    _lastObservedDisplayedText = '';
+  }
+
+  void onThoughtUpdate(String currentThought) {
+    final trimmed = currentThought.trim();
+    if (trimmed.isEmpty || trimmed == _lastObservedThought) return;
+    _ensureTtft();
+    String delta = trimmed;
+    if (trimmed.length > _lastObservedThought.length &&
+        trimmed.startsWith(_lastObservedThought)) {
+      delta = trimmed.substring(_lastObservedThought.length);
+    }
+    _lastObservedThought = trimmed;
+    trace.thoughtProcess = trimmed;
+    onEvent?.call(
+      PaiosEvalEvent(
+        type: PaiosEvalEventType.thought,
+        data: <String, dynamic>{
+          'delta': delta,
+          'thought': trimmed,
+          'elapsed_ms': _stopwatch.elapsedMilliseconds,
+        },
+      ),
+    );
+  }
+
+  void onToolCall({
+    required String app,
+    required String tool,
+    required Map<String, dynamic> arguments,
+  }) {
+    _ensureTtft();
+    onEvent?.call(
+      PaiosEvalEvent(
+        type: PaiosEvalEventType.toolCall,
+        data: <String, dynamic>{
+          'app': app,
+          'tool': tool,
+          'arguments': arguments,
+          'elapsed_ms': _stopwatch.elapsedMilliseconds,
+        },
+      ),
+    );
+  }
+
+  void onToolResult({
+    required String app,
+    required String tool,
+    required Map<String, dynamic> arguments,
+    required dynamic result,
+    required int durationMs,
+  }) {
+    _ensureTtft();
+    final entry = <String, dynamic>{
+      'app': app,
+      'tool': tool,
+      'arguments': arguments,
+      'result': result,
+      'duration_ms': durationMs,
+    };
+    trace.toolCalls.add(entry);
+    onEvent?.call(
+      PaiosEvalEvent(
+        type: PaiosEvalEventType.toolResult,
+        data: entry,
+      ),
+    );
+  }
+
+  void onContinuationRound({
+    required int round,
+    required String? finishReason,
+    required int netAddedChars,
+    required bool loopDetected,
+  }) {
+    final entry = <String, dynamic>{
+      'round': round,
+      'finish_reason': finishReason ?? 'unknown',
+      'net_added_chars': netAddedChars,
+      'loop_detected': loopDetected,
+    };
+    trace.continuationRounds.add(entry);
+    onEvent?.call(
+      PaiosEvalEvent(
+        type: PaiosEvalEventType.continuation,
+        data: entry,
+      ),
+    );
+  }
+
+  void complete({
+    required String rawUntrimmedText,
+    required String committedText,
+    required String chatKey,
+    String? thoughtProcess,
+    int? totalTokens,
+    String? error,
+  }) {
+    if (_completed) return;
+    _completed = true;
+    _stopwatch.stop();
+    if (!_recordedTtft) {
+      trace.ttftMs = _stopwatch.elapsedMilliseconds;
+    }
+    trace.chatKey = chatKey;
+    trace.finalizeCommit(
+      rawUntrimmed: rawUntrimmedText,
+      committed: committedText,
+      finalThought: thoughtProcess,
+      elapsedMs: _stopwatch.elapsedMilliseconds,
+      tokens: totalTokens,
+      errorMsg: error,
+    );
+    onEvent?.call(
+      PaiosEvalEvent(
+        type: PaiosEvalEventType.result,
+        data: trace.toJson(),
+      ),
+    );
+    if (!_completer.isCompleted) {
+      _completer.complete(trace);
+    }
+  }
+}
+
+/// Embedded pure `dart:io` HTTP Server providing OpenAI-compatible (`/v1/models`,
+/// `/v1/chat/completions`) and Agent QA Terminal (`/paios/v1/status`,
+/// `/paios/v1/eval`, `/paios/v1/control`) endpoints over loopback or LAN.
+class PaiosLocalAiServer {
+  static const int defaultPort = 11435;
+  static const String defaultSessionId = '__local_api_default__';
+
+  final AIEngine engine;
+  HttpServer? _server;
+  int _configuredPort = defaultPort;
+  bool _allowLan = false;
+  int _requestsServed = 0;
+  String? _lastError;
+  List<String> _cachedLanIps = const <String>[];
+  final Map<String, String> _sessionChatKeys = <String, String>{};
+  Future<void> _generationQueue = Future<void>.value();
+
+  PaiosLocalAiServer({
+    required this.engine,
+    int port = defaultPort,
+    bool allowLan = false,
+  })  : _configuredPort = port,
+        _allowLan = allowLan;
+
+  bool get isRunning => _server != null;
+  int get port => _server?.port ?? _configuredPort;
+  int get configuredPort => _configuredPort;
+  bool get allowLan => _allowLan;
+  int get requestsServed => _requestsServed;
+  String? get lastError => _lastError;
+
+  List<String> get urls {
+    final activePort = port;
+    final result = <String>['http://127.0.0.1:$activePort/v1'];
+    if (_allowLan) {
+      for (final ip in _cachedLanIps) {
+        final url = 'http://$ip:$activePort/v1';
+        if (!result.contains(url)) {
+          result.add(url);
+        }
+      }
+    }
+    return List<String>.unmodifiable(result);
+  }
+
+  Future<void> refreshLanUrls() async {
+    final ips = <String>[];
+    try {
+      final interfaces = await NetworkInterface.list(
+        includeLoopback: false,
+        type: InternetAddressType.IPv4,
+      );
+      for (final iface in interfaces) {
+        for (final addr in iface.addresses) {
+          if (!addr.isLoopback && addr.address.trim().isNotEmpty) {
+            ips.add(addr.address.trim());
+          }
+        }
+      }
+    } catch (_) {}
+    _cachedLanIps = ips;
+  }
+
+  Future<bool> start({int? portOverride, bool? allowLanOverride}) async {
+    if (portOverride != null) {
+      _configuredPort = portOverride;
+    }
+    if (allowLanOverride != null) {
+      _allowLan = allowLanOverride;
+    }
+    await stop();
+    await refreshLanUrls();
+    try {
+      final bindAddress = _allowLan
+          ? InternetAddress.anyIPv4
+          : InternetAddress.loopbackIPv4;
+      _server = await HttpServer.bind(
+        bindAddress,
+        _configuredPort,
+        shared: true,
+      );
+      _lastError = null;
+      _server!.listen(
+        _handleHttpRequest,
+        onError: (Object e) {
+          _lastError = e.toString();
+        },
+        cancelOnError: false,
+      );
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      _server = null;
+      return false;
+    }
+  }
+
+  Future<void> stop() async {
+    final srv = _server;
+    _server = null;
+    if (srv != null) {
+      try {
+        await srv.close(force: true);
+      } catch (_) {}
+    }
+  }
+
+  void _applyCorsHeaders(HttpResponse response) {
+    response.headers.set('Access-Control-Allow-Origin', '*');
+    response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    response.headers.set(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, Accept, X-Session-Id',
+    );
+  }
+
+  Future<void> _sendJson(
+    HttpResponse response,
+    int statusCode,
+    Map<String, dynamic> body,
+  ) async {
+    _applyCorsHeaders(response);
+    response.statusCode = statusCode;
+    response.headers.contentType =
+        ContentType('application', 'json', charset: 'utf-8');
+    response.write(jsonEncode(body));
+    await response.close();
+  }
+
+  Future<Map<String, dynamic>> _readJsonBody(HttpRequest request) async {
+    final raw = await utf8.decoder.bind(request).join();
+    if (raw.trim().isEmpty) return <String, dynamic>{};
+    final decoded = jsonDecode(raw);
+    if (decoded is Map) {
+      return Map<String, dynamic>.from(decoded);
+    }
+    throw const FormatException('Expected JSON object body');
+  }
+
+  /// Serializes generation turns so concurrent HTTP calls never collide on `AIEngine`.
+  Future<T> _enqueueGeneration<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _generationQueue = _generationQueue.then((_) async {
+      try {
+        final res = await action();
+        completer.complete(res);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _handleHttpRequest(HttpRequest request) async {
+    _applyCorsHeaders(request.response);
+    if (request.method.toUpperCase() == 'OPTIONS') {
+      request.response.statusCode = HttpStatus.noContent;
+      await request.response.close();
+      return;
+    }
+
+    _requestsServed++;
+    engine.notify();
+
+    final path = request.uri.path.replaceAll(RegExp(r'/+$'), '');
+    final normalizedPath = path.isEmpty ? '/' : path;
+    final method = request.method.toUpperCase();
+
+    try {
+      if (method == 'GET' &&
+          (normalizedPath == '/health' ||
+              normalizedPath == '/paios/v1/status' ||
+              normalizedPath == '/v1/status')) {
+        await _handleStatus(request);
+        return;
+      }
+
+      if (method == 'GET' &&
+          (normalizedPath == '/v1/models' || normalizedPath == '/models')) {
+        await _handleModels(request);
+        return;
+      }
+
+      if (method == 'POST' &&
+          (normalizedPath == '/v1/chat/completions' ||
+              normalizedPath == '/chat/completions')) {
+        await _handleChatCompletions(request);
+        return;
+      }
+
+      if (method == 'POST' &&
+          (normalizedPath == '/v1/completions' ||
+              normalizedPath == '/completions')) {
+        await _handleCompletions(request);
+        return;
+      }
+
+      if (method == 'POST' && normalizedPath == '/paios/v1/eval') {
+        await _handleEval(request);
+        return;
+      }
+
+      if (method == 'POST' && normalizedPath == '/paios/v1/control') {
+        await _handleControl(request);
+        return;
+      }
+
+      await _sendJson(
+        request.response,
+        HttpStatus.notFound,
+        <String, dynamic>{
+          'error': <String, dynamic>{
+            'message': 'Unknown endpoint: $method $normalizedPath',
+            'type': 'invalid_request_error',
+          },
+        },
+      );
+    } catch (e) {
+      _lastError = e.toString();
+      try {
+        await _sendJson(
+          request.response,
+          HttpStatus.badRequest,
+          <String, dynamic>{
+            'error': <String, dynamic>{
+              'message': e.toString(),
+              'type': 'invalid_request_error',
+            },
+          },
+        );
+      } catch (_) {}
+    }
+  }
+
+  String _resolveActiveVariantModelId() {
+    if (engine.isDemoMode) {
+      return 'paios-demo-sim';
+    }
+    if (engine.isNanoV4Active) {
+      return engine.activePreference == 'fast'
+          ? 'gemini-nano-v4-fast'
+          : 'gemini-nano-v4-full';
+    }
+    return 'gemini-nano-v3';
+  }
+
+  Future<void> _handleStatus(HttpRequest request) async {
+    final activeTools = engine.activePromptToolsForServer;
+    await _sendJson(
+      request.response,
+      HttpStatus.ok,
+      <String, dynamic>{
+        'ok': true,
+        'running': isRunning,
+        'port': port,
+        'allowLan': _allowLan,
+        'urls': urls,
+        'isAvailable': engine.isAvailable,
+        'isInitialized': engine.isInitialized,
+        'isGenerating': engine.isGenerating || engine.isLoading,
+        'isDemoMode': engine.isDemoMode,
+        'modelInfo': engine.modelInfo,
+        'modelReleaseStage': engine.modelReleaseStage,
+        'modelPreference': engine.modelPreference,
+        'enableThinking': engine.enableThinking,
+        'activeToolsCount': activeTools.length,
+        'activeTools': activeTools,
+        'isSpeechAvailable': engine.isSpeechAvailable,
+        'currentChat': engine.currentChat,
+        'requestsServed': _requestsServed,
+      },
+    );
+  }
+
+  Future<void> _handleModels(HttpRequest request) async {
+    final createdTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final activeVariantId = _resolveActiveVariantModelId();
+    final models = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'id': 'paios-local',
+        'object': 'model',
+        'created': createdTs,
+        'owned_by': 'paios',
+      },
+      <String, dynamic>{
+        'id': activeVariantId,
+        'object': 'model',
+        'created': createdTs,
+        'owned_by': 'google-aicore',
+      },
+    ];
+    for (final v in engine.modelVariants) {
+      final id = v.internalModelName;
+      if (!models.any((m) => m['id'] == id)) {
+        models.add(<String, dynamic>{
+          'id': id,
+          'object': 'model',
+          'created': createdTs,
+          'owned_by': 'google-aicore',
+        });
+      }
+    }
+    await _sendJson(
+      request.response,
+      HttpStatus.ok,
+      <String, dynamic>{
+        'object': 'list',
+        'data': models,
+      },
+    );
+  }
+
+  /// Prepares or selects the session chat in `engine.chatData.chats`, optionally
+  /// resetting it and seeding prior conversation history turns.
+  Future<String> _prepareSessionChat({
+    required String sessionId,
+    required bool resetSession,
+    List<Map<String, String>> priorTurns = const <Map<String, String>>[],
+  }) async {
+    String? chatKey = _sessionChatKeys[sessionId];
+    final bool chatExists =
+        chatKey != null && engine.chatData.chats.containsKey(chatKey);
+
+    if (resetSession || !chatExists) {
+      if (chatExists) {
+        await engine.deleteChat(chatKey);
+      }
+      final newKey =
+          'api_${sessionId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}_${DateTime.now().microsecondsSinceEpoch}';
+      _sessionChatKeys[sessionId] = newKey;
+      chatKey = newKey;
+
+      final seededMessages = <Map<String, dynamic>>[];
+      int tokenEstimate = 0;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      for (int i = 0; i < priorTurns.length; i++) {
+        final turn = priorTurns[i];
+        final role = (turn['role'] ?? 'user').toLowerCase();
+        final content = (turn['content'] ?? '').trim();
+        if (content.isEmpty) continue;
+        final isAssistant = role == 'assistant' || role == 'model';
+        tokenEstimate += content.split(RegExp(r'\s+')).length;
+        seededMessages.add(<String, dynamic>{
+          'user': isAssistant ? 'Gemini' : 'User',
+          if (isAssistant) 'author': engine.assistantAuthorLabel,
+          'time': (nowMs - ((priorTurns.length - i) * 1000)).toString(),
+          'message': content,
+        });
+      }
+
+      final nowStr = nowMs.toString();
+      engine.chatData.chats[chatKey] = <String, dynamic>{
+        'name': 'Local API ($sessionId)',
+        'tokens': tokenEstimate.toString(),
+        'messageCount': seededMessages.length,
+        'pinned': false,
+        'isArchived': false,
+        'promptId': engine.config.defaultPromptId,
+        'history': jsonEncode(seededMessages),
+        'created': nowStr,
+        'updated': nowStr,
+      };
+      await engine.selectChat(chatKey);
+    } else {
+      await engine.selectChat(chatKey);
+    }
+    return chatKey;
+  }
+
+  static String _extractMessageText(dynamic rawContent) {
+    if (rawContent is String) return rawContent;
+    if (rawContent is List) {
+      final parts = <String>[];
+      for (final part in rawContent) {
+        if (part is Map && part['text'] != null) {
+          parts.add(part['text'].toString());
+        }
+      }
+      return parts.join('\n');
+    }
+    return rawContent?.toString() ?? '';
+  }
+
+  static List<Map<String, dynamic>> _parseOpenAiTools(dynamic rawTools) {
+    if (rawTools is! List) return const <Map<String, dynamic>>[];
+    final parsed = <Map<String, dynamic>>[];
+    for (final item in rawTools) {
+      if (item is! Map) continue;
+      final fn = item['function'] is Map
+          ? Map<String, dynamic>.from(item['function'] as Map)
+          : Map<String, dynamic>.from(item);
+      final name = fn['name']?.toString().trim() ?? '';
+      if (name.isEmpty) continue;
+      parsed.add(<String, dynamic>{
+        'name': name,
+        'description': fn['description']?.toString().trim() ?? '',
+        'parameters': fn['parameters'],
+      });
+    }
+    return parsed;
+  }
+
+  static String _buildOpenAiToolInstructions(List<Map<String, dynamic>> tools) {
+    if (tools.isEmpty) return '';
+    final buf = StringBuffer()
+      ..writeln('\n\nAvailable functions:')
+      ..writeln('To call a function, reply ONLY with JSON: '
+          '{"tool_calls":[{"name":"<name>","arguments":{...}}]}');
+    for (final t in tools) {
+      buf.write('- ${t['name']}');
+      final desc = t['description']?.toString() ?? '';
+      if (desc.isNotEmpty) buf.write(': $desc');
+      if (t['parameters'] != null) {
+        buf.write(' | params=${jsonEncode(t['parameters'])}');
+      }
+      buf.writeln();
+    }
+    return buf.toString();
+  }
+
+  static String _balanceJsonBrackets(String input) {
+    final s = input.trim();
+    if (s.isEmpty) return s;
+    final stack = <String>[];
+    bool inString = false;
+    bool escaped = false;
+    bool sawRoot = false;
+
+    for (int i = 0; i < s.length; i++) {
+      final ch = s[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == r'\') {
+          escaped = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == '"') {
+        inString = true;
+      } else if (ch == '{') {
+        sawRoot = true;
+        stack.add('}');
+      } else if (ch == '[') {
+        sawRoot = true;
+        stack.add(']');
+      } else if (ch == '}' || ch == ']') {
+        if (stack.isNotEmpty && stack.last == ch) {
+          stack.removeLast();
+          if (sawRoot && stack.isEmpty) {
+            final trailing = s.substring(i + 1).trim();
+            if (trailing.isEmpty) return s.substring(0, i + 1);
+            if (trailing.length <= 2 &&
+                RegExp(r'^[\}\]]+$').hasMatch(trailing)) {
+              return s.substring(0, i + 1);
+            }
+            return s;
+          }
+        }
+      }
+    }
+
+    if (!inString && sawRoot && stack.isNotEmpty && stack.length <= 2) {
+      return '$s${stack.reversed.join()}';
+    }
+    return s;
+  }
+
+  static List<Map<String, dynamic>> extractOpenAiToolCalls(
+    String text,
+    Set<String> allowedNames,
+  ) =>
+      _extractOpenAiToolCalls(text, allowedNames);
+
+  static List<Map<String, dynamic>> _extractOpenAiToolCalls(
+    String text,
+    Set<String> allowedNames,
+  ) {
+    if (allowedNames.isEmpty) return const <Map<String, dynamic>>[];
+    var candidate = text.trim();
+    if (candidate.startsWith('```')) {
+      candidate = candidate
+          .replaceFirst(RegExp(r'^```(?:json)?\s*', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'\s*```$'), '')
+          .trim();
+    }
+    if (!candidate.startsWith('{') && !candidate.startsWith('[')) {
+      return const <Map<String, dynamic>>[];
+    }
+    try {
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(candidate);
+      } on FormatException {
+        decoded = jsonDecode(_balanceJsonBrackets(candidate));
+      }
+      final rawList = <Map<String, dynamic>>[];
+      if (decoded is Map) {
+        if (decoded['tool_calls'] is List) {
+          for (final item in decoded['tool_calls'] as List) {
+            if (item is Map) rawList.add(Map<String, dynamic>.from(item));
+          }
+        } else if (decoded['name'] != null || decoded['tool'] != null) {
+          rawList.add(Map<String, dynamic>.from(decoded));
+        }
+      } else if (decoded is List) {
+        for (final item in decoded) {
+          if (item is Map) rawList.add(Map<String, dynamic>.from(item));
+        }
+      }
+      final result = <Map<String, dynamic>>[];
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      for (int i = 0; i < rawList.length; i++) {
+        final item = rawList[i];
+        final fn = item['function'] is Map
+            ? Map<String, dynamic>.from(item['function'] as Map)
+            : item;
+        final name = (fn['name'] ?? fn['tool'])?.toString().trim() ?? '';
+        if (name.isEmpty || !allowedNames.contains(name)) continue;
+        final rawArgs = fn['arguments'] ?? fn['args'] ?? const <String, dynamic>{};
+        final argsStr = rawArgs is String ? rawArgs : jsonEncode(rawArgs);
+        result.add(<String, dynamic>{
+          'id': 'call_${ts}_$i',
+          'type': 'function',
+          'function': <String, dynamic>{
+            'name': name,
+            'arguments': argsStr,
+          },
+        });
+      }
+      return result;
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  static bool _looksLikeInternalToolJson(String text) {
+    final t = text.trimLeft();
+    if (!t.startsWith('{') && !t.startsWith('```')) return false;
+    return t.contains('"tool"') ||
+        t.contains('"action"') ||
+        t.contains('"tool_calls"');
+  }
+
+  Future<void> _handleOpenAiPassthrough({
+    required HttpRequest request,
+    required Map<String, dynamic> body,
+    required List<Map<String, dynamic>> rawMessageMaps,
+    required String modelId,
+    required String completionId,
+    required int createdTs,
+    required bool stream,
+  }) async {
+    final clientTools = _parseOpenAiTools(body['tools']);
+    final allowedToolNames =
+        clientTools.map((t) => t['name'].toString()).toSet();
+
+    final systemParts = <String>[];
+    final transcript = StringBuffer();
+    for (final msg in rawMessageMaps) {
+      final role = msg['role']?.toString().trim().toLowerCase() ?? 'user';
+      final content = _extractMessageText(msg['content']).trim();
+      if (role == 'system' || role == 'developer') {
+        if (content.isNotEmpty) systemParts.add(content);
+      } else if (role == 'assistant') {
+        final tc = msg['tool_calls'];
+        if (content.isNotEmpty) {
+          transcript.writeln('Assistant: $content');
+        }
+        if (tc is List && tc.isNotEmpty) {
+          transcript.writeln('Assistant tool_calls: ${jsonEncode(tc)}');
+        }
+      } else if (role == 'tool') {
+        final name = msg['name']?.toString().trim() ??
+            msg['tool_call_id']?.toString().trim() ??
+            'tool';
+        transcript.writeln('Tool ($name): $content');
+      } else {
+        if (content.isNotEmpty) {
+          transcript.writeln('User: $content');
+        }
+      }
+    }
+    final systemPrompt =
+        '${systemParts.join('\n\n')}${_buildOpenAiToolInstructions(clientTools)}'
+            .trim();
+    final promptText = transcript.toString().trim();
+    final double? temperature = (body['temperature'] as num?)?.toDouble();
+    final int? maxTokens =
+        (body['max_completion_tokens'] as num?)?.toInt() ??
+            (body['max_tokens'] as num?)?.toInt();
+
+    if (!stream) {
+      final res = await _enqueueGeneration(() => engine.runOpenAiPassthroughTurn(
+            systemPrompt: systemPrompt,
+            prompt: promptText,
+            temperature: temperature,
+            maxTokens: maxTokens,
+          ));
+      final toolCalls = _extractOpenAiToolCalls(res.text, allowedToolNames);
+      final promptTokens = promptText.isEmpty
+          ? 0
+          : promptText.split(RegExp(r'\s+')).length;
+      final completionTokens = res.tokenCount > 0
+          ? res.tokenCount
+          : (res.text.trim().isEmpty
+              ? 0
+              : res.text.trim().split(RegExp(r'\s+')).length);
+      final Map<String, dynamic> messageObj = toolCalls.isNotEmpty
+          ? <String, dynamic>{
+              'role': 'assistant',
+              'content': null,
+              'tool_calls': toolCalls,
+            }
+          : <String, dynamic>{
+              'role': 'assistant',
+              'content': res.text,
+            };
+      await _sendJson(
+        request.response,
+        HttpStatus.ok,
+        <String, dynamic>{
+          'id': completionId,
+          'object': 'chat.completion',
+          'created': createdTs,
+          'model': modelId,
+          'choices': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'index': 0,
+              'message': messageObj,
+              'finish_reason': toolCalls.isNotEmpty ? 'tool_calls' : 'stop',
+            },
+          ],
+          'usage': <String, dynamic>{
+            'prompt_tokens': promptTokens,
+            'completion_tokens': completionTokens,
+            'total_tokens': promptTokens + completionTokens,
+          },
+        },
+      );
+      return;
+    }
+
+    final response = request.response;
+    _applyCorsHeaders(response);
+    response.statusCode = HttpStatus.ok;
+    response.bufferOutput = false;
+    response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
+    response.headers.set('Cache-Control', 'no-cache');
+    response.headers.set('Connection', 'keep-alive');
+
+    void writeSseChunk(Map<String, dynamic> delta, {String? finishReason}) {
+      final chunkObj = <String, dynamic>{
+        'id': completionId,
+        'object': 'chat.completion.chunk',
+        'created': createdTs,
+        'model': modelId,
+        'choices': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'index': 0,
+            'delta': delta,
+            'finish_reason': finishReason,
+          },
+        ],
+      };
+      response.write('data: ${jsonEncode(chunkObj)}\n\n');
+    }
+
+    writeSseChunk(<String, dynamic>{'role': 'assistant'});
+    String emittedText = '';
+    final bool hasClientTools = allowedToolNames.isNotEmpty;
+
+    final res = await _enqueueGeneration(() => engine.runOpenAiPassthroughTurn(
+          systemPrompt: systemPrompt,
+          prompt: promptText,
+          temperature: temperature,
+          maxTokens: maxTokens,
+          onText: (String fullText) {
+            try {
+              if (fullText.isEmpty) return;
+              if (hasClientTools &&
+                  emittedText.isEmpty &&
+                  (fullText.trimLeft().startsWith('{') ||
+                      fullText.trimLeft().startsWith('[') ||
+                      fullText.trimLeft().startsWith('```'))) {
+                return;
+              }
+              if (fullText.length > emittedText.length &&
+                  fullText.startsWith(emittedText)) {
+                final delta = fullText.substring(emittedText.length);
+                emittedText = fullText;
+                if (delta.isNotEmpty) {
+                  writeSseChunk(<String, dynamic>{'content': delta});
+                }
+              }
+            } catch (_) {}
+          },
+        ));
+
+    try {
+      final toolCalls = _extractOpenAiToolCalls(res.text, allowedToolNames);
+      if (toolCalls.isNotEmpty) {
+        final streamedToolCalls = <Map<String, dynamic>>[
+          for (int i = 0; i < toolCalls.length; i++)
+            <String, dynamic>{
+              'index': i,
+              ...toolCalls[i],
+            },
+        ];
+        writeSseChunk(<String, dynamic>{'tool_calls': streamedToolCalls});
+        writeSseChunk(const <String, dynamic>{}, finishReason: 'tool_calls');
+      } else {
+        if (res.text.length > emittedText.length &&
+            res.text.startsWith(emittedText)) {
+          final tail = res.text.substring(emittedText.length);
+          if (tail.isNotEmpty) {
+            writeSseChunk(<String, dynamic>{'content': tail});
+          }
+        } else if (emittedText.isEmpty && res.text.isNotEmpty) {
+          writeSseChunk(<String, dynamic>{'content': res.text});
+        }
+        writeSseChunk(const <String, dynamic>{}, finishReason: 'stop');
+      }
+      response.write('data: [DONE]\n\n');
+      await response.close();
+    } catch (_) {}
+  }
+
+  Future<void> _handleChatCompletions(HttpRequest request) async {
+    final body = await _readJsonBody(request);
+    final bool stream = body['stream'] == true;
+    final String? rawSessionId = body['session_id']?.toString().trim();
+    final bool hasExplicitSession =
+        rawSessionId != null && rawSessionId.isNotEmpty;
+    final String sessionId =
+        hasExplicitSession ? rawSessionId : defaultSessionId;
+    bool resetSession = body['reset_session'] == true;
+
+    final rawMessages = body['messages'];
+    final rawMessageMaps = <Map<String, dynamic>>[];
+    final parsedMessages = <Map<String, String>>[];
+    if (rawMessages is List) {
+      for (final item in rawMessages) {
+        if (item is Map) {
+          final mapItem = Map<String, dynamic>.from(item);
+          rawMessageMaps.add(mapItem);
+          final role = mapItem['role']?.toString().trim().toLowerCase() ?? 'user';
+          final content = _extractMessageText(mapItem['content']);
+          parsedMessages.add(<String, String>{
+            'role': role,
+            'content': content,
+          });
+        }
+      }
+    } else if (body['prompt'] is String) {
+      final promptStr = body['prompt'].toString();
+      rawMessageMaps.add(<String, dynamic>{'role': 'user', 'content': promptStr});
+      parsedMessages.add(<String, String>{
+        'role': 'user',
+        'content': promptStr,
+      });
+    }
+
+    final nonSystemTurns = parsedMessages
+        .where((m) => m['role'] != 'system' && m['role'] != 'developer')
+        .toList();
+    if (nonSystemTurns.isEmpty) {
+      await _sendJson(
+        request.response,
+        HttpStatus.badRequest,
+        <String, dynamic>{
+          'error': <String, dynamic>{
+            'message': 'messages must contain at least one user message',
+            'type': 'invalid_request_error',
+          },
+        },
+      );
+      return;
+    }
+
+    final completionId =
+        'chatcmpl-paios-${DateTime.now().millisecondsSinceEpoch}';
+    final createdTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final modelId = body['model']?.toString().trim().isNotEmpty == true
+        ? body['model'].toString().trim()
+        : _resolveActiveVariantModelId();
+
+    final normalizedModel = modelId.toLowerCase();
+    final bool forcePaiosTools = body['paios_tools'] == true;
+    final bool isPaiosAgentModel = normalizedModel == 'paios-local' ||
+        normalizedModel == 'paios-agent' ||
+        normalizedModel == 'paios-demo-sim';
+    final bool usePaiosMode =
+        forcePaiosTools || isPaiosAgentModel || engine.isDemoMode;
+
+    if (!usePaiosMode) {
+      await _handleOpenAiPassthrough(
+        request: request,
+        body: body,
+        rawMessageMaps: rawMessageMaps,
+        modelId: modelId,
+        completionId: completionId,
+        createdTs: createdTs,
+        stream: stream,
+      );
+      return;
+    }
+
+    // If single user message and no session_id was specified, start a clean session
+    if (!hasExplicitSession && nonSystemTurns.length == 1) {
+      resetSession = true;
+    }
+
+    final lastUserMessage = nonSystemTurns.last['content'] ?? '';
+    final priorTurns = nonSystemTurns.length > 1
+        ? nonSystemTurns.sublist(0, nonSystemTurns.length - 1)
+        : const <Map<String, String>>[];
+
+    if (!stream) {
+      final trace = await _enqueueGeneration(() async {
+        final chatKey = await _prepareSessionChat(
+          sessionId: sessionId,
+          resetSession: resetSession,
+          priorTurns: priorTurns,
+        );
+        return await engine.runLocalServerTurn(
+          userPrompt: lastUserMessage,
+          sessionId: sessionId,
+          chatKey: chatKey,
+        );
+      });
+
+      final promptTokens = lastUserMessage.trim().isEmpty
+          ? 0
+          : lastUserMessage.trim().split(RegExp(r'\s+')).length;
+      await _sendJson(
+        request.response,
+        HttpStatus.ok,
+        <String, dynamic>{
+          'id': completionId,
+          'object': 'chat.completion',
+          'created': createdTs,
+          'model': modelId,
+          'choices': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'index': 0,
+              'message': <String, dynamic>{
+                'role': 'assistant',
+                'content': trace.committedText,
+                if (trace.thoughtProcess.isNotEmpty)
+                  'reasoning_content': trace.thoughtProcess,
+              },
+              'finish_reason': 'stop',
+            },
+          ],
+          'usage': <String, dynamic>{
+            'prompt_tokens': promptTokens,
+            'completion_tokens': trace.tokenCount,
+            'total_tokens': promptTokens + trace.tokenCount,
+          },
+          'paios_trace': trace.toJson(),
+        },
+      );
+      return;
+    }
+
+    // SSE Streaming response (PAIOS Agent mode — strictly monotonic suffix deltas)
+    final response = request.response;
+    _applyCorsHeaders(response);
+    response.statusCode = HttpStatus.ok;
+    response.bufferOutput = false;
+    response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
+    response.headers.set('Cache-Control', 'no-cache');
+    response.headers.set('Connection', 'keep-alive');
+
+    void writeSseChunk(Map<String, dynamic> delta, {String? finishReason}) {
+      final chunkObj = <String, dynamic>{
+        'id': completionId,
+        'object': 'chat.completion.chunk',
+        'created': createdTs,
+        'model': modelId,
+        'choices': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'index': 0,
+            'delta': delta,
+            'finish_reason': finishReason,
+          },
+        ],
+      };
+      response.write('data: ${jsonEncode(chunkObj)}\n\n');
+    }
+
+    writeSseChunk(<String, dynamic>{'role': 'assistant'});
+    String emittedSseText = '';
+
+    final trace = await _enqueueGeneration(() async {
+      final chatKey = await _prepareSessionChat(
+        sessionId: sessionId,
+        resetSession: resetSession,
+        priorTurns: priorTurns,
+      );
+      return await engine.runLocalServerTurn(
+        userPrompt: lastUserMessage,
+        sessionId: sessionId,
+        chatKey: chatKey,
+        onEvent: (PaiosEvalEvent event) {
+          try {
+            switch (event.type) {
+              case PaiosEvalEventType.chunk:
+                final fullText = event.data['text']?.toString() ?? '';
+                if (fullText.isEmpty || _looksLikeInternalToolJson(fullText)) {
+                  break;
+                }
+                if (fullText.length > emittedSseText.length &&
+                    fullText.startsWith(emittedSseText)) {
+                  final deltaText = fullText.substring(emittedSseText.length);
+                  emittedSseText = fullText;
+                  if (deltaText.isNotEmpty) {
+                    writeSseChunk(<String, dynamic>{'content': deltaText});
+                  }
+                }
+                break;
+              case PaiosEvalEventType.thought:
+                final deltaThought = event.data['delta']?.toString() ?? '';
+                if (deltaThought.isNotEmpty) {
+                  writeSseChunk(
+                    <String, dynamic>{'reasoning_content': deltaThought},
+                  );
+                }
+                break;
+              case PaiosEvalEventType.toolCall:
+                emittedSseText = '';
+                writeSseChunk(<String, dynamic>{
+                  'tool_call': event.data,
+                });
+                break;
+              case PaiosEvalEventType.toolResult:
+                emittedSseText = '';
+                break;
+              default:
+                break;
+            }
+          } catch (_) {}
+        },
+      );
+    });
+
+    try {
+      if (trace.committedText.length > emittedSseText.length &&
+          trace.committedText.startsWith(emittedSseText)) {
+        final tail = trace.committedText.substring(emittedSseText.length);
+        if (tail.isNotEmpty) {
+          writeSseChunk(<String, dynamic>{'content': tail});
+        }
+      } else if (emittedSseText.isEmpty && trace.committedText.isNotEmpty) {
+        writeSseChunk(<String, dynamic>{'content': trace.committedText});
+      }
+      final finalChunk = <String, dynamic>{
+        'id': completionId,
+        'object': 'chat.completion.chunk',
+        'created': createdTs,
+        'model': modelId,
+        'choices': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'index': 0,
+            'delta': const <String, dynamic>{},
+            'finish_reason': 'stop',
+          },
+        ],
+        'paios_trace': trace.toJson(),
+      };
+      response.write('data: ${jsonEncode(finalChunk)}\n\n');
+      response.write('data: [DONE]\n\n');
+      await response.close();
+    } catch (_) {}
+  }
+
+  static ({String text, bool stopped}) _applyStopSequences(
+    String text,
+    List<String> stopSeqs,
+  ) {
+    if (stopSeqs.isEmpty || text.isEmpty) {
+      return (text: text, stopped: false);
+    }
+    int earliestIndex = -1;
+    for (final seq in stopSeqs) {
+      if (seq.isEmpty) continue;
+      final idx = text.indexOf(seq);
+      if (idx != -1 && (earliestIndex == -1 || idx < earliestIndex)) {
+        earliestIndex = idx;
+      }
+    }
+    if (earliestIndex == -1) {
+      return (text: text, stopped: false);
+    }
+    return (text: text.substring(0, earliestIndex), stopped: true);
+  }
+
+  Future<void> _handleCompletions(HttpRequest request) async {
+    final body = await _readJsonBody(request);
+    final rawPrompt = body['prompt'];
+    String promptText = '';
+    if (rawPrompt is String) {
+      promptText = rawPrompt;
+    } else if (rawPrompt is List) {
+      promptText = rawPrompt
+          .where((e) => e != null)
+          .map((e) => e.toString())
+          .join('\n');
+    }
+
+    if (promptText.trim().isEmpty) {
+      await _sendJson(
+        request.response,
+        HttpStatus.badRequest,
+        <String, dynamic>{
+          'error': <String, dynamic>{
+            'message': 'prompt must be a non-empty string or list of strings',
+            'type': 'invalid_request_error',
+          },
+        },
+      );
+      return;
+    }
+
+    final modelId = body['model']?.toString().trim().isNotEmpty == true
+        ? body['model'].toString().trim()
+        : _resolveActiveVariantModelId();
+    final bool stream = body['stream'] == true;
+    final double? temperature = (body['temperature'] as num?)?.toDouble();
+    final int? maxTokens = (body['max_tokens'] as num?)?.toInt();
+
+    final stopSeqs = <String>[];
+    final rawStop = body['stop'];
+    if (rawStop is String && rawStop.isNotEmpty) {
+      stopSeqs.add(rawStop);
+    } else if (rawStop is List) {
+      for (final item in rawStop) {
+        if (item != null) {
+          final s = item.toString();
+          if (s.isNotEmpty) stopSeqs.add(s);
+        }
+      }
+    }
+
+    final completionId = 'cmpl-paios-${DateTime.now().millisecondsSinceEpoch}';
+    final createdTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    if (!stream) {
+      String rawText = '';
+      int rawTokenCount = 0;
+
+      if (engine.isDemoMode) {
+        final trace = await _enqueueGeneration(() async {
+          final chatKey = await _prepareSessionChat(
+            sessionId: defaultSessionId,
+            resetSession: true,
+          );
+          return await engine.runLocalServerTurn(
+            userPrompt: promptText,
+            sessionId: defaultSessionId,
+            chatKey: chatKey,
+          );
+        });
+        rawText = trace.committedText;
+        rawTokenCount = trace.tokenCount;
+      } else {
+        final res = await _enqueueGeneration(
+          () => engine.runOpenAiPassthroughTurn(
+            systemPrompt: '',
+            prompt: promptText,
+            temperature: temperature,
+            maxTokens: maxTokens,
+          ),
+        );
+        rawText = res.text;
+        rawTokenCount = res.tokenCount;
+      }
+
+      final stoppedResult = _applyStopSequences(rawText, stopSeqs);
+      final finalText = stoppedResult.text;
+      final promptTokens = promptText.trim().isEmpty
+          ? 0
+          : promptText.trim().split(RegExp(r'\s+')).length;
+      final completionTokens = (!stoppedResult.stopped && rawTokenCount > 0)
+          ? rawTokenCount
+          : (finalText.trim().isEmpty
+              ? 0
+              : finalText.trim().split(RegExp(r'\s+')).length);
+      final finishReason = (!stoppedResult.stopped &&
+              maxTokens != null &&
+              maxTokens > 0 &&
+              completionTokens >= maxTokens)
+          ? 'length'
+          : 'stop';
+
+      await _sendJson(
+        request.response,
+        HttpStatus.ok,
+        <String, dynamic>{
+          'id': completionId,
+          'object': 'text_completion',
+          'created': createdTs,
+          'model': modelId,
+          'choices': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'text': finalText,
+              'index': 0,
+              'logprobs': null,
+              'finish_reason': finishReason,
+            },
+          ],
+          'usage': <String, dynamic>{
+            'prompt_tokens': promptTokens,
+            'completion_tokens': completionTokens,
+            'total_tokens': promptTokens + completionTokens,
+          },
+        },
+      );
+      return;
+    }
+
+    // SSE Streaming response for /v1/completions
+    final response = request.response;
+    _applyCorsHeaders(response);
+    response.statusCode = HttpStatus.ok;
+    response.bufferOutput = false;
+    response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
+    response.headers.set('Cache-Control', 'no-cache');
+    response.headers.set('Connection', 'keep-alive');
+
+    void writeSseChunk(String textDelta, {String? finishReason}) {
+      final chunkObj = <String, dynamic>{
+        'id': completionId,
+        'object': 'text_completion',
+        'created': createdTs,
+        'model': modelId,
+        'choices': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'text': textDelta,
+            'index': 0,
+            'logprobs': null,
+            'finish_reason': finishReason,
+          },
+        ],
+      };
+      response.write('data: ${jsonEncode(chunkObj)}\n\n');
+    }
+
+    final int holdback = stopSeqs.isEmpty
+        ? 0
+        : stopSeqs.fold<int>(
+              0,
+              (prev, s) => s.length > prev ? s.length : prev,
+            ) -
+            1;
+    String emittedText = '';
+    bool stopTriggered = false;
+
+    void handleIncomingText(String fullText) {
+      try {
+        if (stopTriggered || fullText.isEmpty) return;
+        final applied = _applyStopSequences(fullText, stopSeqs);
+        if (applied.stopped) {
+          stopTriggered = true;
+          final target = applied.text;
+          if (target.length > emittedText.length &&
+              target.startsWith(emittedText)) {
+            final delta = target.substring(emittedText.length);
+            emittedText = target;
+            if (delta.isNotEmpty) {
+              writeSseChunk(delta);
+            }
+          }
+          return;
+        }
+        final int safeLen = holdback > 0
+            ? (fullText.length - holdback).clamp(0, fullText.length)
+            : fullText.length;
+        final safeText = fullText.substring(0, safeLen);
+        if (safeText.length > emittedText.length &&
+            safeText.startsWith(emittedText)) {
+          final delta = safeText.substring(emittedText.length);
+          emittedText = safeText;
+          if (delta.isNotEmpty) {
+            writeSseChunk(delta);
+          }
+        }
+      } catch (_) {}
+    }
+
+    String finalRawText = '';
+    int rawTokenCount = 0;
+
+    if (engine.isDemoMode) {
+      final trace = await _enqueueGeneration(() async {
+        final chatKey = await _prepareSessionChat(
+          sessionId: defaultSessionId,
+          resetSession: true,
+        );
+        return await engine.runLocalServerTurn(
+          userPrompt: promptText,
+          sessionId: defaultSessionId,
+          chatKey: chatKey,
+          onEvent: (PaiosEvalEvent event) {
+            if (event.type == PaiosEvalEventType.chunk) {
+              final fullText = event.data['text']?.toString() ?? '';
+              if (fullText.isEmpty || _looksLikeInternalToolJson(fullText)) {
+                return;
+              }
+              handleIncomingText(fullText);
+            }
+          },
+        );
+      });
+      finalRawText = trace.committedText;
+      rawTokenCount = trace.tokenCount;
+    } else {
+      final res = await _enqueueGeneration(
+        () => engine.runOpenAiPassthroughTurn(
+          systemPrompt: '',
+          prompt: promptText,
+          temperature: temperature,
+          maxTokens: maxTokens,
+          onText: handleIncomingText,
+        ),
+      );
+      finalRawText = res.text;
+      rawTokenCount = res.tokenCount;
+    }
+
+    try {
+      final appliedFinal = _applyStopSequences(finalRawText, stopSeqs);
+      final finalText = appliedFinal.text;
+      if (finalText.length > emittedText.length &&
+          finalText.startsWith(emittedText)) {
+        final tail = finalText.substring(emittedText.length);
+        if (tail.isNotEmpty) {
+          writeSseChunk(tail);
+          emittedText = finalText;
+        }
+      } else if (emittedText.isEmpty && finalText.isNotEmpty) {
+        writeSseChunk(finalText);
+        emittedText = finalText;
+      }
+      final completionTokens = (!appliedFinal.stopped && rawTokenCount > 0)
+          ? rawTokenCount
+          : (finalText.trim().isEmpty
+              ? 0
+              : finalText.trim().split(RegExp(r'\s+')).length);
+      final finishReason = (!appliedFinal.stopped &&
+              maxTokens != null &&
+              maxTokens > 0 &&
+              completionTokens >= maxTokens)
+          ? 'length'
+          : 'stop';
+      writeSseChunk('', finishReason: finishReason);
+      response.write('data: [DONE]\n\n');
+      await response.close();
+    } catch (_) {}
+  }
+
+  Future<void> _handleEval(HttpRequest request) async {
+    final body = await _readJsonBody(request);
+    final String promptText = body['prompt']?.toString() ?? '';
+    final String? rawSessionId = body['session_id']?.toString().trim();
+    final bool hasExplicitSession =
+        rawSessionId != null && rawSessionId.isNotEmpty;
+    final String sessionId =
+        hasExplicitSession ? rawSessionId : defaultSessionId;
+    final bool resetSession =
+        body['reset_session'] == true || !hasExplicitSession;
+    final bool streamEvents = body['stream_events'] == true;
+
+    if (!streamEvents) {
+      final trace = await _enqueueGeneration(() async {
+        final chatKey = await _prepareSessionChat(
+          sessionId: sessionId,
+          resetSession: resetSession,
+        );
+        return await engine.runLocalServerTurn(
+          userPrompt: promptText,
+          sessionId: sessionId,
+          chatKey: chatKey,
+        );
+      });
+      await _sendJson(request.response, HttpStatus.ok, trace.toJson());
+      return;
+    }
+
+    final response = request.response;
+    _applyCorsHeaders(response);
+    response.statusCode = HttpStatus.ok;
+    response.bufferOutput = false;
+    response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
+    response.headers.set('Cache-Control', 'no-cache');
+    response.headers.set('Connection', 'keep-alive');
+
+    await _enqueueGeneration(() async {
+      final chatKey = await _prepareSessionChat(
+        sessionId: sessionId,
+        resetSession: resetSession,
+      );
+      return await engine.runLocalServerTurn(
+        userPrompt: promptText,
+        sessionId: sessionId,
+        chatKey: chatKey,
+        onEvent: (PaiosEvalEvent event) {
+          try {
+            response.write(
+              'event: ${event.sseEventName}\ndata: ${jsonEncode(event.data)}\n\n',
+            );
+          } catch (_) {}
+        },
+      );
+    });
+
+    try {
+      response.write('data: [DONE]\n\n');
+      await response.close();
+    } catch (_) {}
+  }
+
+  Future<void> _handleControl(HttpRequest request) async {
+    final body = await _readJsonBody(request);
+    final action = body['action']?.toString().trim().toLowerCase() ?? '';
+
+    switch (action) {
+      case 'reset_session':
+        final sessionId =
+            body['session_id']?.toString().trim().isNotEmpty == true
+                ? body['session_id'].toString().trim()
+                : defaultSessionId;
+        final existingKey = _sessionChatKeys.remove(sessionId);
+        if (existingKey != null &&
+            engine.chatData.chats.containsKey(existingKey)) {
+          await engine.deleteChat(existingKey);
+        }
+        engine.startNewChat();
+        await _sendJson(
+          request.response,
+          HttpStatus.ok,
+          <String, dynamic>{
+            'ok': true,
+            'action': 'reset_session',
+            'session_id': sessionId,
+          },
+        );
+        break;
+
+      case 'cancel':
+        await engine.cancelGeneration();
+        await _sendJson(
+          request.response,
+          HttpStatus.ok,
+          <String, dynamic>{'ok': true, 'action': 'cancel'},
+        );
+        break;
+
+      case 'set_demo_mode':
+        final enabled = body['enabled'] == true;
+        await engine.setDemoMode(enabled);
+        await _sendJson(
+          request.response,
+          HttpStatus.ok,
+          <String, dynamic>{
+            'ok': true,
+            'action': 'set_demo_mode',
+            'isDemoMode': engine.isDemoMode,
+          },
+        );
+        break;
+
+      case 'set_model_config':
+        final releaseStage = body['release_stage']?.toString() ??
+            body['releaseStage']?.toString();
+        final preference = body['preference']?.toString();
+        if (body.containsKey('enable_thinking') ||
+            body.containsKey('enableThinking')) {
+          final thinking =
+              (body['enable_thinking'] ?? body['enableThinking']) == true;
+          await engine.setEnableThinking(thinking);
+        }
+        if (releaseStage != null || preference != null) {
+          await engine.setModelConfiguration(
+            releaseStage: releaseStage,
+            preference: preference,
+          );
+        }
+        await _sendJson(
+          request.response,
+          HttpStatus.ok,
+          <String, dynamic>{
+            'ok': true,
+            'action': 'set_model_config',
+            'modelReleaseStage': engine.modelReleaseStage,
+            'modelPreference': engine.modelPreference,
+            'enableThinking': engine.enableThinking,
+          },
+        );
+        break;
+
+      default:
+        await _sendJson(
+          request.response,
+          HttpStatus.badRequest,
+          <String, dynamic>{
+            'ok': false,
+            'error': 'Unknown control action: $action',
+          },
+        );
+    }
+  }
+}

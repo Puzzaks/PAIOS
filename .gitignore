@@ -43,3 +43,12 @@ android/play-service-account.json
 gen-lang-client-*.json
 build/nightly_release_notes.md
 build/play_release_notes.txt
+
+# Local AI Server QA eval outputs & Python cache (keep scripts/paios_eval_runner.py tracked)
+eval_live_*.json
+eval_live_*.md
+eval_*.json
+eval_*.md
+scripts/__pycache__/
+HANDOFF_QUIRKS.md
+.idea/compiler.xml

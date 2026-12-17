@@ -2,13 +2,67 @@ package page.puzzak.geminilocal
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.NonNull
+import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity: FlutterActivity() {
+class MainActivity : FlutterActivity() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var speechEventSink: EventChannel.EventSink? = null
+    private var pendingMicPermissionResult: MethodChannel.Result? = null
+
+    private val mainSpeechListener = object : PaiosSpeechBridge.SpeechListener {
+        override fun onReady() {
+            FlutterLocalAiPlugin.warmupActiveClientIfIdle()
+            emitSpeechEvent(mapOf("type" to "ready"))
+        }
+
+        override fun onSpeechStart() {
+            emitSpeechEvent(mapOf("type" to "speech_start"))
+        }
+
+        override fun onRmsChanged(rmsDb: Float) {
+            emitSpeechEvent(mapOf("type" to "rms", "rms" to rmsDb.toDouble()))
+        }
+
+        override fun onPartialResult(text: String) {
+            emitSpeechEvent(mapOf("type" to "partial", "text" to text))
+        }
+
+        override fun onFinalResult(text: String, results: List<String>) {
+            emitSpeechEvent(
+                mapOf(
+                    "type" to "final",
+                    "text" to text,
+                    "results" to results,
+                )
+            )
+        }
+
+        override fun onEndOfSpeech() {
+            emitSpeechEvent(mapOf("type" to "end"))
+        }
+
+        override fun onError(code: Int, message: String) {
+            emitSpeechEvent(
+                mapOf(
+                    "type" to "error",
+                    "code" to code,
+                    "message" to message,
+                )
+            )
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,6 +82,12 @@ class MainActivity: FlutterActivity() {
         if (!messagesJson.isNullOrBlank()) {
             intent.removeExtra("open_chat_messages")
             FlutterLocalAiPlugin.deliverAssistantChat(messagesJson, unarchived)
+        }
+    }
+
+    private fun emitSpeechEvent(payload: Map<String, Any?>) {
+        mainHandler.post {
+            speechEventSink?.success(payload)
         }
     }
 
@@ -63,6 +123,145 @@ class MainActivity: FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "page.puzzak.paios/speech_events"
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                speechEventSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                speechEventSink = null
+            }
+        })
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "page.puzzak.paios/speech"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isSpeechAvailable" -> {
+                    result.success(PaiosSpeechBridge.isSpeechServicesAvailable(applicationContext))
+                }
+                "hasMicPermission" -> {
+                    result.success(PaiosSpeechBridge.hasMicPermission(applicationContext))
+                }
+                "requestMicPermission" -> {
+                    if (PaiosSpeechBridge.hasMicPermission(applicationContext)) {
+                        result.success(true)
+                    } else {
+                        pendingMicPermissionResult?.success(false)
+                        pendingMicPermissionResult = result
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                            REQUEST_CODE_RECORD_AUDIO
+                        )
+                    }
+                }
+                "startListening" -> {
+                    val locale = call.argument<String>("locale")
+                    if (!PaiosSpeechBridge.isSpeechServicesAvailable(applicationContext)) {
+                        emitSpeechEvent(
+                            mapOf(
+                                "type" to "error",
+                                "code" to android.speech.SpeechRecognizer.ERROR_CLIENT,
+                                "message" to "Speech Services is not installed",
+                            )
+                        )
+                        result.success(false)
+                    } else if (!PaiosSpeechBridge.hasMicPermission(applicationContext)) {
+                        emitSpeechEvent(
+                            mapOf(
+                                "type" to "error",
+                                "code" to android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                                "message" to "Microphone permission is required",
+                            )
+                        )
+                        result.success(false)
+                    } else {
+                        PaiosSpeechBridge.startListening(
+                            context = this,
+                            listener = mainSpeechListener,
+                            locale = locale
+                        )
+                        result.success(true)
+                    }
+                }
+                "stopListening" -> {
+                    PaiosSpeechBridge.stopListening()
+                    result.success(true)
+                }
+                "cancelListening" -> {
+                    PaiosSpeechBridge.cancelListening()
+                    result.success(true)
+                }
+                "speakText" -> {
+                    val text = call.argument<String>("text").orEmpty()
+                    val queueModeArg = call.argument<String>("queueMode")?.trim()?.lowercase()
+                    val queueFlushArg = call.argument<Boolean>("queueFlush")
+                    val resolvedQueueMode = when (queueModeArg) {
+                        "add" -> "add"
+                        "flush" -> "flush"
+                        else -> if (queueFlushArg == false) "add" else "flush"
+                    }
+                    val resolvedQueueFlush = resolvedQueueMode == "flush"
+                    if (!PaiosSpeechBridge.isSpeechServicesAvailable(applicationContext) || text.isBlank()) {
+                        result.success(false)
+                    } else {
+                        PaiosSpeechBridge.speakTextAsync(
+                            context = applicationContext,
+                            text = text,
+                            queueFlush = resolvedQueueFlush,
+                            queueMode = resolvedQueueMode,
+                        )
+                        result.success(true)
+                    }
+                }
+                "stopSpeaking" -> {
+                    PaiosSpeechBridge.stopSpeakingAsync(applicationContext)
+                    result.success(true)
+                }
+                "openSpeechSettings" -> {
+                    val launchIntent = packageManager
+                        .getLaunchIntentForPackage(PaiosSpeechBridge.SPEECH_PACKAGE)
+                        ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    if (launchIntent != null) {
+                        startActivity(launchIntent)
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == REQUEST_CODE_RECORD_AUDIO) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val pending = pendingMicPermissionResult
+            pendingMicPermissionResult = null
+            pending?.success(granted)
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    override fun onDestroy() {
+        pendingMicPermissionResult?.success(false)
+        pendingMicPermissionResult = null
+        speechEventSink = null
+        PaiosSpeechBridge.destroy(mainSpeechListener)
+        super.onDestroy()
     }
 
     private fun readBatteryStatus(): Map<String, Any> {
@@ -75,6 +274,7 @@ class MainActivity: FlutterActivity() {
     }
 
     companion object {
+        private const val REQUEST_CODE_RECORD_AUDIO = 0x5041
         private val overlayMethods = setOf("query_local_ai", "open_assistant_bubble")
 
         @JvmStatic

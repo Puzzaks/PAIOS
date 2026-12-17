@@ -18,11 +18,11 @@
   {
     "id": "paios_voice_extension",
     "name": "Speech Services (TinyASR & TTS)",
-    "description": "Standalone offline STT (Rust TinyASR + Silero VAD) & neural TTS extension over Android RecognitionService + M3x Mesh — with multi-language packs including Ukrainian & English.",
+    "description": "Offline voice input & Read Aloud extension powered by Android SpeechRecognitionService + M3x Mesh.",
     "package": "page.puzzak.speech",
     "packageName": "page.puzzak.speech",
     "icon": "record_voice_over_rounded",
-    "status": "Planned",
-    "url": "https://github.com/Puzzaks/PAIOS/blob/dev/ROADMAP.md"
+    "status": "Available",
+    "url": "https://github.com/Puzzaks/PAIOS/wiki/M3x-Mesh-and-Extensions"
   }
 ]

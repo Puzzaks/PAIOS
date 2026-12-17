@@ -1,0 +1,450 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geminilocal/engine.dart';
+import 'package:geminilocal/services/local_ai_server.dart';
+import 'package:hive/hive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+Future<({int statusCode, Map<String, dynamic> json, HttpHeaders headers})>
+    _httpGetJson(Uri uri) async {
+  final client = HttpClient();
+  try {
+    final req = await client.getUrl(uri);
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    final decoded =
+        body.trim().isEmpty ? <String, dynamic>{} : jsonDecode(body);
+    return (
+      statusCode: res.statusCode,
+      json: decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{},
+      headers: res.headers,
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<({int statusCode, Map<String, dynamic> json, HttpHeaders headers})>
+    _httpPostJson(Uri uri, Map<String, dynamic> payload) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(uri);
+    req.headers.contentType =
+        ContentType('application', 'json', charset: 'utf-8');
+    req.write(jsonEncode(payload));
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    final decoded =
+        body.trim().isEmpty ? <String, dynamic>{} : jsonDecode(body);
+    return (
+      statusCode: res.statusCode,
+      json: decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{},
+      headers: res.headers,
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<({int statusCode, String rawText, HttpHeaders headers})> _httpPostRaw(
+  Uri uri,
+  Map<String, dynamic> payload,
+) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(uri);
+    req.headers.contentType =
+        ContentType('application', 'json', charset: 'utf-8');
+    req.write(jsonEncode(payload));
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    return (
+      statusCode: res.statusCode,
+      rawText: body,
+      headers: res.headers,
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
+
+  group('PaiosLocalAiServer & AIEngine Local Server Integration', () {
+    late Directory tempDir;
+    late AIEngine engine;
+    const localAiChannel = MethodChannel('flutter_local_ai');
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      tempDir = await Directory.systemTemp.createTemp('paios_local_server_test_');
+      Hive.init(tempDir.path);
+      await Hive.openBox('paios_storage');
+      await Hive.openBox('settings');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(localAiChannel, (call) async => null);
+
+      engine = AIEngine();
+      await engine.setDemoMode(true, seedIfEmpty: false);
+      // Bind an ephemeral loopback port (0) and start server
+      await engine.setLocalServerPort(0);
+      await engine.setLocalServerEnabled(true);
+    });
+
+    tearDown(() async {
+      await engine.setLocalServerEnabled(false);
+      engine.dispose();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(localAiChannel, null);
+      if (Hive.isBoxOpen('settings')) {
+        await Hive.box('settings').close();
+      }
+      if (Hive.isBoxOpen('paios_storage')) {
+        await Hive.box('paios_storage').close();
+      }
+      await Hive.deleteFromDisk();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('GET /paios/v1/status & GET /v1/models return valid JSON, CORS headers, and model list', () async {
+      expect(engine.localServerEnabled, isTrue);
+      expect(engine.localServerRunning, isTrue);
+      final port = engine.localServerPort;
+      expect(port, greaterThan(0));
+      expect(engine.localServerUrls, contains('http://127.0.0.1:$port/v1'));
+
+      final statusRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/status'),
+      );
+      expect(statusRes.statusCode, HttpStatus.ok);
+      expect(
+        statusRes.headers.value('access-control-allow-origin'),
+        '*',
+      );
+      expect(statusRes.json['ok'], isTrue);
+      expect(statusRes.json['running'], isTrue);
+      expect(statusRes.json['port'], port);
+      expect(statusRes.json['isDemoMode'], isTrue);
+      expect(statusRes.json['isAvailable'], isTrue);
+      expect(statusRes.json['isInitialized'], isTrue);
+      expect(statusRes.json['modelInfo'], isA<Map>());
+      expect(statusRes.json['activeTools'], isA<List>());
+
+      final modelsRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/v1/models'),
+      );
+      expect(modelsRes.statusCode, HttpStatus.ok);
+      expect(modelsRes.json['object'], 'list');
+      final data = modelsRes.json['data'] as List<dynamic>;
+      final ids = data.map((m) => (m as Map)['id']?.toString()).toList();
+      expect(ids, contains('paios-local'));
+      expect(ids, contains('paios-demo-sim'));
+    });
+
+    test('POST /v1/chat/completions (stream: false and stream: true SSE) returns complete Lorem Ipsum reply + paios_trace', () async {
+      final port = engine.localServerPort;
+      final endpoint = Uri.parse('http://127.0.0.1:$port/v1/chat/completions');
+
+      // 1. Non-streaming (stream: false)
+      final syncRes = await _httpPostJson(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': false,
+        'messages': <Map<String, String>>[
+          <String, String>{
+            'role': 'user',
+            'content': 'Summarize adaptive layout clarity in PAIOS.',
+          },
+        ],
+      });
+      expect(syncRes.statusCode, HttpStatus.ok);
+      expect(syncRes.json['object'], 'chat.completion');
+      final choices = syncRes.json['choices'] as List<dynamic>;
+      expect(choices, isNotEmpty);
+      final message = (choices.first as Map)['message'] as Map;
+      final content = message['content']?.toString() ?? '';
+      expect(content.toLowerCase(), contains('lorem ipsum'));
+
+      final trace = syncRes.json['paios_trace'] as Map<String, dynamic>;
+      expect(trace['committed_text'], content);
+      expect(trace['raw_chunks'], isA<List>());
+      expect((trace['raw_chunks'] as List).isNotEmpty, isTrue);
+      expect(trace['deleted_tail_chars'], 0);
+      expect(trace['deleted_tail_text'], '');
+
+      // 2. Streaming SSE (stream: true)
+      final sseRes = await _httpPostRaw(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': true,
+        'messages': <Map<String, String>>[
+          <String, String>{
+            'role': 'user',
+            'content': 'Generate a quick demo summary.',
+          },
+        ],
+      });
+      expect(sseRes.statusCode, HttpStatus.ok);
+      expect(
+        sseRes.headers.contentType?.mimeType,
+        'text/event-stream',
+      );
+      expect(sseRes.rawText, contains('data: [DONE]'));
+
+      final accumulated = StringBuffer();
+      Map<String, dynamic>? finalTrace;
+      for (final line in sseRes.rawText.split('\n')) {
+        final trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        final payload = trimmed.substring(5).trim();
+        if (payload == '[DONE]' || payload.isEmpty) continue;
+        final parsed = jsonDecode(payload) as Map<String, dynamic>;
+        final cList = parsed['choices'] as List<dynamic>?;
+        if (cList != null && cList.isNotEmpty) {
+          final delta = (cList.first as Map)['delta'] as Map?;
+          final chunkText = delta?['content']?.toString() ?? '';
+          accumulated.write(chunkText);
+        }
+        if (parsed['paios_trace'] is Map) {
+          finalTrace = Map<String, dynamic>.from(parsed['paios_trace'] as Map);
+        }
+      }
+      expect(accumulated.toString().toLowerCase(), contains('lorem ipsum'));
+      expect(finalTrace, isNotNull);
+      expect(finalTrace!['committed_text'], accumulated.toString());
+    });
+
+    test('POST /v1/completions supports non-streaming, SSE streaming, stop sequences, and rejects missing/empty prompt', () async {
+      final port = engine.localServerPort;
+      final endpoint = Uri.parse('http://127.0.0.1:$port/v1/completions');
+
+      // 1. Missing or empty prompt -> 400 invalid_request_error
+      final missingPromptRes = await _httpPostJson(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+      });
+      expect(missingPromptRes.statusCode, HttpStatus.badRequest);
+      expect(
+        (missingPromptRes.json['error'] as Map?)?['type'],
+        'invalid_request_error',
+      );
+
+      final emptyPromptRes = await _httpPostJson(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'prompt': '   ',
+      });
+      expect(emptyPromptRes.statusCode, HttpStatus.badRequest);
+      expect(
+        (emptyPromptRes.json['error'] as Map?)?['type'],
+        'invalid_request_error',
+      );
+
+      // 2. Non-streaming (stream: false) with list prompt
+      final syncRes = await _httpPostJson(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': false,
+        'prompt': <String>['Complete this line:', 'PAIOS local server test.'],
+      });
+      expect(syncRes.statusCode, HttpStatus.ok);
+      expect(syncRes.json['id']?.toString(), startsWith('cmpl-paios-'));
+      expect(syncRes.json['object'], 'text_completion');
+      expect(syncRes.json['model'], 'paios-local');
+      expect(syncRes.json['created'], isA<int>());
+      final choices = syncRes.json['choices'] as List<dynamic>;
+      expect(choices, hasLength(1));
+      final firstChoice = choices.first as Map<String, dynamic>;
+      final completionText = firstChoice['text']?.toString() ?? '';
+      expect(completionText.toLowerCase(), contains('lorem ipsum'));
+      expect(firstChoice['index'], 0);
+      expect(firstChoice['logprobs'], isNull);
+      expect(firstChoice['finish_reason'], 'stop');
+      final usage = syncRes.json['usage'] as Map<String, dynamic>;
+      expect(usage['prompt_tokens'], greaterThan(0));
+      expect(usage['completion_tokens'], greaterThan(0));
+      expect(
+        usage['total_tokens'],
+        (usage['prompt_tokens'] as int) + (usage['completion_tokens'] as int),
+      );
+
+      // 3. Non-streaming with stop sequence truncation
+      final stopRes = await _httpPostJson(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': false,
+        'prompt': 'Generate demo text.',
+        'stop': 'ipsum',
+      });
+      expect(stopRes.statusCode, HttpStatus.ok);
+      final stoppedText =
+          ((stopRes.json['choices'] as List).first as Map)['text']?.toString() ??
+              '';
+      expect(stoppedText.toLowerCase(), contains('lorem'));
+      expect(stoppedText.toLowerCase(), isNot(contains('ipsum')));
+
+      // 4. Streaming SSE (stream: true)
+      final sseRes = await _httpPostRaw(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': true,
+        'prompt': 'Stream a legacy text completion.',
+      });
+      expect(sseRes.statusCode, HttpStatus.ok);
+      expect(
+        sseRes.headers.contentType?.mimeType,
+        'text/event-stream',
+      );
+      expect(sseRes.rawText, contains('data: [DONE]'));
+
+      final accumulated = StringBuffer();
+      String? lastFinishReason;
+      String? lastText;
+      int chunkCount = 0;
+      for (final line in sseRes.rawText.split('\n')) {
+        final trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        final payload = trimmed.substring(5).trim();
+        if (payload == '[DONE]' || payload.isEmpty) continue;
+        final parsed = jsonDecode(payload) as Map<String, dynamic>;
+        expect(parsed['object'], 'text_completion');
+        expect(parsed['id']?.toString(), startsWith('cmpl-paios-'));
+        final cList = parsed['choices'] as List<dynamic>;
+        expect(cList, hasLength(1));
+        final choice = cList.first as Map<String, dynamic>;
+        expect(choice['index'], 0);
+        expect(choice['logprobs'], isNull);
+        final chunkText = choice['text']?.toString() ?? '';
+        accumulated.write(chunkText);
+        lastText = chunkText;
+        lastFinishReason = choice['finish_reason']?.toString();
+        chunkCount++;
+      }
+      expect(chunkCount, greaterThan(1));
+      expect(accumulated.toString().toLowerCase(), contains('lorem ipsum'));
+      expect(lastText, '');
+      expect(lastFinishReason, 'stop');
+    });
+
+    test('POST /paios/v1/eval captures raw_chunks, committed_text, deleted_tail_text, tool_calls, and multi-turn session_id history persistence', () async {
+      final port = engine.localServerPort;
+      final evalUri = Uri.parse('http://127.0.0.1:$port/paios/v1/eval');
+
+      // 1. Weather/tool prompt triggers tool_calls in trace
+      final toolEval = await _httpPostJson(evalUri, <String, dynamic>{
+        'prompt': 'Check the weather forecast in Kyiv using a tool.',
+        'session_id': 'qa_tool_session',
+        'reset_session': true,
+        'stream_events': false,
+      });
+      expect(toolEval.statusCode, HttpStatus.ok);
+      expect(toolEval.json['session_id'], 'qa_tool_session');
+      expect(toolEval.json['is_demo_mode'], isTrue);
+      expect(toolEval.json['raw_chunks'], isA<List>());
+      expect((toolEval.json['raw_chunks'] as List).isNotEmpty, isTrue);
+      expect(
+        toolEval.json['committed_text']?.toString().toLowerCase(),
+        contains('kyiv'),
+      );
+      expect(toolEval.json['deleted_tail_chars'], 0);
+      expect(toolEval.json['deleted_tail_text'], '');
+      final toolCalls = toolEval.json['tool_calls'] as List<dynamic>;
+      expect(toolCalls, isNotEmpty);
+
+      // 2. Multi-turn session_id persistence across turns
+      final turn1 = await _httpPostJson(evalUri, <String, dynamic>{
+        'prompt': 'First turn in persistent session.',
+        'session_id': 'multi_turn_qa',
+        'reset_session': true,
+      });
+      expect(turn1.statusCode, HttpStatus.ok);
+      final chatKey1 = turn1.json['chat_key']?.toString() ?? '';
+      expect(chatKey1.isNotEmpty, isTrue);
+
+      final turn2 = await _httpPostJson(evalUri, <String, dynamic>{
+        'prompt': 'Second turn in the same persistent session.',
+        'session_id': 'multi_turn_qa',
+        'reset_session': false,
+      });
+      expect(turn2.statusCode, HttpStatus.ok);
+      final chatKey2 = turn2.json['chat_key']?.toString() ?? '';
+      expect(chatKey2, chatKey1);
+
+      final savedChat = engine.chatData.chats[chatKey1] as Map<String, dynamic>;
+      final savedHistory =
+          jsonDecode(savedChat['history'] as String) as List<dynamic>;
+      final userMessages = savedHistory
+          .where((m) => (m as Map)['user'] == 'User')
+          .map((m) => (m as Map)['message']?.toString())
+          .toList();
+      expect(userMessages, contains('First turn in persistent session.'));
+      expect(
+        userMessages,
+        contains('Second turn in the same persistent session.'),
+      );
+    });
+
+    test('PaiosEvalTrace.finalizeCommit computes deleted_tail_chars and deleted_tail_text deterministically', () {
+      final trace = PaiosEvalTrace(
+        prompt: 'Test cutoff detection',
+        sessionId: 'unit',
+        chatKey: '0',
+        modelVersion: 'demo',
+        isDemoMode: true,
+        isNanoV4: true,
+      );
+      const committed = 'First complete sentence is preserved.';
+      const deletedTail = ' Second phrase that got trimmed';
+      trace.finalizeCommit(
+        rawUntrimmed: '$committed$deletedTail',
+        committed: committed,
+        elapsedMs: 250,
+        tokens: 10,
+      );
+      expect(trace.deletedTailText, deletedTail);
+      expect(trace.deletedTailChars, deletedTail.length);
+      expect(trace.tokensPerSec, 40.0);
+    });
+
+    test('extractOpenAiToolCalls balances 1-2 extra or missing trailing braces/brackets', () {
+      const allowed = <String>{'read_project_file'};
+
+      // 1 extra trailing brace (observed live on Pixel 9 Pro gemini-nano-v3)
+      final extraBrace = PaiosLocalAiServer.extractOpenAiToolCalls(
+        '{"tool_calls":[{"name":"read_project_file","arguments":{"path":"pubspec.yaml"}}]}}',
+        allowed,
+      );
+      expect(extraBrace, hasLength(1));
+      expect(extraBrace.first['function']['name'], 'read_project_file');
+      expect(
+        jsonDecode(extraBrace.first['function']['arguments'] as String),
+        <String, dynamic>{'path': 'pubspec.yaml'},
+      );
+
+      // 1 missing closing brace
+      final missingBrace = PaiosLocalAiServer.extractOpenAiToolCalls(
+        '{"tool_calls":[{"name":"read_project_file","arguments":{"path":"pubspec.yaml"}}]',
+        allowed,
+      );
+      expect(missingBrace, hasLength(1));
+      expect(missingBrace.first['function']['name'], 'read_project_file');
+    });
+
+    test('python -m py_compile scripts/paios_eval_runner.py passes with exit code 0', () async {
+      final result = await Process.run(
+        'python',
+        <String>['-m', 'py_compile', 'scripts/paios_eval_runner.py'],
+      );
+      expect(
+        result.exitCode,
+        0,
+        reason: 'py_compile stderr: ${result.stderr}',
+      );
+    });
+  });
+}

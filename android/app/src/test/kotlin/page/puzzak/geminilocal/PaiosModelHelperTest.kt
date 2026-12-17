@@ -289,7 +289,8 @@ class PaiosModelHelperTest {
             )
         )
 
-        // STOP / 0 rescues bounded mid-clause cutoffs on Nano v3 once, and rejects complete answers
+        // STOP / 0 rescues bounded mid-clause cutoffs up to MAX_STOP_CUTOFF_RETRIES (2) on both v3 and v4, and rejects complete answers
+        assertEquals(2, PaiosModelHelper.MAX_STOP_CUTOFF_RETRIES)
         assertTrue(
             PaiosModelHelper.shouldContinuePartialResponse(
                 finishReason = "0",
@@ -300,7 +301,7 @@ class PaiosModelHelperTest {
                 stopCutoffRetryCount = 0
             )
         )
-        assertFalse(
+        assertTrue(
             PaiosModelHelper.shouldContinuePartialResponse(
                 finishReason = "0",
                 partialText = "I prioritize your",
@@ -308,6 +309,16 @@ class PaiosModelHelperTest {
                 lastRoundAddedChars = 17,
                 isNanoV4 = false,
                 stopCutoffRetryCount = 1
+            )
+        )
+        assertFalse(
+            PaiosModelHelper.shouldContinuePartialResponse(
+                finishReason = "0",
+                partialText = "I prioritize your",
+                continuationCount = 2,
+                lastRoundAddedChars = 17,
+                isNanoV4 = false,
+                stopCutoffRetryCount = 2
             )
         )
         val paperclipCutoff =
@@ -326,18 +337,28 @@ class PaiosModelHelperTest {
             PaiosModelHelper.shouldContinuePartialResponse(
                 finishReason = "STOP",
                 partialText = paperclipCutoff,
-                continuationCount = 1,
+                continuationCount = 2,
                 lastRoundAddedChars = 40,
                 isNanoV4 = false,
-                stopCutoffRetryCount = 1
+                stopCutoffRetryCount = 2
             )
         )
-        assertFalse(
+        assertTrue(
             PaiosModelHelper.shouldContinuePartialResponse(
                 finishReason = "0",
                 partialText = paperclipCutoff,
                 continuationCount = 0,
                 lastRoundAddedChars = paperclipCutoff.length,
+                isNanoV4 = true,
+                stopCutoffRetryCount = 0
+            )
+        )
+        assertFalse(
+            PaiosModelHelper.shouldContinuePartialResponse(
+                finishReason = "0",
+                partialText = "First sentence ends cleanly. Second readable phrase about tools",
+                continuationCount = 0,
+                lastRoundAddedChars = 63,
                 isNanoV4 = true,
                 stopCutoffRetryCount = 0
             )
@@ -384,13 +405,24 @@ class PaiosModelHelperTest {
                 nullReasonRetryCount = 2
             )
         )
-        assertFalse(
+        assertTrue(
             PaiosModelHelper.shouldContinuePartialResponse(
                 finishReason = null,
                 partialText = "I prioritize your",
                 continuationCount = 0,
                 lastRoundAddedChars = 17,
-                isNanoV4 = true
+                isNanoV4 = true,
+                nullReasonRetryCount = 0
+            )
+        )
+        assertFalse(
+            PaiosModelHelper.shouldContinuePartialResponse(
+                finishReason = null,
+                partialText = "I prioritize your",
+                continuationCount = 2,
+                lastRoundAddedChars = 17,
+                isNanoV4 = true,
+                nullReasonRetryCount = 2
             )
         )
 
@@ -439,15 +471,16 @@ class PaiosModelHelperTest {
             languageCode = "en"
         )
         val sys = spec.instructions!!
-        assertEquals("Continue.", spec.userPrompt)
-        assertTrue(sys.contains("Continue seamlessly from the exact end without repeating."))
+        assertTrue(spec.userPrompt.contains("Continue the text below immediately after the final word"))
+        assertTrue(spec.userPrompt.contains(exactEnd))
+        assertTrue(sys.contains("Continue the answer seamlessly from the exact end without repeating earlier items or restarting your introduction."))
         assertTrue(
             sys.endsWith(
-                "Do NOT prepend an ellipsis (...) or repeat words. Complete the answer concisely without starting new unrelated topics."
+                "Do NOT prepend an ellipsis (...) or repeat earlier sentences."
             )
         )
-        assertFalse(sys.lines().first { it.startsWith("Persona:") }.endsWith("..."))
-        assertFalse(sys.lines().first { it.startsWith("Question:") }.endsWith("...\""))
+        assertFalse(sys.lines().first { it.startsWith("Style:") }.endsWith("..."))
+        assertFalse(sys.lines().first { it.startsWith("Topic:") }.endsWith("...\""))
         assertTrue(sys.contains(exactEnd))
         assertTrue(sys.contains("If 'your' was cut mid-word, complete or rewrite it cleanly without spaces."))
         assertTrue(sys.length < 1400)
@@ -463,7 +496,7 @@ class PaiosModelHelperTest {
         val midWordSys = midWordSpec.instructions!!
         assertTrue(
             midWordSys.contains(
-                "Partial answer tail:\nThe author is Eliezer Yud\nContinue seamlessly from the exact end without repeating. If 'Yud' was cut mid-word, complete or rewrite it cleanly without spaces."
+                "Partial answer tail:\nThe author is Eliezer Yud\nContinue the answer seamlessly from the exact end without repeating earlier items or restarting your introduction. If 'Yud' was cut mid-word, complete or rewrite it cleanly without spaces."
             )
         )
 
@@ -472,7 +505,7 @@ class PaiosModelHelperTest {
             partialText = "The concept of a \"paperclip maximizer\" is a thought experiment that highlights a potential risk with advanced"
         )
         val advancedSys = advancedCutoffSpec.instructions!!
-        assertTrue(advancedSys.contains("highlights a potential risk with advanced\nContinue seamlessly"))
+        assertTrue(advancedSys.contains("highlights a potential risk with advanced\nContinue the answer seamlessly"))
         assertTrue(advancedSys.contains("If 'advanced' was cut mid-word, complete or rewrite it cleanly without spaces."))
 
         val punctSpec = PaiosModelHelper.buildOverlayContinuationPrompt(
@@ -538,7 +571,7 @@ class PaiosModelHelperTest {
         )
         val sys = spec.instructions!!
         assertTrue(sys.contains("EndOfWikiPayload"))
-        assertFalse(sys.lines().first { it.startsWith("Question:") }.endsWith("...\""))
+        assertFalse(sys.lines().first { it.startsWith("Topic:") }.endsWith("...\""))
     }
 
     @Test
@@ -1303,5 +1336,105 @@ class PaiosModelHelperTest {
         assertTrue(InternalToolsHelper.isInternalTool("paios_info"))
         assertTrue(InternalToolsHelper.isInternalTool("get_paios_info"))
         assertEquals(docsModule, InternalToolsHelper.moduleForTool("about_paios"))
+    }
+
+    @Test
+    fun trimTrailingIncompleteSentence_preservesNumberedListsAndReadableUnpunctuatedPhrases() {
+        val numberedToolList =
+            "1. **query_aicore_documentation** - searches docs\n2. **get_battery_status** - checks battery status"
+        assertEquals(
+            numberedToolList,
+            PaiosModelHelper.trimTrailingIncompleteSentence(numberedToolList)
+        )
+
+        // Even if item 2 ends mid-clause, never cut down to a dangling "2."
+        val numberedMidClause =
+            "1. **query_aicore_documentation** - searches docs\n2. **get_battery_status** - checks for"
+        val trimmedNumbered = PaiosModelHelper.trimTrailingIncompleteSentence(numberedMidClause)
+        assertFalse(trimmedNumbered.trimEnd().endsWith("2."))
+
+        // Readable unpunctuated second phrase must NOT be deleted after the user already read it
+        val readableSecondPhrase =
+            "First sentence ends cleanly. Second readable phrase about tools"
+        assertFalse(PaiosModelHelper.isTruncationHeuristic(readableSecondPhrase))
+        assertEquals(
+            readableSecondPhrase,
+            PaiosModelHelper.trimTrailingIncompleteSentence(readableSecondPhrase)
+        )
+    }
+
+    @Test
+    fun listItemsSharing24CharPrefix_doNotFalseTriggerLoopDetectionOrStutter() {
+        val sharedPrefixList =
+            "1. PAIOS provides tools for weather.\n2. PAIOS provides tools for battery."
+        assertFalse(PaiosModelHelper.hasContinuationStutter(sharedPrefixList))
+        assertEquals(
+            sharedPrefixList,
+            PaiosModelHelper.trimTrailingIncompleteSentence(sharedPrefixList)
+        )
+        assertEquals(
+            sharedPrefixList,
+            PaiosModelHelper.stitchOverlayContinuation(
+                "1. PAIOS provides tools for weather.",
+                "\n2. PAIOS provides tools for battery."
+            )
+        )
+
+        val longerSharedPrefixList =
+            "1. PAIOS provides built-in tools for checking weather in Kyiv.\n2. PAIOS provides built-in tools for checking battery health."
+        assertFalse(PaiosModelHelper.hasContinuationStutter(longerSharedPrefixList))
+        assertEquals(
+            longerSharedPrefixList,
+            PaiosModelHelper.trimTrailingIncompleteSentence(longerSharedPrefixList)
+        )
+
+        // True verbatim list-item repetition (>= 36 chars, >= 6 words) IS caught
+        val verbatimRepeatedList =
+            "1. PAIOS provides built-in tools for checking live weather forecasts.\n2. PAIOS provides built-in tools for checking live weather forecasts."
+        assertTrue(PaiosModelHelper.hasContinuationStutter(verbatimRepeatedList))
+        assertEquals(
+            "1. PAIOS provides built-in tools for checking live weather forecasts.",
+            PaiosModelHelper.trimTrailingIncompleteSentence(verbatimRepeatedList)
+        )
+    }
+
+    @Test
+    fun buildOverlayContinuationPrompt_preservesToolsSummaryAndAvoidsPaiosSelfIntroTrigger() {
+        val toolsSchema = """
+            ### [AVAILABLE TOOLS]
+            Tools:
+             - query_aicore_documentation (app: "paios"): Search docs
+               args: {query: string}
+             - get_battery_status (app: "paios"): Battery status
+               args: {}
+             - get_alerts (app: "page.puzzak.alerts"): Air raid alerts
+               args: {region?: string}
+        """.trimIndent()
+        val summary = PaiosModelHelper.extractCompactToolsSummary(toolsSchema)
+        assertNotNull(summary)
+        assertTrue(summary!!.contains("paios (query_aicore_documentation, get_battery_status)"))
+        assertTrue(summary.contains("page.puzzak.alerts (get_alerts)"))
+
+        val spec = PaiosModelHelper.buildOverlayContinuationPrompt(
+            originalQuestion = "list all apps that you have tools available from",
+            partialText = "1. PAIOS\n2.",
+            personaAnchor = "You are PAIOS, your on-device assistant, developed by Puzzak.",
+            toolsSummary = summary
+        )
+        val sys = spec.instructions!!
+        assertTrue(sys.contains("Available tools/apps: $summary"))
+        assertTrue(sys.contains("Continue the answer seamlessly from the exact end without repeating earlier items or restarting your introduction."))
+        assertFalse(sys.contains("You are PAIOS"))
+        assertFalse(sys.contains("Persona:"))
+        assertFalse(sys.contains("Finish the unfinished sentence"))
+
+        assertEquals(
+            "Here are the remaining apps.",
+            PaiosModelHelper.stripLeadingAssistantLabel("Assistant: Here are the remaining apps.")
+        )
+        assertEquals(
+            "1. PAIOS\n2. Alerts",
+            PaiosModelHelper.stitchOverlayContinuation("1. PAIOS\n", "Assistant: 2. Alerts")
+        )
     }
 }

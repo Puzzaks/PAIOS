@@ -1,10 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:fluttertoast/fluttertoast.dart';
 import 'package:provider/provider.dart';
-import 'package:m3x_ui/m3x_ui.dart' show MotionBlurContainer;
+import 'package:m3x_ui/m3x_ui.dart'
+    show M3xAdaptiveContentFrame, MotionBlurContainer;
 import '../engine.dart';
+import '../services/toast_service.dart';
 import 'chat.dart';
 import 'settings/chat.dart';
 import 'support/elements.dart';
@@ -33,7 +34,12 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
     return 0;
   }
 
-  void _showChatOptionsSheet(BuildContext context, AIEngine engine, String key, Map chat) {
+  void _showChatOptionsSheet(
+    BuildContext context,
+    AIEngine engine,
+    String key,
+    Map chat,
+  ) {
     showModalBottomSheet<void>(
       context: context,
       barrierLabel: chat["name"],
@@ -51,12 +57,19 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 8,
+                  ),
                   child: Text(
                     () {
                       final raw = chat["name"]?.toString();
-                      if (raw == null || raw.isEmpty) return engine.dict.value("archived_chats");
-                      if (raw == "Still loading") return engine.dict.value("generating_title");
+                      if (raw == null || raw.isEmpty) {
+                        return engine.dict.value("archived_chats");
+                      }
+                      if (raw == "Still loading") {
+                        return engine.dict.value("generating_title");
+                      }
                       return raw;
                     }(),
                     style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(
@@ -73,10 +86,10 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                     action: () async {
                       Navigator.pop(sheetContext);
                       await engine.chatData.unarchiveChat(key);
-                      Fluttertoast.showToast(
-                        msg: engine.dict.value("chat_unarchived"),
-                        toastLength: Toast.LENGTH_SHORT,
-                        fontSize: 16.0,
+                      if (!mounted) return;
+                      await showAppToast(
+                        engine.dict.value("chat_unarchived"),
+                        context: this.context,
                       );
                       if (mounted) setState(() {});
                     },
@@ -88,7 +101,8 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                       Navigator.pop(sheetContext);
                       engine.currentChat = key;
                       engine.context = jsonDecode(chat["history"] ?? "[]");
-                      engine.contextSize = int.tryParse(chat["tokens"]?.toString() ?? "0") ?? 0;
+                      engine.contextSize =
+                          int.tryParse(chat["tokens"]?.toString() ?? "0") ?? 0;
                       showModalBottomSheet<void>(
                         context: context,
                         barrierLabel: chat["name"],
@@ -104,19 +118,18 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                     title: engine.dict.value("delete_chat"),
                     subtitle: engine.dict.value("delete_chat_desc"),
                     action: () {
-                      Fluttertoast.showToast(
-                        msg: engine.dict.value("long_tap_delete"),
-                        toastLength: Toast.LENGTH_SHORT,
-                        fontSize: 16.0,
+                      showAppToast(
+                        engine.dict.value("long_tap_delete"),
+                        context: context,
                       );
                     },
                     longAction: () async {
                       Navigator.pop(sheetContext);
                       await engine.chatData.deleteChat(key);
-                      Fluttertoast.showToast(
-                        msg: engine.dict.value("chat_deleted"),
-                        toastLength: Toast.LENGTH_SHORT,
-                        fontSize: 16.0,
+                      if (!mounted) return;
+                      await showAppToast(
+                        engine.dict.value("chat_deleted"),
+                        context: this.context,
                       );
                       if (mounted) setState(() {});
                     },
@@ -150,10 +163,13 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
               .where((k) => k != "testing" && k != "0")
               .where((key) {
                 final chat = engine.chats[key];
-                final isPinned = chat is Map && (chat["pinned"] ?? false) == true;
-                final isArchived = chat is Map && (chat["isArchived"] ?? false) == true;
+                final isPinned =
+                    chat is Map && (chat["pinned"] ?? false) == true;
+                final isArchived =
+                    chat is Map && (chat["isArchived"] ?? false) == true;
                 return !isPinned && isArchived;
               })
+              .map((k) => k.toString())
               .toList()
             ..sort((a, b) => getChatUpdated(b).compareTo(getChatUpdated(a)));
 
@@ -176,7 +192,8 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                     Text(
                       engine.dict.value("unarchive_chat"),
                       style: TextStyle(
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
+                        color:
+                            Theme.of(context).colorScheme.onPrimaryContainer,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -185,11 +202,12 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
               ),
               confirmDismiss: (direction) async {
                 await engine.chatData.unarchiveChat(key);
-                Fluttertoast.showToast(
-                  msg: engine.dict.value("chat_unarchived"),
-                  toastLength: Toast.LENGTH_SHORT,
-                  fontSize: 16.0,
-                );
+                if (mounted) {
+                  await showAppToast(
+                    engine.dict.value("chat_unarchived"),
+                    context: this.context,
+                  );
+                }
                 return true;
               },
               child: CardContents.doubleTap(
@@ -203,19 +221,15 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                   }
                   return rawName;
                 })(),
-                subtitle: "${engine.dict.value("updated")} ${formatTimeAgo(chat["updated"], engine.dict)}, ${engine.dict.value("messages")}: ${_chatMessageCount(chat)}",
+                subtitle:
+                    "${engine.dict.value("updated")} ${formatTimeAgo(chat["updated"], engine.dict)}, ${engine.dict.value("messages")}: ${_chatMessageCount(chat)}",
                 action: () async {
-                  if (!engine.isLoading) {
-                    engine.prompt.text = "";
-                    engine.responseText = "";
-                  }
-                  engine.contextSize = int.tryParse(chat["tokens"]?.toString() ?? "0") ?? 0;
-                  engine.context = jsonDecode(chat["history"] ?? "[]");
-                  engine.currentChat = key;
+                  await engine.selectChat(key);
+                  if (!context.mounted) return;
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (context) => ChatPage(),
+                      builder: (context) => const ChatPage(),
                       settings: const RouteSettings(name: 'ChatPage'),
                     ),
                   );
@@ -243,7 +257,12 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                   title: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(engine.dict.value("archived_chats")),
+                      Flexible(
+                        child: Text(
+                          engine.dict.value("archived_chats"),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                       Padding(
                         padding: const EdgeInsets.symmetric(
                           vertical: 50,
@@ -254,8 +273,10 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                             archivedChatKeys.length.toString(),
                           ),
                           visualDensity: VisualDensity.compact,
-                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          backgroundColor:
+                              Theme.of(context).colorScheme.primaryContainer,
                           surfaceTintColor: Colors.transparent,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
@@ -270,54 +291,69 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                 ),
                 SliverToBoxAdapter(
                   child: MotionBlurContainer(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (archivedChatKeys.isNotEmpty) ...[
-                          Category.settings(
-                            title: engine.dict.value("archived_chats"),
-                            context: context,
-                          ),
-                          cards.cardGroup(
-                            archivedChatKeys.map((key) {
-                              Map chat = engine.chats[key] ?? {
-                                "name": engine.dict.value("new_chat"),
-                                "tokens": "0",
-                                "history": "[]",
-                                "created": DateTime.now().millisecondsSinceEpoch.toString(),
-                                "updated": DateTime.now().millisecondsSinceEpoch.toString(),
-                              };
-                              return chatCard(chat, key);
-                            }).toList(),
-                          ),
-                        ] else ...[
-                          const SizedBox(height: 48),
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 32),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.archive_outlined,
-                                    size: 64,
-                                    color: Theme.of(context).colorScheme.outline,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    engine.dict.value("no_archived_chats"),
-                                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                        ),
-                                    textAlign: TextAlign.center,
-                                  ),
-                                ],
+                    child: M3xAdaptiveContentFrame(
+                      maxWidth: 820,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (archivedChatKeys.isNotEmpty) ...[
+                            Category.settings(
+                              title: engine.dict.value("archived_chats"),
+                              context: context,
+                            ),
+                            cards.cardGroup(
+                              archivedChatKeys.map((key) {
+                                Map chat = engine.chats[key] ??
+                                    {
+                                      "name": engine.dict.value("new_chat"),
+                                      "tokens": "0",
+                                      "history": "[]",
+                                      "created": DateTime.now()
+                                          .millisecondsSinceEpoch
+                                          .toString(),
+                                      "updated": DateTime.now()
+                                          .millisecondsSinceEpoch
+                                          .toString(),
+                                    };
+                                return chatCard(chat, key);
+                              }).toList(),
+                            ),
+                          ] else ...[
+                            const SizedBox(height: 48),
+                            Center(
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 32),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.archive_outlined,
+                                      size: 64,
+                                      color:
+                                          Theme.of(context).colorScheme.outline,
+                                    ),
+                                    const SizedBox(height: 16),
+                                    Text(
+                                      engine.dict.value("no_archived_chats"),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
+                          ],
+                          const SizedBox(height: 75),
                         ],
-                        const SizedBox(height: 75),
-                      ],
+                      ),
                     ),
                   ),
                 ),
