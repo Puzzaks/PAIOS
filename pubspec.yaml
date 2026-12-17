@@ -2,7 +2,7 @@ name: geminilocal
 description: "Local AI, on-device client"
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.9.0+26121711
+version: 1.9.0+26121712
 
 environment:
   sdk: ^3.9.2
@@ -14,7 +14,7 @@ dependencies:
   m3x_ui: ^0.1.3
   m3x_dict: ^0.0.4
   m3x_core: ^0.0.3
-  m3x_chat: ^0.2.5
+  m3x_chat: ^0.2.6
   m3x_mesh: ^1.1.8
   provider: ^6.0.5
   dynamic_color: ^1.6.9
@@ -47,10 +47,6 @@ dev_dependencies:
     sdk: flutter
 
   flutter_lints: ^5.0.0
-
-dependency_overrides:
-  m3x_chat:
-    path: ../m3x/packages/m3x_chat
 
 flutter:
 
