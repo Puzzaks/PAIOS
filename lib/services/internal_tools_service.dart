@@ -113,7 +113,7 @@ class InternalToolsService {
           name: 'query_aicore_documentation',
           moduleId: moduleDocs,
           description:
-              'Searches official PAIOS, Google ML Kit GenAI, and AICore documentation for "who are you?", "tell me about yourself", PAIOS features, extensions, system assistant overlay, model variants, supported devices, token limits, system prompt guidelines, error codes (-101, -100, BUSY, BACKGROUND_USE_BLOCKED), and multimodal vision specs.',
+              'Searches official PAIOS, AICore, and Gemini Nano technical documentation. Never call for facts the user told you in chat history.',
           requiresInternet: false,
           parameters: {
             'type': 'object',

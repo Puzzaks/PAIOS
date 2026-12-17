@@ -3,7 +3,6 @@
   <component name="ProjectModuleManager">
     <modules>
       <module fileurl="file://$PROJECT_DIR$/geminilocal.iml" filepath="$PROJECT_DIR$/geminilocal.iml" />
-      <module fileurl="file://$PROJECT_DIR$/android/geminilocal_android.iml" filepath="$PROJECT_DIR$/android/geminilocal_android.iml" />
     </modules>
   </component>
 </project>

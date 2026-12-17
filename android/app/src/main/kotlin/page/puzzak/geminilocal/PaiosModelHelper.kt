@@ -45,6 +45,7 @@ object PaiosModelHelper {
     const val PREF_FAST = "fast"
     const val PREF_FULL = "full"
     const val MAX_SYSTEM_INSTRUCTION_WORDS = 140
+    const val DEFAULT_MAX_OUTPUT_TOKENS = 256
     const val MAX_OVERLAY_CONTINUATIONS = 6
     const val MAX_TOOL_JSON_CONTINUATIONS = 2
     const val MAX_OVERLAY_ACCUMULATED_CHARS = 12000
@@ -52,9 +53,11 @@ object PaiosModelHelper {
     const val MAX_CONTINUATION_OVERLAP_CHARS = 240
     const val MID_WORD_BACKOFF_MAX_CHARS = 28
     const val SCREEN_CONTEXT_TTL_TURNS = 3
-    const val MAX_STOP_CUTOFF_RETRIES = 1
-    const val MAX_STOP_CUTOFF_RESCUE_CHARS = 1800
-    private const val MIN_EARLIER_LOOP_REPEAT_CHARS = 24
+    const val MAX_STOP_CUTOFF_RETRIES = 2
+    const val MAX_STOP_CUTOFF_RESCUE_CHARS = 2400
+    private const val MIN_EARLIER_LOOP_REPEAT_CHARS = 40
+    private const val MIN_EARLIER_LOOP_REPEAT_WORDS = 6
+    private const val MIN_LIST_ITEM_REPEAT_CHARS = 36
     private const val MIN_COMPLETE_PREFIX_FOR_TRIM_CHARS = 25
 
     val inferenceMutex = Mutex()
@@ -63,11 +66,12 @@ object PaiosModelHelper {
     var overlayActiveFlag: Boolean = false
 
     private val BUSY_ERROR_CODE_REGEX = Regex("""(?:\[\s*|\b)(?:Error(?:\s*code)?|ErrorCode|code)\s*[:=]?\s*(?<![-\d])9\b""", RegexOption.IGNORE_CASE)
-    private val NON_PROSE_TAIL_LINE_REGEX = Regex("""^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+|\||```|\{|\[|<ctrl)""")
     private val CONTINUATION_DUPLICATE_FENCE_REGEX = Regex("""^```[a-zA-Z0-9]*\r?\n?""")
     private val SENTENCE_BOUNDARY_AFTER_PUNCT_REGEX = Regex("""[.!?。！？]["”’'\)\]\*_]*\s+""")
     private val SENTENCE_END_BEFORE_WHITESPACE_REGEX = Regex("""[.!?。！？]["”’'\)\]\*_]*(?=\s+\S)""")
-    private val LIST_NUMBER_BEFORE_PERIOD_REGEX = Regex("""(?:^|\n)\s*\d+\.$""")
+    private val LIST_NUMBER_BEFORE_PERIOD_REGEX = Regex("""(?:^|\r?\n)\s*(?:[-*+]\s+|#{1,6}\s+)?[*_]*\d+\.[*_]*$""")
+    private val LIST_ITEM_LINE_PREFIX_REGEX = Regex("""^\s*(?:[-*+]|\d+[.)])\s+""")
+    private val TOOL_SPEC_LINE_REGEX = Regex("""^\s*-\s+([a-zA-Z0-9_.:-]+)\s*(?:\(app:\s*"([^"]+)"\))?\s*:""")
     private val LEADING_CONTINUATION_ELLIPSIS_REGEX = Regex("""^(?:\s*(?:…+|\.{2,}|\.(?:\s+\.){1,}))+\s*""")
     private val TRAILING_CONTINUATION_ELLIPSIS_REGEX = Regex("""(?:\s*(?:…+|\.{2,}|\.(?:\s+\.){1,}))+\s*$""")
     private val CONTRACTION_TRAILING_APOSTROPHE_REGEX = Regex("""[A-Za-z0-9]['’]$""")
@@ -78,7 +82,7 @@ object PaiosModelHelper {
     private val MARKDOWN_JSON_BLOCK_REGEX = Regex("""```(?:json)?\s*([\s\S]*?)\s*(?:```|$)""", RegexOption.IGNORE_CASE)
     private val JSON_FENCE_OPEN_BRACE_REGEX = Regex("""```json\s*\{""", RegexOption.IGNORE_CASE)
     private val TOOL_DRAFT_HINT_REGEX = Regex(
-        """(?:["']action["']\s*:\s*["']tool(?:\\?_)?call["']|["'](?:tool|method)["']\s*:|\{\s*["'](?:action|tool|method)["'])""",
+        """(?:["']action["']\s*:\s*["']tool(?:\\?_)?call["']|["'](?:tool|method|function|tool_calls)["']\s*:|\{\s*["'](?:action|tool|method|function|tool_calls)["'])""",
         RegexOption.IGNORE_CASE
     )
     private val NAME_DRAFT_KEY_REGEX = Regex("""["']name["']\s*:""", RegexOption.IGNORE_CASE)
@@ -100,7 +104,7 @@ object PaiosModelHelper {
     )
     private val CONTROL_TOOL_STRIP_TAIL_REGEX = Regex("""<ctrl\d+>call:[\s\S]*$""")
     private val CONTROL_TAG_REGEX = Regex("""<ctrl\d+>""")
-    private val LEADING_PAIOS_PREFIX_REGEX = Regex("""^\s*PAIOS:\s*""", RegexOption.IGNORE_CASE)
+    private val LEADING_PAIOS_PREFIX_REGEX = Regex("""^\s*(?:PAIOS|Assistant):\s*""", RegexOption.IGNORE_CASE)
     private val JSON_DRAFT_TOOL_START_REGEX = Regex(
         """^\{\s*["'](?:tool|name|method|action)["']\s*:""",
         RegexOption.IGNORE_CASE
@@ -653,7 +657,9 @@ object PaiosModelHelper {
 
         val configure: GenerateContentRequest.Builder.() -> Unit = {
             if (maxTokens != null && maxTokens > 0) {
-                maxOutputTokens = maxTokens
+                maxOutputTokens = maxTokens.coerceIn(1, DEFAULT_MAX_OUTPUT_TOKENS)
+            } else {
+                maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS
             }
             if (temperature != null) {
                 this.temperature = temperature
@@ -1035,28 +1041,6 @@ object PaiosModelHelper {
             (word.length >= 7 && (word.endsWith("able") || word.endsWith("ible")))
     }
 
-    private fun isUnpunctuatedProseTail(tailSegment: String, minWords: Int): Boolean {
-        val tail = tailSegment.trim()
-        if (tail.isEmpty()) return false
-        if (TRAILING_MARKDOWN_WITH_TERMINAL_REGEX.containsMatchIn(tail) ||
-            TERMINAL_PUNCTUATION_REGEX.containsMatchIn(tail)
-        ) {
-            return false
-        }
-        if (tail.contains("```") || tail.startsWith("{") || tail.startsWith("[")) {
-            return false
-        }
-        val nonBlankLines = tail.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        if (nonBlankLines.isEmpty()) return false
-        if (nonBlankLines.any { NON_PROSE_TAIL_LINE_REGEX.containsMatchIn(it) }) {
-            return false
-        }
-        val words = tail.split(WHITESPACE_SPLIT_REGEX).filter { tok ->
-            tok.any { it.isLetterOrDigit() }
-        }
-        return words.size >= minWords
-    }
-
     fun isTruncationHeuristic(text: String, finishReasonRaw: Any? = null): Boolean {
         val trimmed = text.trimEnd()
         if (trimmed.isEmpty()) return false
@@ -1116,17 +1100,6 @@ object PaiosModelHelper {
         if (PRE_MODIFIER_TRIGGERS.contains(prevWord) && isLikelyTrailingModifier(lastWord)) {
             return true
         }
-
-        val lastPriorMatch = SENTENCE_END_BEFORE_WHITESPACE_REGEX.findAll(trimmed).lastOrNull { match ->
-            val prefix = trimmed.substring(0, match.range.last + 1).trimEnd()
-            prefix.length >= 2 && !LIST_NUMBER_BEFORE_PERIOD_REGEX.containsMatchIn(prefix)
-        }
-        if (lastPriorMatch != null) {
-            val tailSegment = trimmed.substring(lastPriorMatch.range.last + 1).trim()
-            if (isUnpunctuatedProseTail(tailSegment, minWords = 4)) {
-                return true
-            }
-        }
         return false
     }
 
@@ -1146,35 +1119,128 @@ object PaiosModelHelper {
         return alnumCount >= 6 && distinctChars.size >= 4
     }
 
+    private fun countWords(text: String): Int =
+        text.trim().split(WHITESPACE_SPLIT_REGEX).count { tok ->
+            tok.any { it.isLetterOrDigit() }
+        }
+
+    private fun containsVerbatimAtBoundary(haystack: String, needle: String): Boolean {
+        if (needle.isEmpty() || haystack.length < needle.length) return false
+        var idx = haystack.indexOf(needle, ignoreCase = true)
+        while (idx >= 0) {
+            val boundaryBefore = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
+            val endIdx = idx + needle.length
+            val boundaryAfter = endIdx == haystack.length || !haystack[endIdx].isLetterOrDigit()
+            if (boundaryBefore && boundaryAfter) {
+                return true
+            }
+            idx = haystack.indexOf(needle, idx + 1, ignoreCase = true)
+        }
+        return false
+    }
+
     private fun findTrailingEarlierSentenceRepeatCutIndex(text: String): Int {
         val trimmed = text.trimEnd()
-        if (trimmed.length < MIN_EARLIER_LOOP_REPEAT_CHARS * 2) return -1
-        for (match in SENTENCE_BOUNDARY_AFTER_PUNCT_REGEX.findAll(trimmed)) {
-            val clauseStart = match.range.last + 1
-            if (clauseStart >= trimmed.length) continue
-            val prefixWithSpace = trimmed.substring(0, clauseStart)
-            val sentenceEndIdx = prefixWithSpace.trimEnd().length
-            if (sentenceEndIdx < MIN_EARLIER_LOOP_REPEAT_CHARS) continue
+        if (trimmed.length < MIN_LIST_ITEM_REPEAT_CHARS * 2) return -1
 
-            val trailingClause = trimmed.substring(clauseStart).trim()
-            if (trailingClause.length < MIN_EARLIER_LOOP_REPEAT_CHARS) continue
-            val minSeed = trailingClause.substring(0, MIN_EARLIER_LOOP_REPEAT_CHARS)
-            if (!isMeaningfulClauseForStutter(minSeed)) continue
-
-            var seedIdx = prefixWithSpace.indexOf(minSeed, ignoreCase = true)
-            while (seedIdx >= 0) {
-                val atBoundary = seedIdx == 0 || !prefixWithSpace[seedIdx - 1].isLetterOrDigit()
-                if (atBoundary) {
-                    return sentenceEndIdx
+        // 1. Inspect the final non-blank line if it is a list item: never false-trigger on shared
+        // list prefixes (e.g. "1. PAIOS provides tools for ..." / "2. PAIOS provides tools for ...");
+        // only cut when the ENTIRE list item body (>= 36 chars, >= 6 words) is repeated verbatim.
+        val lastNewlineIdx = trimmed.lastIndexOf('\n')
+        if (lastNewlineIdx >= 0) {
+            val lastLine = trimmed.substring(lastNewlineIdx + 1).trim()
+            if (LIST_ITEM_LINE_PREFIX_REGEX.containsMatchIn(lastLine)) {
+                val itemBody = lastLine.replaceFirst(LIST_ITEM_LINE_PREFIX_REGEX, "").trim()
+                if (itemBody.length >= MIN_LIST_ITEM_REPEAT_CHARS &&
+                    countWords(itemBody) >= MIN_EARLIER_LOOP_REPEAT_WORDS &&
+                    isMeaningfulClauseForStutter(itemBody)
+                ) {
+                    val earlierPrefix = trimmed.substring(0, lastNewlineIdx)
+                    if (containsVerbatimAtBoundary(earlierPrefix, itemBody)) {
+                        return earlierPrefix.trimEnd().length
+                    }
                 }
-                seedIdx = prefixWithSpace.indexOf(minSeed, seedIdx + 1, ignoreCase = true)
+                return -1
             }
+        }
+
+        // 2. For prose, inspect ONLY the final trailing sentence/clause after the last sentence boundary.
+        val lastMatch = SENTENCE_BOUNDARY_AFTER_PUNCT_REGEX.findAll(trimmed).lastOrNull { match ->
+            val prefix = trimmed.substring(0, match.range.last + 1).trimEnd()
+            prefix.length >= MIN_COMPLETE_PREFIX_FOR_TRIM_CHARS &&
+                !LIST_NUMBER_BEFORE_PERIOD_REGEX.containsMatchIn(prefix)
+        } ?: return -1
+
+        val clauseStart = lastMatch.range.last + 1
+        if (clauseStart >= trimmed.length) return -1
+        val prefixWithSpace = trimmed.substring(0, clauseStart)
+        val sentenceEndIdx = prefixWithSpace.trimEnd().length
+        if (sentenceEndIdx < MIN_EARLIER_LOOP_REPEAT_CHARS) return -1
+
+        val trailingClause = trimmed.substring(clauseStart).trim()
+        if (LIST_ITEM_LINE_PREFIX_REGEX.containsMatchIn(trailingClause)) {
+            val itemBody = trailingClause.replaceFirst(LIST_ITEM_LINE_PREFIX_REGEX, "").trim()
+            if (itemBody.length >= MIN_LIST_ITEM_REPEAT_CHARS &&
+                countWords(itemBody) >= MIN_EARLIER_LOOP_REPEAT_WORDS &&
+                isMeaningfulClauseForStutter(itemBody) &&
+                containsVerbatimAtBoundary(prefixWithSpace, itemBody)
+            ) {
+                return sentenceEndIdx
+            }
+            return -1
+        }
+
+        val trailingWords = countWords(trailingClause)
+        if (trailingClause.length >= MIN_EARLIER_LOOP_REPEAT_CHARS &&
+            trailingWords >= MIN_EARLIER_LOOP_REPEAT_WORDS
+        ) {
+            val minSeed = trailingClause.substring(0, MIN_EARLIER_LOOP_REPEAT_CHARS)
+            if (isMeaningfulClauseForStutter(minSeed)) {
+                var seedIdx = prefixWithSpace.indexOf(minSeed, ignoreCase = true)
+                while (seedIdx >= 0) {
+                    val atBoundary = seedIdx == 0 || !prefixWithSpace[seedIdx - 1].isLetterOrDigit()
+                    if (atBoundary) {
+                        var matchLen = MIN_EARLIER_LOOP_REPEAT_CHARS
+                        while (seedIdx + matchLen < prefixWithSpace.length &&
+                            matchLen < trailingClause.length &&
+                            prefixWithSpace[seedIdx + matchLen].equals(trailingClause[matchLen], ignoreCase = true)
+                        ) {
+                            matchLen++
+                        }
+                        val matched = trailingClause.substring(0, matchLen).trimEnd()
+                        if (matched.length >= MIN_EARLIER_LOOP_REPEAT_CHARS &&
+                            countWords(matched) >= MIN_EARLIER_LOOP_REPEAT_WORDS
+                        ) {
+                            return sentenceEndIdx
+                        }
+                    }
+                    seedIdx = prefixWithSpace.indexOf(minSeed, seedIdx + 1, ignoreCase = true)
+                }
+            }
+        } else if (trailingClause.length >= 24 &&
+            trailingWords >= 4 &&
+            isMeaningfulClauseForStutter(trailingClause) &&
+            containsVerbatimAtBoundary(prefixWithSpace, trailingClause)
+        ) {
+            return sentenceEndIdx
         }
         return -1
     }
 
     private fun stripEarlierRepeatedPrefix(base: String, next: String): String {
         val trimmedNext = next.trimStart()
+        if (LIST_ITEM_LINE_PREFIX_REGEX.containsMatchIn(trimmedNext)) {
+            val firstLine = trimmedNext.lineSequence().firstOrNull()?.trim().orEmpty()
+            val itemBody = firstLine.replaceFirst(LIST_ITEM_LINE_PREFIX_REGEX, "").trim()
+            if (itemBody.length >= MIN_LIST_ITEM_REPEAT_CHARS &&
+                countWords(itemBody) >= MIN_EARLIER_LOOP_REPEAT_WORDS &&
+                isMeaningfulClauseForStutter(itemBody) &&
+                containsVerbatimAtBoundary(base, itemBody)
+            ) {
+                return trimmedNext.substring(firstLine.length).trimStart()
+            }
+            return next
+        }
         if (trimmedNext.length < MIN_EARLIER_LOOP_REPEAT_CHARS ||
             base.length < MIN_EARLIER_LOOP_REPEAT_CHARS
         ) {
@@ -1212,6 +1278,11 @@ object PaiosModelHelper {
 
         if (bestMatchLen < MIN_EARLIER_LOOP_REPEAT_CHARS) return next
         val matchedPrefix = trimmedNext.substring(0, bestMatchLen).trimEnd()
+        if (matchedPrefix.length < MIN_EARLIER_LOOP_REPEAT_CHARS ||
+            countWords(matchedPrefix) < MIN_EARLIER_LOOP_REPEAT_WORDS
+        ) {
+            return next
+        }
         val remainder = trimmedNext.substring(bestMatchLen).trimStart()
         if (remainder.isEmpty()) {
             return ""
@@ -1237,29 +1308,19 @@ object PaiosModelHelper {
         val repeatedCutIdx = findTrailingEarlierSentenceRepeatCutIndex(trimmed)
         if (repeatedCutIdx >= MIN_COMPLETE_PREFIX_FOR_TRIM_CHARS) {
             val deduped = trimmed.substring(0, repeatedCutIdx).trimEnd()
-            if (deduped.length >= MIN_COMPLETE_PREFIX_FOR_TRIM_CHARS && !isTruncationHeuristic(deduped)) {
+            if (deduped.length >= MIN_COMPLETE_PREFIX_FOR_TRIM_CHARS &&
+                !LIST_NUMBER_BEFORE_PERIOD_REGEX.containsMatchIn(deduped) &&
+                !isTruncationHeuristic(deduped)
+            ) {
                 return deduped
             }
         }
 
+        // Only trim unmistakable mid-token / mid-clause cutoffs; never delete readable finished
+        // phrases or list items merely because they lack a trailing period.
+        if (!isTruncationHeuristic(trimmed)) return text
+
         val matches = SENTENCE_END_BEFORE_WHITESPACE_REGEX.findAll(trimmed).toList()
-        val lastCompleteMatch = matches.lastOrNull { match ->
-            val prefix = trimmed.substring(0, match.range.last + 1).trimEnd()
-            prefix.length >= MIN_COMPLETE_PREFIX_FOR_TRIM_CHARS &&
-                !LIST_NUMBER_BEFORE_PERIOD_REGEX.containsMatchIn(prefix)
-        }
-        val hasUnpunctuatedProseTail = if (lastCompleteMatch != null &&
-            !TRAILING_MARKDOWN_WITH_TERMINAL_REGEX.containsMatchIn(trimmed) &&
-            !TERMINAL_PUNCTUATION_REGEX.containsMatchIn(trimmed)
-        ) {
-            val tailSegment = trimmed.substring(lastCompleteMatch.range.last + 1).trim()
-            isUnpunctuatedProseTail(tailSegment, minWords = 3)
-        } else {
-            false
-        }
-
-        if (!isTruncationHeuristic(trimmed) && !hasUnpunctuatedProseTail) return text
-
         for (idx in matches.indices.reversed()) {
             val match = matches[idx]
             val candidatePrefix = trimmed.substring(0, match.range.last + 1).trimEnd()
@@ -1273,11 +1334,11 @@ object PaiosModelHelper {
     }
 
     fun hasContinuationStutter(text: String): Boolean {
-        val normalizedTail = text.trim().replace(MULTI_SPACE_REGEX, " ")
-        if (normalizedTail.length < 36) return false
-        if (findTrailingEarlierSentenceRepeatCutIndex(normalizedTail) > 0) {
+        if (findTrailingEarlierSentenceRepeatCutIndex(text) > 0) {
             return true
         }
+        val normalizedTail = text.trim().replace(MULTI_SPACE_REGEX, " ")
+        if (normalizedTail.length < 36) return false
         val tail = if (normalizedTail.length > 600) {
             normalizedTail.substring(normalizedTail.length - 600)
         } else {
@@ -1362,14 +1423,13 @@ object PaiosModelHelper {
                 return true
             }
             if (normalized == "0" || normalized == "STOP") {
-                return !isNanoV4 &&
-                    stopCutoffRetryCount < MAX_STOP_CUTOFF_RETRIES &&
+                return stopCutoffRetryCount < MAX_STOP_CUTOFF_RETRIES &&
                     partialText.length < MAX_STOP_CUTOFF_RESCUE_CHARS &&
                     isTruncationHeuristic(partialText)
             }
         }
 
-        if (!isNanoV4 && normalized == null && nullReasonRetryCount < 2) {
+        if (normalized == null && nullReasonRetryCount < 2) {
             return isTruncationHeuristic(partialText)
         }
         return false
@@ -1447,6 +1507,34 @@ object PaiosModelHelper {
         return inDoubleQuote
     }
 
+    internal fun isDefaultPaiosSelfIntroPersona(persona: String): Boolean {
+        val normalized = persona.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) return true
+        if (normalized == "you are paios." || normalized == "you are paios") return true
+        return (normalized.contains("you are paios") || normalized.contains("you are %appname%")) &&
+            (normalized.contains("assistant") || normalized.contains("puzzak") || normalized.contains("on-device"))
+    }
+
+    fun extractCompactToolsSummary(meshToolsPrompt: String, maxChars: Int = 550): String? {
+        if (meshToolsPrompt.isBlank()) return null
+        val grouped = LinkedHashMap<String, MutableList<String>>()
+        for (rawLine in meshToolsPrompt.lineSequence()) {
+            val match = TOOL_SPEC_LINE_REGEX.find(rawLine) ?: continue
+            val toolName = match.groupValues[1].trim()
+            if (toolName.isEmpty()) continue
+            val appName = match.groupValues[2].trim().ifEmpty { "paios" }
+            val list = grouped.getOrPut(appName) { mutableListOf() }
+            if (!list.contains(toolName)) {
+                list.add(toolName)
+            }
+        }
+        if (grouped.isEmpty()) return null
+        val formatted = grouped.entries.joinToString("; ") { (app, tools) ->
+            "$app (${tools.joinToString(", ")})"
+        }
+        return boundHeadAtBoundary(formatted, maxChars).takeIf { it.isNotBlank() }
+    }
+
     fun buildOverlayContinuationPrompt(
         originalQuestion: String,
         partialText: String,
@@ -1454,7 +1542,8 @@ object PaiosModelHelper {
         languageCode: String? = null,
         maxTailChars: Int = MAX_CONTINUATION_TAIL_CHARS,
         isJsonDraft: Boolean = false,
-        maxQuestionChars: Int = 220
+        maxQuestionChars: Int = 220,
+        toolsSummary: String? = null
     ): ContinuationPrompt {
         val boundedTail = boundTailAtBoundary(partialText, maxTailChars)
         if (isJsonDraft) {
@@ -1472,8 +1561,16 @@ object PaiosModelHelper {
             return ContinuationPrompt(instructions = sysBlock, userPrompt = "Continue.")
         }
 
-        val boundedPersona = personaAnchor?.let { boundHeadAtBoundary(it, 240) }.orEmpty()
+        val boundedPersona = personaAnchor
+            ?.takeUnless { isDefaultPaiosSelfIntroPersona(it) }
+            ?.let { boundHeadAtBoundary(it, 240) }
+            .orEmpty()
         val boundedQuestion = boundHeadAtBoundary(originalQuestion, maxQuestionChars)
+        val boundedToolsSummary = toolsSummary
+            ?.replace(MULTI_SPACE_REGEX, " ")
+            ?.trim()
+            ?.let { boundHeadAtBoundary(it, 550) }
+            .orEmpty()
         val trailingWordToken = if (boundedTail.isNotEmpty() && boundedTail.last().isLetterOrDigit()) {
             var start = boundedTail.length
             while (start > 0 && !boundedTail[start - 1].isWhitespace()) {
@@ -1488,23 +1585,33 @@ object PaiosModelHelper {
         val sysBlock = buildString {
             append("## [CONTINUATION]\n")
             if (boundedPersona.isNotEmpty()) {
-                append("Persona: $boundedPersona\n")
+                append("Style: $boundedPersona\n")
             }
             if (trimmedLang.isNotEmpty()) {
                 append("Language: $trimmedLang.\n")
             }
+            if (boundedToolsSummary.isNotEmpty()) {
+                append("Available tools/apps: $boundedToolsSummary\n")
+            }
             if (boundedQuestion.isNotEmpty()) {
-                append("Question: \"$boundedQuestion\"\n")
+                val singleLineTopic = boundedQuestion.replace(MULTI_SPACE_REGEX, " ").trim()
+                append("Topic: \"$singleLineTopic\"\n")
             }
             append("Partial answer tail:\n")
             append(boundedTail)
-            append("\nContinue seamlessly from the exact end without repeating.")
+            append("\nContinue the answer seamlessly from the exact end without repeating earlier items or restarting your introduction.")
             if (trailingWordToken != null) {
                 append(" If '$trailingWordToken' was cut mid-word, complete or rewrite it cleanly without spaces.")
             }
-            append(" Do NOT prepend an ellipsis (...) or repeat words. Complete the answer concisely without starting new unrelated topics.")
+            append(" Do NOT prepend an ellipsis (...) or repeat earlier sentences.")
         }
-        return ContinuationPrompt(instructions = sysBlock, userPrompt = "Continue.")
+        val anchorTail = boundTailAtBoundary(boundedTail, 160).trim()
+        val userAnchorPrompt = if (anchorTail.isNotEmpty()) {
+            "Continue the text below immediately after the final word without repeating any part of it:\n\n\"...$anchorTail\""
+        } else {
+            "Continue."
+        }
+        return ContinuationPrompt(instructions = sysBlock, userPrompt = userAnchorPrompt)
     }
 
     private fun countUnclosedJsonBraces(text: String): Int {
@@ -1577,6 +1684,8 @@ object PaiosModelHelper {
         if (existing.isEmpty()) return incoming
 
         var next = stripLeadingContinuationEllipsis(incoming)
+        if (next.isEmpty()) return existing
+        next = stripLeadingAssistantLabel(next)
         if (next.isEmpty()) return existing
 
         val trimmedExistingLeft = existing.trimStart()
@@ -1746,7 +1855,7 @@ object PaiosModelHelper {
 
         for (match in JSON_FENCE_OPEN_BRACE_REGEX.findAll(text)) {
             val braceStart = text.indexOf('{', match.range.first)
-            if (braceStart != -1 && findMatchingBrace(text, braceStart) == -1) {
+            if (braceStart != -1 && findMatchingBrace(text, braceStart) == -1 && TOOL_DRAFT_HINT_REGEX.containsMatchIn(text.substring(braceStart))) {
                 return true
             }
         }

@@ -1,3 +1,4 @@
+// ignore_for_file: annotate_overrides
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,8 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' as md;
 import 'package:flutter/services.dart';
-import 'package:fluttertoast/fluttertoast.dart';
 import 'package:m3x/m3x.dart' hide Dictionary, AnalyticsService, Cards;
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/parts/prompt.dart';
 import 'package:geminilocal/parts/translator.dart';
@@ -23,8 +24,12 @@ import 'package:geminilocal/storage/intro_slide_repository.dart';
 import 'package:geminilocal/storage/migration.dart';
 import 'package:geminilocal/storage/prompt_repository.dart';
 import 'package:geminilocal/storage/resource_repository.dart';
+import 'package:geminilocal/services/demo_ai_service.dart';
 import 'package:geminilocal/services/doc_service.dart';
 import 'package:geminilocal/services/internal_tools_service.dart';
+import 'package:geminilocal/services/local_ai_server.dart';
+import 'package:geminilocal/services/speech_bridge_service.dart';
+import 'package:geminilocal/services/toast_service.dart';
 
 class PaiosModelVariant {
   final String releaseStage;
@@ -218,7 +223,7 @@ class PaiosVariantDownloadState {
   }
 }
 
-class AIEngine with md.ChangeNotifier {
+class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   final gemini = GeminiNano();
   static const MethodChannel _localAiChannel = MethodChannel('flutter_local_ai');
   final toolRegistry = M3xToolRegistry();
@@ -268,7 +273,45 @@ class AIEngine with md.ChangeNotifier {
   bool _lateNetCheckRunning = false;
   bool _lateProgressCheckRunning = false;
   bool _disposed = false;
+  bool _demoModeEnabled = shouldAutoEnableDemoMode;
+  int _demoTurnCounter = 0;
+  StreamSubscription<DemoStreamEvent>? _demoSubscription;
   StreamSubscription<dynamic>? _statusSubscription;
+
+  static bool get _isAndroidPlatform {
+    if (kIsWeb) return false;
+    if (isFlutterTestHost) return true;
+    try {
+      return Platform.isAndroid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Whether PAIOS is running in offline Dummy / Lorem Ipsum Demo Mode.
+  bool get isDemoMode => _demoModeEnabled;
+  final SpeechBridgeService _speechBridge = SpeechBridgeService();
+  StreamSubscription<SpeechBridgeEvent>? _speechSubscription;
+  bool _isSpeechAvailable = false;
+  bool _isVoiceListening = false;
+  bool _isVoiceSpeaking = false;
+  double _voiceRmsDb = 0.0;
+  int? _speakingMessageIndex;
+  bool _lastTurnSubmittedByVoice = false;
+  bool _currentTurnSubmittedViaVoice = false;
+  bool _voiceTtsMutedForTurn = false;
+  final StreamingTtsChunker _streamingTtsChunker = StreamingTtsChunker();
+  int _spokenSentenceCount = 0;
+  int _pendingTtsUtterances = 0;
+  int _ttsGenerationId = 0;
+  Future<void> _ttsSpeakChain = Future<void>.value();
+
+  bool get isSpeechAvailable => _isSpeechAvailable;
+  bool get isVoiceListening => _isVoiceListening;
+  bool get isVoiceSpeaking => _isVoiceSpeaking;
+  double get voiceRmsDb => _voiceRmsDb;
+  int? get speakingMessageIndex => _speakingMessageIndex;
+  bool get lastTurnSubmittedByVoice => _lastTurnSubmittedByVoice;
   String status = "";
   bool isError = false;
 
@@ -287,13 +330,13 @@ class AIEngine with md.ChangeNotifier {
   Uint8List? pendingImageBytes;
   String? pendingImageName;
   static const int maxContinuations = 10;
-  static const int maxProseContinuations = 3;
+  static const int maxProseContinuations = 5;
   static const int maxToolJsonContinuations = 1;
   static const int maxProseSoftStopChars = 1600;
   static const int maxProseHardStopChars = 2400;
   static const int maxContinuationChars = 12000;
   static const int maxNullReasonContinuations = 3;
-  static const int maxStopCutoffContinuations = 1;
+  static const int maxStopCutoffContinuations = 2;
   static const int maxEmptyStreamRetries = 1;
   static const int maxStreamErrorRetries = 3;
   static const Duration _streamUiTickInterval = Duration(milliseconds: 40);
@@ -304,6 +347,7 @@ class AIEngine with md.ChangeNotifier {
   int _continuationCount = 0;    // how many continuations fired (for logging)
   int _nullReasonContinuationCount = 0;
   int _stopCutoffContinuationCount = 0;
+  bool _continuationZeroAddedRetried = false;
   int _emptyStreamRetryCount = 0;
   int _streamGenerationId = 0;   // invalidates stale onDone/onError callbacks across streams
   bool _activeToolHandling = false;
@@ -339,6 +383,490 @@ class AIEngine with md.ChangeNotifier {
   late final PromptRepository promptData;
   late final ResourceRepository resourceData;
   late final IntroSlideRepository introSlideData;
+  late final PaiosLocalAiServer _localAiServer =
+      PaiosLocalAiServer(engine: this);
+  bool _localServerEnabled = kDebugMode && !isFlutterTestHost;
+  bool _localServerAutoDashboard = true;
+  bool _isAppInBackground = false;
+  final List<Completer<bool>> _foregroundWaiters = <Completer<bool>>[];
+  String _lastBroadcastLocale = '';
+  Map<String, dynamic>? _themeSnapshot;
+  VoidCallback? onExternalClientConnected;
+  void Function(String clientLabel)? onBackgroundInferenceBlocked;
+  DateTime? _lastPhoneInteractionAt;
+  String _lastRawUntrimmedText = "";
+  PaiosTurnTraceCollector? _activeTurnTraceCollector;
+
+  void recordPhoneUserInteraction() {
+    _lastPhoneInteractionAt = DateTime.now();
+  }
+
+  bool get isPhoneIdleForAmbientDashboard =>
+      _lastPhoneInteractionAt == null ||
+      DateTime.now().difference(_lastPhoneInteractionAt!) >=
+          const Duration(seconds: 45);
+
+  void _broadcastLocalServerChatUpdated([String? chatId]) {
+    if (!_localAiServer.isRunning) return;
+    _localAiServer.broadcastEvent('chat_updated', <String, dynamic>{
+      'chatId': chatId ?? chatData.currentChat,
+    });
+  }
+
+  /// Compatibility alias for [prompt] text controller.
+  md.TextEditingController get inputController => prompt;
+
+  @override
+  String? get lastImagePath => chatData.lastImagePath;
+
+  @override
+  int? get responseGenerationTimeMs => response.generationTimeMs;
+
+  @override
+  int? get responseTokenCount => response.tokenCount;
+
+  @override
+  bool get isRemoteDisconnected => false;
+
+  @override
+  String? get remoteBaseUrl => null;
+
+  @override
+  Future<void> reconnectRemote() async {}
+
+  PaiosLocalAiServer get localAiServer => _localAiServer;
+  bool get localServerEnabled => _localServerEnabled;
+  bool get localServerAutoDashboard => _localServerAutoDashboard;
+  bool get isAppInBackground => _isAppInBackground;
+  Map<String, dynamic>? get themeSnapshot => _themeSnapshot;
+  bool get localServerRunning => _localAiServer.isRunning;
+  int get localServerPort => _localAiServer.port;
+  bool get localServerAllowLan => _localAiServer.allowLan;
+  int get localServerRequestsServed => _localAiServer.requestsServed;
+  List<String> get localServerUrls => _localAiServer.urls;
+  String? get localServerLastError => _localAiServer.lastError;
+
+  Future<bool> waitForForeground({
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    if (!_isAppInBackground) return true;
+    final completer = Completer<bool>();
+    _foregroundWaiters.add(completer);
+    try {
+      return await completer.future.timeout(
+        timeout,
+        onTimeout: () => false,
+      );
+    } finally {
+      _foregroundWaiters.remove(completer);
+    }
+  }
+
+  void setAppInBackground(bool value) {
+    if (_isAppInBackground == value) return;
+    _isAppInBackground = value;
+    if (!value && _foregroundWaiters.isNotEmpty) {
+      final waiters = List<Completer<bool>>.from(_foregroundWaiters);
+      _foregroundWaiters.clear();
+      for (final waiter in waiters) {
+        if (!waiter.isCompleted) {
+          waiter.complete(true);
+        }
+      }
+    }
+    if (_localAiServer.isRunning) {
+      _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
+        'reason': 'lifecycle',
+        'isBackgrounded': value,
+      });
+    }
+  }
+
+  void notifyRemoteConfigChanged([String reason = 'config']) {
+    if (!_localAiServer.isRunning) return;
+    _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
+      'reason': reason,
+    });
+  }
+
+  void _onDictUpdated() {
+    if (_lastBroadcastLocale.isNotEmpty && dict.locale != _lastBroadcastLocale) {
+      notifyRemoteConfigChanged('locale');
+    }
+    _lastBroadcastLocale = dict.locale;
+    genericRefresh();
+  }
+
+  static String _colorToHex(md.Color color) =>
+      '#${color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase()}';
+
+  void updateThemeSnapshot(md.ColorScheme scheme) {
+    final nextSnapshot = <String, dynamic>{
+      'brightness': scheme.brightness == md.Brightness.dark ? 'dark' : 'light',
+      'primary': _colorToHex(scheme.primary),
+      'onPrimary': _colorToHex(scheme.onPrimary),
+      'primaryContainer': _colorToHex(scheme.primaryContainer),
+      'onPrimaryContainer': _colorToHex(scheme.onPrimaryContainer),
+      'secondary': _colorToHex(scheme.secondary),
+      'onSecondary': _colorToHex(scheme.onSecondary),
+      'secondaryContainer': _colorToHex(scheme.secondaryContainer),
+      'onSecondaryContainer': _colorToHex(scheme.onSecondaryContainer),
+      'tertiary': _colorToHex(scheme.tertiary),
+      'onTertiary': _colorToHex(scheme.onTertiary),
+      'surface': _colorToHex(scheme.surface),
+      'surfaceContainer': _colorToHex(scheme.surfaceContainer),
+      'surfaceContainerHigh': _colorToHex(scheme.surfaceContainerHigh),
+      'onSurface': _colorToHex(scheme.onSurface),
+      'onSurfaceVariant': _colorToHex(scheme.onSurfaceVariant),
+      'outlineVariant': _colorToHex(scheme.outlineVariant),
+      'error': _colorToHex(scheme.error),
+      'onError': _colorToHex(scheme.onError),
+    };
+    final bool changed = !mapEquals(_themeSnapshot, nextSnapshot);
+    _themeSnapshot = nextSnapshot;
+    if (changed && _localAiServer.isRunning) {
+      _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
+        'reason': 'theme',
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> get activePromptToolsForServer =>
+      _collectActivePromptTools()
+          .map(
+            (t) => <String, dynamic>{
+              'app': t.packageName ?? t.app ?? 'paios',
+              'name': t.name,
+              'description': t.description,
+            },
+          )
+          .toList(growable: false);
+
+  void _persistLocalServerSetting(String key, dynamic value) {
+    for (final boxName in const ['settings', 'paios_storage']) {
+      if (Hive.isBoxOpen(boxName)) {
+        unawaited(Hive.box(boxName).put(key, value));
+      }
+    }
+  }
+
+  T? _readLocalServerSetting<T>(String key) {
+    for (final boxName in const ['settings', 'paios_storage']) {
+      if (Hive.isBoxOpen(boxName)) {
+        final box = Hive.box(boxName);
+        if (box.containsKey(key)) {
+          final val = box.get(key);
+          if (val is T) return val;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _initLocalServerFromHive() async {
+    final savedPort = _readLocalServerSetting<int>('local_server_port') ??
+        PaiosLocalAiServer.defaultPort;
+    final savedAllowLan =
+        _readLocalServerSetting<bool>('local_server_allow_lan') ?? false;
+    final savedEnabled = _readLocalServerSetting<bool>('local_server_enabled');
+    _localServerAutoDashboard =
+        _readLocalServerSetting<bool>('local_server_auto_dashboard') ?? true;
+    _localServerEnabled = savedEnabled ?? (kDebugMode && !isFlutterTestHost);
+    await _localAiServer.refreshLanUrls();
+    if (_localServerEnabled && !isFlutterTestHost) {
+      await _localAiServer.start(
+        portOverride: savedPort,
+        allowLanOverride: savedAllowLan,
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLocalServerAutoDashboard(bool value) async {
+    _localServerAutoDashboard = value;
+    _persistLocalServerSetting('local_server_auto_dashboard', value);
+    notifyListeners();
+  }
+
+  Future<void> setLocalServerEnabled(bool enabled) async {
+    _localServerEnabled = enabled;
+    _persistLocalServerSetting('local_server_enabled', enabled);
+    if (enabled) {
+      await _localAiServer.start();
+    } else {
+      await _localAiServer.stop();
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLocalServerAllowLan(bool allowLan) async {
+    _persistLocalServerSetting('local_server_allow_lan', allowLan);
+    await _localAiServer.refreshLanUrls();
+    if (_localServerEnabled || _localAiServer.isRunning) {
+      await _localAiServer.start(allowLanOverride: allowLan);
+    } else {
+      await _localAiServer.start(allowLanOverride: allowLan);
+      await _localAiServer.stop();
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLocalServerPort(int port) async {
+    final normalizedPort = (port >= 0 && port <= 65535)
+        ? port
+        : PaiosLocalAiServer.defaultPort;
+    _persistLocalServerSetting('local_server_port', normalizedPort);
+    if (_localServerEnabled || _localAiServer.isRunning) {
+      await _localAiServer.start(portOverride: normalizedPort);
+    } else {
+      await _localAiServer.start(portOverride: normalizedPort);
+      await _localAiServer.stop();
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshLocalServerUrls() async {
+    await _localAiServer.refreshLanUrls();
+    notifyListeners();
+  }
+
+  /// Builds a concise initial chat title from a user's first message.
+  static String buildInitialChatTitle(String message, {int maxChars = 48}) {
+    final collapsed = message.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (collapsed.isEmpty) return 'New Chat';
+    if (collapsed.length <= maxChars) return collapsed;
+    return '${collapsed.substring(0, maxChars - 1).trimRight()}…';
+  }
+
+  /// Runs a generation turn through the real [generateStream] pipeline and
+  /// captures a complete [PaiosEvalTrace].
+  Future<PaiosEvalTrace> runLocalServerTurn({
+    required String userPrompt,
+    required String sessionId,
+    required String chatKey,
+    bool isWebUiClient = false,
+    bool isNewChat = false,
+    String? imagePath,
+    void Function(PaiosEvalEvent event)? onEvent,
+  }) async {
+    if (isLoading ||
+        isGenerating ||
+        isContinuing ||
+        _isSynthesizing ||
+        _activeToolHandling) {
+      await cancelGeneration();
+    }
+    final bool isWebSession = isWebUiClient || sessionId.startsWith('web_');
+    final existingChat = chatData.chats[chatKey];
+    final existingName =
+        existingChat is Map ? (existingChat['name']?.toString() ?? '') : '';
+    final bool needsWebTitle = isWebSession &&
+        (isNewChat ||
+            existingName.isEmpty ||
+            existingName == 'Still loading' ||
+            existingName.startsWith('Local API ('));
+    if (needsWebTitle && existingChat is Map) {
+      existingChat['name'] = buildInitialChatTitle(userPrompt);
+    }
+
+    final collector = PaiosTurnTraceCollector(
+      trace: PaiosEvalTrace(
+        prompt: userPrompt,
+        sessionId: sessionId,
+        chatKey: chatKey,
+        modelVersion: _getModelVersion(),
+        isDemoMode: isDemoMode,
+        isNanoV4: isNanoV4Active,
+      ),
+      onEvent: onEvent,
+    );
+    _activeTurnTraceCollector = collector;
+    _lastRawUntrimmedText = "";
+    prompt.text = userPrompt;
+    bool loadedServerImage = false;
+    if (imagePath != null && imagePath.trim().isNotEmpty) {
+      try {
+        final imageFile = File(imagePath);
+        if (await imageFile.exists()) {
+          final bytes = await imageFile.readAsBytes();
+          if (bytes.isNotEmpty) {
+            pendingImageBytes = bytes;
+            pendingImageName = imageFile.uri.pathSegments.isNotEmpty
+                ? imageFile.uri.pathSegments.last
+                : 'image.jpg';
+            loadedServerImage = true;
+          }
+        }
+      } catch (_) {}
+    }
+    try {
+      await generateStream();
+      final effectiveChatKey = currentChat != '0' ? currentChat : chatKey;
+      if (!collector.isCompleted &&
+          !isLoading &&
+          !isGenerating &&
+          !isContinuing &&
+          !_isSynthesizing &&
+          !_activeToolHandling) {
+        collector.complete(
+          rawUntrimmedText: _lastRawUntrimmedText.isNotEmpty
+              ? _lastRawUntrimmedText
+              : responseText,
+          committedText: responseText,
+          chatKey: effectiveChatKey,
+          thoughtProcess: currentThoughtChunk,
+          totalTokens: cumulativeTokenCount,
+          error: isError ? (responseText.isNotEmpty ? responseText : status) : null,
+        );
+      }
+      final trace = await collector.future.timeout(
+        const Duration(minutes: 3),
+        onTimeout: () {
+          collector.complete(
+            rawUntrimmedText: _lastRawUntrimmedText.isNotEmpty
+                ? _lastRawUntrimmedText
+                : responseText,
+            committedText: responseText,
+            chatKey: effectiveChatKey,
+            thoughtProcess: currentThoughtChunk,
+            totalTokens: cumulativeTokenCount,
+            error: 'Turn evaluation timed out after 180s',
+          );
+          return collector.trace;
+        },
+      );
+      if (needsWebTitle &&
+          (trace.error == null || trace.error!.isEmpty) &&
+          trace.committedText.trim().isNotEmpty) {
+        final targetChatId =
+            (trace.chatKey.isNotEmpty && trace.chatKey != '0')
+                ? trace.chatKey
+                : effectiveChatKey;
+        unawaited(generateAndSaveChatTitle(targetChatId));
+      }
+      return trace;
+    } finally {
+      if (loadedServerImage) {
+        pendingImageBytes = null;
+        pendingImageName = null;
+      }
+      if (identical(_activeTurnTraceCollector, collector)) {
+        _activeTurnTraceCollector = null;
+      }
+    }
+  }
+
+  /// Standard OpenAI pass-through turn for the Local AI Server (`gemini-nano-*`
+  /// model ids). Bypasses PAIOS tools/mesh/chat persistence entirely: the caller
+  /// supplies the system prompt + flattened transcript. Continuation rounds are
+  /// stitched (tail-anchored, thinking disabled) and [onText] receives the full
+  /// clean stitched text after every update so the server can emit suffix deltas.
+  Future<({String text, String finishReason, int tokenCount, String error})>
+      runOpenAiPassthroughTurn({
+    required String systemPrompt,
+    required String prompt,
+    double? temperature,
+    int? maxTokens,
+    void Function(String fullText)? onText,
+  }) async {
+    if (isLoading || isGenerating || isContinuing || _isSynthesizing || _activeToolHandling) {
+      await cancelGeneration();
+    }
+    final initStatus = await gemini.init(
+      instructions: systemPrompt,
+      releaseStage: config.modelReleaseStage,
+      preference: config.modelPreference,
+    );
+    if (initStatus == null || initStatus.contains('Error')) {
+      return (text: '', finishReason: 'error', tokenCount: 0, error: 'init failed: $initStatus');
+    }
+    String combined = '';
+    String finishReason = '';
+    int tokens = 0;
+    for (int round = 0; round <= maxProseContinuations; round++) {
+      String roundPrompt = prompt;
+      if (round > 0) {
+        final tail = Prompt.boundTailAtBoundary(combined, maxChars: 160).trim();
+        roundPrompt = '$prompt\n\nContinue the answer below immediately after its final word without repeating any part of it:\n\n"...$tail"';
+      }
+      String roundText = '';
+      String roundReason = '';
+      String roundError = '';
+      await for (final AiEvent event in gemini.generateTextEvents(
+        prompt: roundPrompt,
+        config: GenerationConfig(
+          temperature: temperature ?? this.temperature,
+          maxTokens: maxTokens,
+          enableThinking: round == 0 ? effectiveEnableThinking : false,
+        ),
+        stream: true,
+      )) {
+        if (event.response != null) {
+          if (event.response!.text.isNotEmpty) roundText = event.response!.text;
+          final fr = event.response!.finishReason;
+          if (fr != null && fr != 'null' && fr.isNotEmpty) roundReason = fr;
+          if (event.status == AiEventStatus.streaming) {
+            if (round == 0) {
+              if (!_isPotentialLeadingSpeakerPrefix(roundText)) {
+                final cleaned = stripLeadingSpeakerPrefix(roundText);
+                if (cleaned.isNotEmpty) {
+                  onText?.call(cleaned);
+                }
+              }
+            } else {
+              onText?.call(_stitchContinuationWithMeta(combined, roundText).text);
+            }
+          }
+        }
+        if (event.status == AiEventStatus.error) {
+          roundError = event.error ?? 'generation error';
+          break;
+        }
+        if (event.status == AiEventStatus.done) {
+          if (roundReason.isEmpty) roundReason = event.reason ?? '';
+          tokens += event.response?.tokenCount?.toInt() ?? 0;
+          break;
+        }
+      }
+      if (roundError.isNotEmpty) {
+        combined = scrubTrailingPartialMarkdown(combined);
+        return (text: combined, finishReason: 'error', tokenCount: tokens, error: roundError);
+      }
+      final before = combined.replaceAll(RegExp(r'\s+'), '').length;
+      bool loopDetected = false;
+      String stitched;
+      if (round == 0) {
+        stitched = stripLeadingSpeakerPrefix(roundText);
+      } else {
+        final stitchMeta = _stitchContinuationWithMeta(combined, roundText);
+        stitched = stitchMeta.text;
+        loopDetected = stitchMeta.trimmedLoop;
+      }
+      final stutterCheck = detectAndTrimStutterLoop(stitched);
+      if (stutterCheck.detected) {
+        stitched = stutterCheck.text;
+        loopDetected = true;
+      }
+      final added = stitched.replaceAll(RegExp(r'\s+'), '').length - before;
+      combined = stitched;
+      finishReason = roundReason;
+      onText?.call(combined);
+      if (maxTokens != null) break; // client asked for an explicit cap
+      if (loopDetected) break;
+      final more = _shouldContinueOnDone(
+        roundReason,
+        combined,
+        lastRoundAddedNonWs: added,
+        continuationCountOverride: round,
+        nullReasonCountOverride: 0,
+        stopCutoffCountOverride: round,
+        isSynthesisOverride: false,
+      );
+      if (!more) break;
+    }
+    combined = scrubTrailingPartialMarkdown(combined);
+    return (text: combined, finishReason: finishReason, tokenCount: tokens, error: '');
+  }
 
   AIEngine() {
     config = AppConfig(notifyEngine: genericRefresh);
@@ -365,12 +893,19 @@ class AIEngine with md.ChangeNotifier {
   set addCurrentTimeToRequests(bool value) => config.addCurrentTimeToRequests = value;
   bool get shareLocale => config.shareLocale;
   set shareLocale(bool value) => config.shareLocale = value;
-  bool get errorRetry => config.errorRetry;
-  set errorRetry(bool value) => config.errorRetry = value;
+  bool get errorRetry => true;
+  set errorRetry(bool value) => config.errorRetry = true;
+  void setErrorRetry(bool value) {
+    config.errorRetry = true;
+  }
   bool get ignoreInstructions => config.ignoreInstructions;
   set ignoreInstructions(bool value) => config.ignoreInstructions = value;
   bool get downsampleImages => config.downsampleImages;
-  set downsampleImages(bool value) => config.downsampleImages = value;
+  set downsampleImages(bool value) {
+    if (config.downsampleImages == value) return;
+    config.downsampleImages = value;
+    notifyRemoteConfigChanged('downsample_images');
+  }
   bool get enableMesh => config.enableMesh;
   set enableMesh(bool value) {
     config.enableMesh = value;
@@ -522,6 +1057,7 @@ class AIEngine with md.ChangeNotifier {
   }
 
   Future<bool> isPackageInstalled(String pkg) async {
+    if (!_isAndroidPlatform || isDemoMode) return false;
     final canon = canonicalExtensionId(pkg);
     try {
       final isInst = await meshClient.isPackageInstalled(canon);
@@ -670,6 +1206,7 @@ class AIEngine with md.ChangeNotifier {
       modelInfo.isNotEmpty || modelDownloadLog.isNotEmpty || isInitialized;
 
   bool get isAiCoreKnownUnavailable {
+    if (isDemoMode) return false;
     if (!_hasInitializationProbed) return false;
     if (hasAnySupportedModel) return false;
     if (_isRawModelInfoUnavailable) return true;
@@ -785,13 +1322,162 @@ class AIEngine with md.ChangeNotifier {
   }
 
   Future<void> _showToast(String msg) async {
-    try {
-      await Fluttertoast.showToast(
-        msg: msg,
-        toastLength: Toast.LENGTH_SHORT,
-        fontSize: 16.0,
-      ).timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    await showAppToast(msg);
+  }
+
+  Future<void> _seedDemoChatsIfNeeded({bool force = false}) async {
+    if (!force && chatData.chats.isNotEmpty) return;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      final alreadySeeded = box.get('demo_chats_seeded', defaultValue: false) == true;
+      if (!force && alreadySeeded) return;
+    }
+    final seeded = PaiosDemoService.buildDemoSeedChats();
+    chatData.chats = Map<String, dynamic>.from(seeded);
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put('chats', jsonEncode(chatData.chats));
+      await box.put('demo_chats_seeded', true);
+    }
+    await log(
+      "demo",
+      "info",
+      "Seeded ${seeded.length} demo showcase conversations",
+      sendRemote: false,
+    );
+  }
+
+  /// Returns `true` when an unsupported Android device (e.g. Pixelbook ARC++ or
+  /// non-AICore tablet/emulator) running a debug build should automatically fall
+  /// back to offline Demo Mode after probing native AICore.
+  static bool shouldAutoEnableUnsupportedDebugDemo({
+    required bool isDebugMode,
+    required bool isTestHost,
+    required bool isAlreadyDemoMode,
+    required bool hasExplicitDemoPreference,
+    required bool isAvailable,
+    required bool hasAnySupportedModel,
+  }) {
+    if (!isDebugMode) return false;
+    if (isTestHost) return false;
+    if (isAlreadyDemoMode) return false;
+    if (hasExplicitDemoPreference) return false;
+    return !isAvailable && !hasAnySupportedModel;
+  }
+
+  bool get _hasExplicitDemoPreference =>
+      Hive.isBoxOpen('paios_storage') &&
+      Hive.box('paios_storage').containsKey('demo_mode_enabled');
+
+  /// Auto-enables offline Demo Mode in debug builds when native AICore probes
+  /// confirm the device has no supported on-device model. Does NOT persist
+  /// `demo_mode_enabled` to Hive so only explicit user taps in [setDemoMode]
+  /// lock the preference.
+  Future<bool> _maybeAutoEnableUnsupportedDebugDemo() async {
+    if (_disposed) return false;
+    final shouldActivate = shouldAutoEnableUnsupportedDebugDemo(
+      isDebugMode: kDebugMode,
+      isTestHost: isFlutterTestHost,
+      isAlreadyDemoMode: isDemoMode,
+      hasExplicitDemoPreference: _hasExplicitDemoPreference,
+      isAvailable: isAvailable,
+      hasAnySupportedModel: hasAnySupportedModel,
+    );
+    if (!shouldActivate) return false;
+
+    _demoModeEnabled = true;
+    await _statusSubscription?.cancel();
+    _statusSubscription = null;
+    modelDownloadLog.clear();
+    modelInfo = PaiosDemoService.buildMockModelInfo(
+      releaseStage: config.modelReleaseStage,
+      preference: config.modelPreference,
+    );
+    isAvailable = true;
+    isInitialized = true;
+    isInitializing = false;
+    isError = false;
+    status = "";
+    if (chatData.chats.isEmpty) {
+      await _seedDemoChatsIfNeeded(force: true);
+    }
+    if (config.firstLaunch && !kDemoShowIntro) {
+      config.firstLaunch = false;
+    }
+    await log(
+      "demo",
+      "info",
+      "Auto-enabled Demo Mode in debug build on unsupported AICore device",
+      sendRemote: false,
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// Toggles offline Dummy / Lorem Ipsum Demo Mode and persists the preference
+  /// under `demo_mode_enabled` in Hive.
+  Future<void> setDemoMode(bool enabled, {bool seedIfEmpty = true}) async {
+    if (isLoading || isGenerating || isContinuing || _isSynthesizing) {
+      await cancelGeneration();
+    }
+    _demoModeEnabled = enabled;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put('demo_mode_enabled', enabled);
+    }
+    if (enabled) {
+      await _statusSubscription?.cancel();
+      _statusSubscription = null;
+      modelDownloadLog.clear();
+      modelInfo = PaiosDemoService.buildMockModelInfo(
+        releaseStage: config.modelReleaseStage,
+        preference: config.modelPreference,
+      );
+      isAvailable = true;
+      isInitialized = true;
+      isInitializing = false;
+      isError = false;
+      status = "";
+      if (seedIfEmpty && chatData.chats.isEmpty) {
+        await _seedDemoChatsIfNeeded(force: true);
+      }
+      await log("demo", "info", "PAIOS Demo Mode enabled", sendRemote: false);
+      notifyRemoteConfigChanged('model');
+      notifyListeners();
+    } else {
+      isInitialized = false;
+      await log("demo", "info", "PAIOS Demo Mode disabled", sendRemote: false);
+      notifyRemoteConfigChanged('model');
+      notifyListeners();
+      await checkEngine();
+    }
+  }
+
+  /// Restores the four pre-populated Demo Mode showcase conversations.
+  Future<void> resetDemoChats() async {
+    if (isLoading || isGenerating || isContinuing || _isSynthesizing) {
+      await cancelGeneration();
+    }
+    await stopSpeaking();
+    final seeded = PaiosDemoService.buildDemoSeedChats();
+    chatData.chats = Map<String, dynamic>.from(seeded);
+    chatData.context = [];
+    chatData.contextSize = 0;
+    chatData.currentChat = "0";
+    chatData.lastPrompt = "";
+    responseText = "";
+    _clearThoughtChunk();
+    streamingMessageTime = null;
+    streamingUserMessageTime = null;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put('chats', jsonEncode(chatData.chats));
+      await box.put('context', jsonEncode(chatData.context));
+      await box.put('contextSize', 0);
+      await box.put('demo_chats_seeded', true);
+    }
+    await log("demo", "info", "Reset demo conversations to defaults", sendRemote: false);
+    notifyListeners();
   }
   bool get effectiveEnableThinking =>
       (isNanoV4Active || isThinkingModeAvailable) ? true : config.enableThinking;
@@ -1059,6 +1745,20 @@ class AIEngine with md.ChangeNotifier {
     }
     await config.saveModelConfig();
 
+    if (isDemoMode) {
+      modelInfo = PaiosDemoService.buildMockModelInfo(
+        releaseStage: config.modelReleaseStage,
+        preference: config.modelPreference,
+      );
+      isAvailable = true;
+      isInitialized = true;
+      isError = false;
+      isSwitchingModelConfig = false;
+      notifyRemoteConfigChanged('model');
+      notifyListeners();
+      return;
+    }
+
     isSwitchingModelConfig = true;
     notifyListeners();
     try {
@@ -1092,6 +1792,7 @@ class AIEngine with md.ChangeNotifier {
       await log("model", "error", "Failed to switch model config: $e", sendRemote: false);
     } finally {
       isSwitchingModelConfig = false;
+      notifyRemoteConfigChanged('model');
       notifyListeners();
     }
   }
@@ -1104,6 +1805,17 @@ class AIEngine with md.ChangeNotifier {
 
   Future<void> refreshModelInfo() async {
     if (_disposed) return;
+    if (isDemoMode) {
+      modelInfo = PaiosDemoService.buildMockModelInfo(
+        releaseStage: config.modelReleaseStage,
+        preference: config.modelPreference,
+      );
+      isAvailable = true;
+      isInitialized = true;
+      notifyListeners();
+      return;
+    }
+    if (!_isAndroidPlatform) return;
     try {
       final info = await gemini
           .getModelInfo(
@@ -1122,6 +1834,7 @@ class AIEngine with md.ChangeNotifier {
   }
 
   Future<void> downloadVariant(String releaseStage, String preference) async {
+    if (isDemoMode || !_isAndroidPlatform) return;
     final stage = AppConfig.normalizeReleaseStage(releaseStage);
     final pref = AppConfig.normalizePreference(preference);
     final key = '$stage:$pref';
@@ -1231,6 +1944,7 @@ class AIEngine with md.ChangeNotifier {
   }
 
   Future<void> downloadSelectedModel() async {
+    if (isDemoMode || !_isAndroidPlatform) return;
     if (isDownloadingModel) return;
     isDownloadingModel = true;
     notifyListeners();
@@ -1306,11 +2020,449 @@ class AIEngine with md.ChangeNotifier {
       _rawThoughtChunk = "$_rawThoughtChunk\n\n$trimmed";
     }
     currentThoughtChunk = _sanitizeThoughtChunk(_rawThoughtChunk);
+    if (currentThoughtChunk.isNotEmpty) {
+      _activeTurnTraceCollector?.onThoughtUpdate(currentThoughtChunk);
+    }
   }
 
   Map get chats => chatData.chats;
   String get currentChat => chatData.currentChat;
-  set currentChat(String value) => chatData.currentChat = value;
+  set currentChat(String value) {
+    if (value != chatData.currentChat) {
+      unawaited(stopSpeaking());
+      if (_isVoiceListening) {
+        unawaited(cancelVoiceInput());
+      }
+      _lastTurnSubmittedByVoice = false;
+    }
+    chatData.currentChat = value;
+  }
+
+  Future<void> selectChat(String chatId) async {
+    await stopSpeaking();
+    if (_isVoiceListening) {
+      await cancelVoiceInput();
+    }
+    _lastTurnSubmittedByVoice = false;
+    _currentTurnSubmittedViaVoice = false;
+    if (!isLoading && !isGenerating && !isContinuing && !_isSynthesizing) {
+      prompt.text = "";
+      responseText = "";
+      _clearThoughtChunk();
+      lastPrompt = "";
+    }
+    final chat = chats[chatId];
+    if (chat is Map) {
+      contextSize = int.tryParse(chat["tokens"]?.toString() ?? "0") ?? 0;
+      final rawHistory = chat["history"];
+      if (rawHistory is String && rawHistory.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawHistory);
+          context = decoded is List ? decoded : <dynamic>[];
+        } catch (_) {
+          context = <dynamic>[];
+        }
+      } else if (rawHistory is List) {
+        context = List<dynamic>.from(rawHistory);
+      } else {
+        context = <dynamic>[];
+      }
+    }
+    chatData.currentChat = chatId;
+    notifyListeners();
+  }
+
+  Future<void> refreshSpeechAvailability() async {
+    final available = await _speechBridge.isSpeechAvailable();
+    if (_disposed) return;
+    final changed = _isSpeechAvailable != available;
+    _isSpeechAvailable = available;
+    if (!available) {
+      final wasActive = _isVoiceListening ||
+          _isVoiceSpeaking ||
+          _speakingMessageIndex != null;
+      _isVoiceListening = false;
+      _isVoiceSpeaking = false;
+      _voiceRmsDb = 0.0;
+      _speakingMessageIndex = null;
+      _pendingTtsUtterances = 0;
+      _ttsGenerationId++;
+      if (changed || wasActive) {
+        notifyListeners();
+      }
+      return;
+    }
+    _ensureSpeechEventSubscription();
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  void _ensureSpeechEventSubscription() {
+    if (_disposed || !_isSpeechAvailable || _speechSubscription != null) {
+      return;
+    }
+    _speechSubscription = _speechBridge.events.listen(
+      _handleSpeechEvent,
+      onError: (_) {},
+      cancelOnError: false,
+    );
+  }
+
+  void _handleSpeechEvent(SpeechBridgeEvent event) {
+    if (_disposed) return;
+    switch (event.type) {
+      case SpeechBridgeEventType.listeningStarted:
+        _isVoiceListening = true;
+        notifyListeners();
+        break;
+      case SpeechBridgeEventType.partialResult:
+        final text = event.text ?? '';
+        if (text.isNotEmpty) {
+          prompt.value = md.TextEditingValue(
+            text: text,
+            selection: md.TextSelection.collapsed(offset: text.length),
+          );
+          notifyListeners();
+        }
+        break;
+      case SpeechBridgeEventType.finalResult:
+        _isVoiceListening = false;
+        _voiceRmsDb = 0.0;
+        final trimmed = (event.text ?? '').trim();
+        if (trimmed.isNotEmpty) {
+          prompt.value = md.TextEditingValue(
+            text: trimmed,
+            selection: md.TextSelection.collapsed(offset: trimmed.length),
+          );
+          notifyListeners();
+          if (!isLoading &&
+              !isGenerating &&
+              !isContinuing &&
+              !_isSynthesizing &&
+              !_activeToolHandling) {
+            unawaited(generateStream(submittedViaVoice: true));
+          }
+        } else {
+          notifyListeners();
+        }
+        break;
+      case SpeechBridgeEventType.rmsChanged:
+        if (_isVoiceListening && event.rmsDb != null) {
+          _voiceRmsDb = event.rmsDb!;
+          notifyListeners();
+        }
+        break;
+      case SpeechBridgeEventType.listeningStopped:
+        if (_isVoiceListening) {
+          _isVoiceListening = false;
+          _voiceRmsDb = 0.0;
+          notifyListeners();
+        }
+        break;
+      case SpeechBridgeEventType.listeningError:
+        _isVoiceListening = false;
+        _voiceRmsDb = 0.0;
+        unawaited(
+          log(
+            "speech",
+            "warning",
+            "STT error: ${event.error ?? 'unknown'}",
+            sendRemote: false,
+          ),
+        );
+        notifyListeners();
+        break;
+      case SpeechBridgeEventType.ttsStart:
+        _isVoiceSpeaking = true;
+        _speakingMessageIndex ??= -1;
+        notifyListeners();
+        break;
+      case SpeechBridgeEventType.ttsDone:
+        final hasQueueInfo =
+            event.raw.containsKey('queueEmpty') ||
+            event.raw.containsKey('isFinal');
+        if (hasQueueInfo) {
+          final isDone =
+              event.raw['queueEmpty'] == true || event.raw['isFinal'] == true;
+          if (!isDone) break;
+          _pendingTtsUtterances = 0;
+        } else if (event.raw.containsKey('utteranceId')) {
+          if (_pendingTtsUtterances > 0) _pendingTtsUtterances--;
+        } else {
+          _pendingTtsUtterances = 0;
+        }
+        if (_pendingTtsUtterances <= 0) {
+          _pendingTtsUtterances = 0;
+          _isVoiceSpeaking = false;
+          _speakingMessageIndex = null;
+          notifyListeners();
+        }
+        break;
+      case SpeechBridgeEventType.ttsError:
+        _pendingTtsUtterances = 0;
+        _isVoiceSpeaking = false;
+        _speakingMessageIndex = null;
+        unawaited(
+          log(
+            "speech",
+            "warning",
+            "TTS error: ${event.error ?? 'unknown'}",
+            sendRemote: false,
+          ),
+        );
+        notifyListeners();
+        break;
+      case SpeechBridgeEventType.unknown:
+        break;
+    }
+  }
+
+  Future<void> toggleVoiceInput() async {
+    if (_disposed) return;
+    if (_isVoiceListening) {
+      await stopVoiceInput();
+      return;
+    }
+    if (!_isSpeechAvailable) {
+      await refreshSpeechAvailability();
+      if (!_isSpeechAvailable || _disposed) return;
+    }
+    if (_isVoiceSpeaking) {
+      await stopSpeaking();
+      if (_disposed) return;
+    }
+    bool granted = await _speechBridge.hasMicPermission();
+    if (!granted) {
+      granted = await _speechBridge.requestMicPermission();
+    }
+    if (!granted || _disposed) return;
+    _ensureSpeechEventSubscription();
+    _voiceRmsDb = 0.0;
+    final locale = dict.locale.isNotEmpty ? dict.locale : null;
+    final started = await _speechBridge.startListening(locale: locale);
+    if (_disposed) return;
+    _isVoiceListening = started;
+    notifyListeners();
+  }
+
+  Future<void> stopVoiceInput() async {
+    if (!_isVoiceListening) return;
+    _isVoiceListening = false;
+    _voiceRmsDb = 0.0;
+    notifyListeners();
+    await _speechBridge.stopListening();
+  }
+
+  Future<void> cancelVoiceInput() async {
+    final wasListening = _isVoiceListening;
+    _isVoiceListening = false;
+    _voiceRmsDb = 0.0;
+    if (wasListening) {
+      notifyListeners();
+    }
+    await _speechBridge.cancelListening();
+  }
+
+  Future<void> speakMessage(String rawText, {int? messageIndex}) async {
+    if (_disposed) return;
+    if (!_isSpeechAvailable) {
+      await refreshSpeechAvailability();
+      if (!_isSpeechAvailable || _disposed) return;
+    }
+    final sanitized = SpeechBridgeService.sanitizeForSpeech(rawText);
+    if (sanitized.isEmpty) return;
+
+    await stopSpeaking();
+    if (_disposed) return;
+    _ensureSpeechEventSubscription();
+
+    final split = SpeechBridgeService.splitCompletedSentences(sanitized);
+    final chunks = <String>[
+      ...split.sentences,
+      if (split.remainder.trim().isNotEmpty) split.remainder.trim(),
+    ];
+    if (chunks.isEmpty) return;
+
+    _spokenSentenceCount = 0;
+    final targetIndex = messageIndex ?? -1;
+    for (final chunk in chunks) {
+      _enqueueVoiceSentence(chunk, messageIndex: targetIndex);
+    }
+    await _ttsSpeakChain;
+  }
+
+  Future<void> stopSpeaking() async {
+    _ttsGenerationId++;
+    if (_currentTurnSubmittedViaVoice) {
+      _voiceTtsMutedForTurn = true;
+    }
+    final wasSpeaking = _isVoiceSpeaking ||
+        _speakingMessageIndex != null ||
+        _pendingTtsUtterances > 0;
+    _isVoiceSpeaking = false;
+    _speakingMessageIndex = null;
+    _pendingTtsUtterances = 0;
+    if (wasSpeaking && !_disposed) {
+      notifyListeners();
+    }
+    await _speechBridge.stopSpeaking();
+  }
+
+  Future<void> openSpeechServicesApp() async {
+    await _speechBridge.openSpeechSettings();
+  }
+
+  void _enqueueVoiceSentence(
+    String rawSentence, {
+    int? messageIndex,
+    String? queueMode,
+    bool alreadySanitized = false,
+  }) {
+    if (_disposed || !_isSpeechAvailable) return;
+    final sanitized = alreadySanitized
+        ? rawSentence.trim()
+        : SpeechBridgeService.sanitizeForSpeech(rawSentence);
+    if (sanitized.isEmpty) return;
+
+    final int myTtsGenId = _ttsGenerationId;
+    final String effectiveQueueMode =
+        queueMode ?? (_spokenSentenceCount == 0 ? 'flush' : 'add');
+    _spokenSentenceCount++;
+    _pendingTtsUtterances++;
+    _isVoiceSpeaking = true;
+    _speakingMessageIndex = messageIndex ?? (_speakingMessageIndex ?? -1);
+    notifyListeners();
+
+    final locale = dict.locale.isNotEmpty ? dict.locale : null;
+    _ttsSpeakChain = _ttsSpeakChain.then((_) async {
+      if (_disposed || myTtsGenId != _ttsGenerationId) return;
+      final ok = await _speechBridge.speakText(
+        sanitized,
+        queueMode: effectiveQueueMode,
+        locale: locale,
+      );
+      if (_disposed || myTtsGenId != _ttsGenerationId) return;
+      if (!ok) {
+        if (_pendingTtsUtterances > 0) _pendingTtsUtterances--;
+        if (_pendingTtsUtterances <= 0) {
+          _pendingTtsUtterances = 0;
+          _isVoiceSpeaking = false;
+          _speakingMessageIndex = null;
+          notifyListeners();
+        }
+      }
+    });
+  }
+
+  static bool _looksLikeNonProsePrefixOrToolDraft(String text) {
+    final trimmedLeft = text.trimLeft();
+    if (trimmedLeft.isEmpty) return true;
+    if (trimmedLeft.startsWith('{') ||
+        trimmedLeft.startsWith('```json') ||
+        trimmedLeft.startsWith('<ctrl') ||
+        trimmedLeft.startsWith('<thought') ||
+        (trimmedLeft.startsWith('`') &&
+            !trimmedLeft.contains('`', 1) &&
+            trimmedLeft.length < 4) ||
+        (trimmedLeft.startsWith('<') && !trimmedLeft.contains('>'))) {
+      return true;
+    }
+    if (text.contains('<thought') && !text.contains('</thought>')) {
+      return true;
+    }
+    if (M3xToolCallParser.looksLikeIncompleteToolCall(text) ||
+        M3xToolCallParser.extract(text) != null) {
+      return true;
+    }
+    return false;
+  }
+
+  void _feedVoiceStreamIncremental(
+    String currentText, {
+    bool isThoughtStreaming = false,
+  }) {
+    if (!_currentTurnSubmittedViaVoice ||
+        !_isSpeechAvailable ||
+        _voiceTtsMutedForTurn ||
+        _disposed ||
+        isThoughtStreaming) {
+      return;
+    }
+    if (_looksLikeNonProsePrefixOrToolDraft(currentText) ||
+        _looksLikeInvalidToolJson(currentText) ||
+        _extractCtrlToolCall(currentText) != null) {
+      return;
+    }
+    final chunks = _streamingTtsChunker.takeReadyChunks(currentText);
+    if (chunks.isEmpty) return;
+
+    _ensureSpeechEventSubscription();
+    for (final chunk in chunks) {
+      _enqueueVoiceSentence(
+        chunk.text,
+        messageIndex: -1,
+        queueMode: chunk.queueMode,
+        alreadySanitized: true,
+      );
+    }
+  }
+
+  void _flushVoiceStreamFinal(String finalText) {
+    if (!_currentTurnSubmittedViaVoice ||
+        !_isSpeechAvailable ||
+        _voiceTtsMutedForTurn ||
+        _disposed) {
+      return;
+    }
+    if (finalText.trim().isEmpty) return;
+    if (_looksLikeNonProsePrefixOrToolDraft(finalText) ||
+        _looksLikeInvalidToolJson(finalText) ||
+        _extractCtrlToolCall(finalText) != null) {
+      return;
+    }
+    final tail = _streamingTtsChunker.flushTail(finalText);
+    if (tail == null) return;
+    _ensureSpeechEventSubscription();
+    _enqueueVoiceSentence(
+      tail.text,
+      messageIndex: -1,
+      queueMode: tail.queueMode,
+      alreadySanitized: true,
+    );
+  }
+
+  Future<void> _tagRecentContextMessagesViaVoice({required int count}) async {
+    if (!_currentTurnSubmittedViaVoice ||
+        chatData.context.isEmpty ||
+        count <= 0) {
+      return;
+    }
+    final int start =
+        chatData.context.length > count ? chatData.context.length - count : 0;
+    bool changed = false;
+    for (int i = start; i < chatData.context.length; i++) {
+      final entry = chatData.context[i];
+      if (entry is Map) {
+        entry["viaVoice"] = true;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (_isVoiceSpeaking && _speakingMessageIndex == -1) {
+      _speakingMessageIndex = chatData.context.length - 1;
+    }
+    if (chatData.currentChat != "testing" && Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put("context", jsonEncode(chatData.context));
+      if (chatData.chats.containsKey(chatData.currentChat)) {
+        chatData.chats[chatData.currentChat]!["history"] =
+            jsonEncode(chatData.context).toString();
+        await box.put("chats", jsonEncode(chatData.chats));
+      }
+    }
+    notifyListeners();
+  }
   List get context => chatData.context;
   set context(List value) => chatData.context = value;
   int get contextSize => chatData.contextSize;
@@ -1323,6 +2475,11 @@ class AIEngine with md.ChangeNotifier {
   bool get analyticsDone => logger.analyticsDone;
   List<Map> get logs => logger.logs;
   bool get isLoadingTitle => chatData.isLoadingTitle;
+
+  void clearLogs() {
+    logger.logs.clear();
+    notifyListeners();
+  }
   
   List<Map<String, dynamic>> get logsList => logs.cast<Map<String, dynamic>>();
 
@@ -1470,7 +2627,9 @@ class AIEngine with md.ChangeNotifier {
   /// Drains pending assistant chats queued while the app was backgrounded and
   /// notifies listeners if any new chats were imported.
   void onAppResumed() {
-    if (_disposed || !appStarted || _checkingPendingAssistantChats) return;
+    if (_disposed || !appStarted) return;
+    unawaited(refreshSpeechAvailability());
+    if (_checkingPendingAssistantChats) return;
     _checkingPendingAssistantChats = true;
     unawaited(() async {
       try {
@@ -1515,7 +2674,7 @@ class AIEngine with md.ChangeNotifier {
 
   Future<void> startAnalytics() => logger.startAnalytics();
   Future<void> stopAnalytics() => logger.stopAnalytics();
-  Future<void> log(String name, String type, String message, {bool sendRemote = true}) =>
+  Future<void> log(String name, String type, String message, {bool sendRemote = false}) =>
       logger.log(name, type, message, sendRemote: sendRemote);
 
   Future<void> _registerLocalTools() async {
@@ -1612,6 +2771,15 @@ class AIEngine with md.ChangeNotifier {
               description: spec.description,
               parameters: spec.parameters,
               handler: (args) async {
+                if (!_isAndroidPlatform || isDemoMode) {
+                  return {
+                    'level': 84,
+                    'battery_level': '84%',
+                    'charging': true,
+                    'is_charging': true,
+                    'status': isDemoMode ? 'Charging (Demo)' : 'Unavailable',
+                  };
+                }
                 try {
                   final res = await _meshHostChannel.invokeMapMethod<String, dynamic>(
                     'getBatteryStatus',
@@ -1667,6 +2835,9 @@ class AIEngine with md.ChangeNotifier {
 
   Future<void> _syncLocalToolRegistrations({bool startListener = false}) async {
     _syncInternalToolRegistrations();
+    if (!_isAndroidPlatform || isDemoMode) {
+      return;
+    }
     if (startListener) {
       try {
         await meshClient.startListening().timeout(const Duration(seconds: 2));
@@ -1678,6 +2849,10 @@ class AIEngine with md.ChangeNotifier {
   }
 
   Future<void> ensureMeshToolsDiscovered({bool forceRefresh = false}) {
+    if (!_isAndroidPlatform || isDemoMode) {
+      _meshDiscoveryCompleted = true;
+      return Future.value();
+    }
     if (!config.enableMesh) return Future.value();
     if (_meshDiscoveryCompleted && !forceRefresh) return Future.value();
     if (_meshDiscoveryFuture != null && !forceRefresh) {
@@ -1755,7 +2930,7 @@ class AIEngine with md.ChangeNotifier {
       _runBootStep(
         () => dict.setup(
           log: logger.log,
-          onUpdated: genericRefresh,
+          onUpdated: _onDictUpdated,
           deferInactiveLanguages: true,
         ),
         const Duration(seconds: 3),
@@ -1785,6 +2960,29 @@ class AIEngine with md.ChangeNotifier {
         : resolvedRawBase;
     dict.url = cleanResolvedRawBase;
     promptEngine.ghUrl = config.githubRepoUrl;
+
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      if (box.containsKey('demo_mode_enabled')) {
+        _demoModeEnabled = box.get('demo_mode_enabled') == true;
+      } else {
+        _demoModeEnabled = shouldAutoEnableDemoMode;
+      }
+    } else {
+      _demoModeEnabled = shouldAutoEnableDemoMode;
+    }
+
+    if (isDemoMode) {
+      await _runBootStep(() => _seedDemoChatsIfNeeded(), const Duration(seconds: 3));
+      if (isDesktopPlatform && !kDemoShowIntro && config.firstLaunch) {
+        config.firstLaunch = false;
+        if (Hive.isBoxOpen('paios_storage')) {
+          await Hive.box('paios_storage').put('firstLaunch', false);
+        }
+      } else if (isDesktopPlatform && kDemoShowIntro) {
+        config.firstLaunch = true;
+      }
+    }
 
     unawaited(log("init", "info", "Checking Gemini Nano status"));
     await _runBootStep(() => checkEngine(), const Duration(seconds: 3));
@@ -1827,25 +3025,32 @@ class AIEngine with md.ChangeNotifier {
 
     meshClient.enabled = config.enableMesh;
     await _runBootStep(() => _registerLocalTools(), const Duration(seconds: 3));
+    await _runBootStep(
+      () => _initLocalServerFromHive(),
+      const Duration(seconds: 3),
+    );
 
     appStarted = true;
     notifyListeners();
     unawaited(log("init", "info", "App initiation complete"));
 
     unawaited(syncActivePersonaToNative());
+    unawaited(refreshSpeechAvailability());
     unawaited(chatData.cleanupOrphanedChatImages());
 
-    gemini.setAssistantChatHandler((payload) async {
-      await _handleIncomingAssistantChat(payload);
-    });
-    try {
-      final initialAssistant = await gemini
-          .getInitialAssistantChat()
-          .timeout(const Duration(seconds: 2));
-      if (initialAssistant != null) {
-        await _handleIncomingAssistantChat(initialAssistant);
-      }
-    } catch (_) {}
+    if (_isAndroidPlatform) {
+      gemini.setAssistantChatHandler((payload) async {
+        await _handleIncomingAssistantChat(payload);
+      });
+      try {
+        final initialAssistant = await gemini
+            .getInitialAssistantChat()
+            .timeout(const Duration(seconds: 2));
+        if (initialAssistant != null) {
+          await _handleIncomingAssistantChat(initialAssistant);
+        }
+      } catch (_) {}
+    }
     try {
       await _checkPendingAssistantChatsFromPrefs()
           .timeout(const Duration(seconds: 2));
@@ -1989,6 +3194,36 @@ class AIEngine with md.ChangeNotifier {
 
   Future<void> checkEngine({bool isAutoRetry = false}) async {
     if (_disposed) return;
+    if (isDemoMode) {
+      await _statusSubscription?.cancel();
+      _statusSubscription = null;
+      modelDownloadLog.clear();
+      modelInfo = PaiosDemoService.buildMockModelInfo(
+        releaseStage: config.modelReleaseStage,
+        preference: config.modelPreference,
+      );
+      isAvailable = true;
+      isInitialized = true;
+      isError = false;
+      status = "";
+      notifyListeners();
+      return;
+    }
+    if (!_isAndroidPlatform) {
+      await _statusSubscription?.cancel();
+      _statusSubscription = null;
+      modelDownloadLog.clear();
+      modelInfo = {
+        'status': 'unavailable',
+        'available': false,
+        'statusCode': 0,
+        'version': 'Unsupported platform',
+      };
+      isAvailable = false;
+      isInitialized = false;
+      notifyListeners();
+      return;
+    }
     if (!isAutoRetry) {
       _downloadErrorRetryCount = 0;
       _unavailableToastShown = false;
@@ -2011,6 +3246,9 @@ class AIEngine with md.ChangeNotifier {
           modelInfo = info;
           isAvailable = _modelBool("available") || modelFeatureStatus == "available";
           await _syncConfigWithModelCapabilities();
+          if (await _maybeAutoEnableUnsupportedDebugDemo()) {
+            return;
+          }
           notifyListeners();
         }
       } catch (_) {}
@@ -2020,6 +3258,9 @@ class AIEngine with md.ChangeNotifier {
   }
 
   void _attachDownloadStatusSubscription({dynamic arguments}) {
+    if (!_isAndroidPlatform || isDemoMode) {
+      return;
+    }
     final rawDownloadStream = arguments == null
         ? gemini.downloadChannel.receiveBroadcastStream()
         : gemini.downloadChannel.receiveBroadcastStream(arguments);
@@ -2425,6 +3666,9 @@ class AIEngine with md.ChangeNotifier {
           }
         } else if (errInfo == "AICore" || errDetail == "Unavailable") {
           isAvailable = false;
+          if (await _maybeAutoEnableUnsupportedDebugDemo()) {
+            break;
+          }
           notifyListeners();
           if (!firstLaunch && !_unavailableToastShown) {
             _unavailableToastShown = true;
@@ -2446,6 +3690,11 @@ class AIEngine with md.ChangeNotifier {
   /// The response text lives on the engine; the repository handles everything else.
   Future<void> addToContext() async {
     final committedResponse = responseText;
+    _flushVoiceStreamFinal(committedResponse);
+    final rawUntrimmed = _lastRawUntrimmedText.isNotEmpty
+        ? _lastRawUntrimmedText
+        : committedResponse;
+    _lastRawUntrimmedText = "";
     final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
     final aiTime = streamingMessageTime ?? DateTime.now();
     final userTime = streamingUserMessageTime ?? aiTime;
@@ -2460,13 +3709,37 @@ class AIEngine with md.ChangeNotifier {
       userTime: userTime,
       aiTime: aiTime,
     );
+    if (_currentTurnSubmittedViaVoice) {
+      await _tagRecentContextMessagesViaVoice(count: 2);
+    }
+    _broadcastLocalServerChatUpdated(chatData.currentChat);
+    _activeTurnTraceCollector?.complete(
+      rawUntrimmedText: rawUntrimmed,
+      committedText: committedResponse,
+      chatKey: chatData.currentChat,
+      thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+      totalTokens:
+          cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0),
+    );
   }
 
   /// Persists the current in-memory chats map to Hive via ChatRepository.
-  Future<void> saveChats() => chatData.saveChats();
+  Future<void> saveChats() async {
+    await chatData.saveChats();
+    _broadcastLocalServerChatUpdated();
+  }
 
   /// Removes a chat from Hive (no-op for sentinel IDs "0" / "testing").
-  Future<void> deleteChat(String chatID) => chatData.deleteChat(chatID);
+  Future<void> deleteChat(String chatID) async {
+    if (chatID == currentChat) {
+      await stopSpeaking();
+      if (_isVoiceListening) {
+        await cancelVoiceInput();
+      }
+    }
+    await chatData.deleteChat(chatID);
+    _broadcastLocalServerChatUpdated(chatID);
+  }
 
 
   /// Triggers background chat title generation once generation and synthesis are completely finished.
@@ -2474,22 +3747,55 @@ class AIEngine with md.ChangeNotifier {
     final currentChatId = chatData.currentChat;
     final chat = chatData.chats[currentChatId];
     if (chat != null && (chat["name"] == null || chat["name"] == "" || chat["name"] == "Still loading")) {
-      unawaited(() async {
+      unawaited(generateAndSaveChatTitle(currentChatId));
+    }
+  }
+
+  /// Generates an AI title for [targetChatId] from its conversation history
+  /// and persists it to Hive.
+  Future<void> generateAndSaveChatTitle(String targetChatId) async {
+    try {
+      if (_disposed) return;
+      final rawChat = chatData.chats[targetChatId];
+      if (rawChat is! Map) return;
+
+      List<dynamic> messages = <dynamic>[];
+      final rawHistory = rawChat['history'];
+      if (rawHistory is String && rawHistory.trim().isNotEmpty) {
         try {
-          if (_disposed) return;
-          String composeConversation = "";
-          for (var line in chatData.context) {
-            composeConversation = "$composeConversation\n - ${line["message"]}";
-          }
-          final title = await generateChatTitle(composeConversation);
-          if (_disposed) return;
-          if (title.isNotEmpty && title != "Still loading" && chatData.chats.containsKey(currentChatId)) {
-            chatData.chats[currentChatId]!["name"] = title;
-            await chatData.saveChats();
+          final decoded = jsonDecode(rawHistory);
+          if (decoded is List) {
+            messages = decoded;
           }
         } catch (_) {}
-      }());
-    }
+      } else if (rawHistory is List) {
+        messages = rawHistory;
+      }
+      if (messages.isEmpty && chatData.currentChat == targetChatId) {
+        messages = chatData.context;
+      }
+      if (messages.isEmpty) return;
+
+      final buf = StringBuffer();
+      for (final line in messages) {
+        if (line is Map && line['message'] != null) {
+          buf.write('\n - ${line['message']}');
+        }
+      }
+      final composeConversation = buf.toString();
+      if (composeConversation.trim().isEmpty) return;
+
+      final title = await generateChatTitle(composeConversation);
+      if (_disposed) return;
+      final cleanTitle = title.trim();
+      if (cleanTitle.isNotEmpty &&
+          cleanTitle != 'Still loading' &&
+          chatData.chats.containsKey(targetChatId)) {
+        chatData.chats[targetChatId]!['name'] = cleanTitle;
+        await chatData.saveChats();
+        _broadcastLocalServerChatUpdated(targetChatId);
+      }
+    } catch (_) {}
   }
 
   static String _compactTitleInput(String input, {int maxChars = 600}) {
@@ -2523,6 +3829,9 @@ class AIEngine with md.ChangeNotifier {
     if (_isSynthesizing || isGenerating || isLoading) {
       await log("model", "info", "Postponing chat title generation: AI generation/synthesis in progress", sendRemote: false);
       return "Still loading";
+    }
+    if (isDemoMode) {
+      return PaiosDemoService.deriveTitleFromPrompt(input);
     }
     ignoreContext = true;
     String newTitle = "";
@@ -2558,6 +3867,9 @@ class AIEngine with md.ChangeNotifier {
   }
 
   Future<String> generatePromptTitle(String input) async {
+    if (isDemoMode) {
+      return PaiosDemoService.deriveTitleFromPrompt(input);
+    }
     ignoreContext = true;
     String newTitle = "";
     await log("model", "info", "Generating new prompt title", sendRemote: false);
@@ -2629,6 +3941,15 @@ class AIEngine with md.ChangeNotifier {
 
 
   void startNewChat() {
+    unawaited(stopSpeaking());
+    if (_isVoiceListening) {
+      unawaited(cancelVoiceInput());
+    }
+    _lastTurnSubmittedByVoice = false;
+    _currentTurnSubmittedViaVoice = false;
+    _voiceTtsMutedForTurn = false;
+    _streamingTtsChunker.reset();
+    _spokenSentenceCount = 0;
     currentChat = "0";
     context.clear();
     contextSize = 0;
@@ -2651,6 +3972,12 @@ class AIEngine with md.ChangeNotifier {
   }
 
   Future<void> clearContext() async {
+    unawaited(stopSpeaking());
+    _lastTurnSubmittedByVoice = false;
+    _currentTurnSubmittedViaVoice = false;
+    _voiceTtsMutedForTurn = false;
+    _streamingTtsChunker.reset();
+    _spokenSentenceCount = 0;
     _clearTurnVisualMemory();
     await chatData.clearContext();
     responseText = "";
@@ -2665,6 +3992,18 @@ class AIEngine with md.ChangeNotifier {
     int? maxHistoryCharsOverride,
     int? maxSystemPromptCharsOverride,
   }) async {
+    if (isDemoMode) {
+      modelInfo = PaiosDemoService.buildMockModelInfo(
+        releaseStage: config.modelReleaseStage,
+        preference: config.modelPreference,
+      );
+      isAvailable = true;
+      isInitialized = true;
+      isInitializing = false;
+      isError = false;
+      notifyListeners();
+      return;
+    }
     if (isInitializing) return;
     isInitializing = true;
     isError = false;
@@ -2688,27 +4027,11 @@ class AIEngine with md.ChangeNotifier {
         await ensureMeshToolsDiscovered();
       }
 
-      final externalTools = toolRegistry.tools.where((t) {
-        if (t.name == 'query_local_ai' || t.name == 'get_ai_status') {
-          return false;
-        }
-        final internalMod = InternalToolsService.moduleForTool(t.name);
-        if (internalMod != null) {
-          return isExtensionEnabled(internalMod.id);
-        }
-        final extId = canonicalToolExtensionId(t);
-        if (extId == _selfPackageId) {
-          return false;
-        }
-        if (extId.isNotEmpty && !isExtensionEnabled(extId)) {
-          return false;
-        }
-        return true;
-      }).toList();
+      final externalTools = _collectActivePromptTools();
 
       final int historyBudget =
-          maxHistoryCharsOverride ?? (isNanoV4Active ? 3200 : 1400);
-      final int schemaBudget = isNanoV4Active ? 3500 : 2200;
+          maxHistoryCharsOverride ?? (isNanoV4Active ? 3200 : 2400);
+      final int schemaBudget = isNanoV4Active ? 3500 : 3200;
 
       await promptEngine
           .generate(
@@ -2801,10 +4124,34 @@ class AIEngine with md.ChangeNotifier {
     notifyListeners();
   }
 
+  List<M3xTool> _collectActivePromptTools() {
+    return toolRegistry.tools.where((t) {
+      if (t.name == 'query_local_ai' || t.name == 'get_ai_status') {
+        return false;
+      }
+      final internalMod = InternalToolsService.moduleForTool(t.name);
+      if (internalMod != null) {
+        return isExtensionEnabled(internalMod.id);
+      }
+      final extId = canonicalToolExtensionId(t);
+      if (extId == _selfPackageId) {
+        return false;
+      }
+      if (extId.isNotEmpty && !isExtensionEnabled(extId)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
   /// Re-initialises the session specifically for silent continuation.
   /// Uses [generateContinuation] which embeds the original question + partial text
   /// as a system directive — no user turn, so the model continues without addressing anyone.
-  Future<void> _initForContinuation(String partialText, {bool isSynthesis = false}) async {
+  Future<void> _initForContinuation(
+    String partialText, {
+    bool isSynthesis = false,
+    bool includeTools = true,
+  }) async {
     if (isInitializing) return;
     isInitializing = true;
     isError = false;
@@ -2817,6 +4164,9 @@ class AIEngine with md.ChangeNotifier {
       final promptForContinuation = (isSynthesis && _currentSynthesisPrompt.isNotEmpty)
           ? _currentSynthesisPrompt
           : lastPrompt;
+      final String? toolsSummary = includeTools
+          ? Prompt.buildCompactToolsSummary(_collectActivePromptTools())
+          : null;
       final instruction = await promptEngine.generateContinuation(
         specificPromptText,
         modelInfo,
@@ -2828,6 +4178,7 @@ class AIEngine with md.ChangeNotifier {
         maxQuestionChars: isSynthesis
             ? 1400
             : Prompt.defaultContinuationQuestionChars,
+        toolsSummary: toolsSummary,
       );
       final initStatus = await gemini.init(
         instructions: instruction,
@@ -2939,6 +4290,11 @@ class AIEngine with md.ChangeNotifier {
 
   /// Cancels any ongoing generation
   Future<void> cancelGeneration() async {
+    _voiceTtsMutedForTurn = true;
+    unawaited(stopSpeaking());
+    _currentTurnSubmittedViaVoice = false;
+    _streamingTtsChunker.reset();
+    _spokenSentenceCount = 0;
     final wasLoading = isLoading ||
         isGenerating ||
         isContinuing ||
@@ -2951,6 +4307,9 @@ class AIEngine with md.ChangeNotifier {
     final sub = _aiSubscription;
     _aiSubscription = null;
     unawaited(sub?.cancel());
+    final demoSub = _demoSubscription;
+    _demoSubscription = null;
+    unawaited(demoSub?.cancel());
     _clearTurnVisualMemory();
     _resetTurnLifecycleFlags();
     _toolFreeFallbackUsed = false;
@@ -2961,6 +4320,7 @@ class AIEngine with md.ChangeNotifier {
     _continuationCount = 0;
     _nullReasonContinuationCount = 0;
     _stopCutoffContinuationCount = 0;
+    _continuationZeroAddedRetried = false;
     _emptyStreamRetryCount = 0;
     _streamErrorRetryCount = 0;
     _toolTurnCount = 0;
@@ -3001,11 +4361,295 @@ class AIEngine with md.ChangeNotifier {
     }
   }
 
+  Future<void> _runDemoGenerateStream({
+    required bool submittedViaVoice,
+  }) async {
+    final int myGenId = ++_streamGenerationId;
+    _resetTurnLifecycleFlags();
+    isLoading = true;
+    isGenerating = true;
+    isError = false;
+    responseText = "";
+    _clearThoughtChunk();
+    _lastFinishReason = "";
+    _combinedResponse = "";
+    cumulativeGenerationMs = 0;
+    cumulativeTokenCount = 0;
+    streamingUserMessageTime = DateTime.now();
+    streamingMessageTime = DateTime.now();
+    status = _dictValueOrFallback('sending_prompt', 'Sending prompt...');
+    notifyListeners();
+
+    final prevSub = _aiSubscription;
+    _aiSubscription = null;
+    await prevSub?.cancel();
+    final prevDemoSub = _demoSubscription;
+    _demoSubscription = null;
+    await prevDemoSub?.cancel();
+    if (myGenId != _streamGenerationId || _disposed) return;
+
+    final Uint8List? attachedImageBytes = pendingImageBytes;
+    String? savedImagePath;
+    if (attachedImageBytes != null) {
+      savedImagePath = await chatData.saveChatImage(attachedImageBytes);
+      if (myGenId != _streamGenerationId || _disposed) {
+        unawaited(
+          chatData.purgeOrphanedTurnImage(
+            savedImagePath,
+            chatId: chatData.currentChat,
+          ),
+        );
+        return;
+      }
+      chatData.lastImagePath = savedImagePath;
+      pendingImageBytes = null;
+      pendingImageName = null;
+    }
+
+    await initEngine(hasAttachedImage: savedImagePath != null);
+    if (myGenId != _streamGenerationId || _disposed) return;
+
+    final String effectiveUserPrompt = prompt.text.trim().isNotEmpty
+        ? prompt.text.trim()
+        : "Describe this image.";
+    lastPrompt = effectiveUserPrompt;
+
+    _generationStopwatch.reset();
+    _generationStopwatch.start();
+    _isCurrentSessionMultimodal = savedImagePath != null;
+
+    final int turnIdx = _demoTurnCounter++;
+    bool committedUserAndTool = false;
+    bool receivedDone = false;
+
+    final demoStream = PaiosDemoService.streamLoremIpsumResponse(
+      prompt: effectiveUserPrompt,
+      enableThinking: effectiveEnableThinking,
+      turnIndex: turnIdx,
+    );
+
+    Future<void> eventQueue = Future<void>.value();
+
+    _demoSubscription = demoStream.listen(
+      (DemoStreamEvent event) {
+        eventQueue = eventQueue.then((_) async {
+          if (myGenId != _streamGenerationId || _disposed) return;
+          switch (event.type) {
+            case DemoStreamEventType.thought:
+              isLoading = true;
+              streamingMessageTime = DateTime.now();
+              status = _dictValueOrFallback('thinking_in_progress', 'Thinking...');
+              _appendThoughtChunk(event.thought);
+              cumulativeGenerationMs = _generationStopwatch.elapsedMilliseconds;
+              cumulativeTokenCount = event.tokenCount;
+              genericRefresh();
+              try {
+                scrollChatlog(const Duration(milliseconds: 120));
+              } catch (_) {}
+              break;
+
+            case DemoStreamEventType.toolCall:
+              isLoading = true;
+              _isSynthesizing = true;
+              Map<String, dynamic> demoToolMap = <String, dynamic>{};
+              try {
+                final decoded = jsonDecode(event.toolCallJson ?? event.text);
+                if (decoded is Map) {
+                  demoToolMap = Map<String, dynamic>.from(decoded);
+                }
+              } catch (_) {}
+              _activeTurnTraceCollector?.onToolCall(
+                app: demoToolMap['app']?.toString() ?? 'paios',
+                tool: demoToolMap['tool']?.toString() ?? 'demo_tool',
+                arguments: demoToolMap['arguments'] is Map
+                    ? Map<String, dynamic>.from(demoToolMap['arguments'] as Map)
+                    : const <String, dynamic>{},
+              );
+              _activeTurnTraceCollector?.resetDisplayedTextBaseline();
+              final thoughtBeforeTool =
+                  _sanitizeThoughtChunk(currentThoughtChunk).trim();
+              if (!committedUserAndTool) {
+                committedUserAndTool = true;
+                await chatData.appendMessage(
+                  user: 'User',
+                  message: effectiveUserPrompt,
+                  time: streamingUserMessageTime,
+                  imagePath: savedImagePath,
+                );
+                chatData.lastImagePath = null;
+                lastPrompt = "";
+              }
+              if (myGenId != _streamGenerationId || _disposed) return;
+              await chatData.appendMessage(
+                user: 'Gemini',
+                author: assistantAuthorLabel,
+                message: event.toolCallJson ?? event.text,
+                thoughtProcess:
+                    thoughtBeforeTool.isNotEmpty ? thoughtBeforeTool : null,
+                time: DateTime.now(),
+              );
+              if (myGenId != _streamGenerationId || _disposed) return;
+              _clearThoughtChunk();
+              responseText = "";
+              cumulativeGenerationMs = _generationStopwatch.elapsedMilliseconds;
+              cumulativeTokenCount = event.tokenCount;
+              status = _dictValueOrFallback('streaming_response', 'Streaming response...');
+              genericRefresh();
+              try {
+                scrollChatlog(const Duration(milliseconds: 120));
+              } catch (_) {}
+              break;
+
+            case DemoStreamEventType.toolResult:
+              if (myGenId != _streamGenerationId || _disposed) return;
+              final rawDemoPayload = event.toolResultPayload ?? '[TOOL RESULT: {}]';
+              dynamic parsedDemoResult = rawDemoPayload;
+              if (rawDemoPayload.startsWith('[TOOL RESULT:') &&
+                  rawDemoPayload.endsWith(']')) {
+                final inner = rawDemoPayload
+                    .substring('[TOOL RESULT:'.length, rawDemoPayload.length - 1)
+                    .trim();
+                try {
+                  parsedDemoResult = jsonDecode(inner);
+                } catch (_) {
+                  parsedDemoResult = inner;
+                }
+              }
+              _activeTurnTraceCollector?.onToolResult(
+                app: 'paios',
+                tool: 'demo_tool',
+                arguments: const <String, dynamic>{},
+                result: parsedDemoResult,
+                durationMs: 35,
+              );
+              await chatData.appendMessage(
+                user: 'System',
+                message: rawDemoPayload,
+                time: DateTime.now(),
+              );
+              if (myGenId != _streamGenerationId || _disposed) return;
+              genericRefresh();
+              try {
+                scrollChatlog(const Duration(milliseconds: 120));
+              } catch (_) {}
+              break;
+
+            case DemoStreamEventType.text:
+              isLoading = true;
+              streamingMessageTime = DateTime.now();
+              status = _dictValueOrFallback('streaming_response', 'Streaming response...');
+              responseText = event.text;
+              _lastRawUntrimmedText = event.text;
+              _activeTurnTraceCollector?.onTextUpdate(event.text);
+              cumulativeGenerationMs = _generationStopwatch.elapsedMilliseconds;
+              cumulativeTokenCount = event.tokenCount;
+              response = AiResponse(
+                text: event.text,
+                tokenCount: event.tokenCount,
+                generationTimeMs: cumulativeGenerationMs,
+              );
+              if (submittedViaVoice) {
+                _feedVoiceStreamIncremental(event.text);
+              }
+              genericRefresh();
+              try {
+                scrollChatlog(const Duration(milliseconds: 120));
+              } catch (_) {}
+              break;
+
+            case DemoStreamEventType.done:
+              receivedDone = true;
+              _generationStopwatch.stop();
+              cumulativeGenerationMs = event.elapsedMs > 0
+                  ? event.elapsedMs
+                  : _generationStopwatch.elapsedMilliseconds;
+              cumulativeTokenCount = event.tokenCount;
+              responseText = event.text;
+              response = AiResponse(
+                text: event.text,
+                tokenCount: event.tokenCount,
+                generationTimeMs: cumulativeGenerationMs,
+                finishReason: '0',
+              );
+              if (submittedViaVoice) {
+                _flushVoiceStreamFinal(event.text);
+              }
+              _resetTurnLifecycleFlags();
+              status = "Done";
+              if (committedUserAndTool) {
+                final finalAnswer = responseText;
+                final rawUntrimmed = _lastRawUntrimmedText.isNotEmpty
+                    ? _lastRawUntrimmedText
+                    : finalAnswer;
+                _lastRawUntrimmedText = "";
+                final trimmedThought =
+                    _sanitizeThoughtChunk(currentThoughtChunk).trim();
+                responseText = "";
+                _clearThoughtChunk();
+                streamingMessageTime = null;
+                streamingUserMessageTime = null;
+                await chatData.appendMessage(
+                  user: 'Gemini',
+                  author: assistantAuthorLabel,
+                  message: finalAnswer,
+                  thoughtProcess:
+                      trimmedThought.isNotEmpty ? trimmedThought : null,
+                  time: DateTime.now(),
+                );
+                _activeTurnTraceCollector?.complete(
+                  rawUntrimmedText: rawUntrimmed,
+                  committedText: finalAnswer,
+                  chatKey: chatData.currentChat,
+                  thoughtProcess:
+                      trimmedThought.isNotEmpty ? trimmedThought : null,
+                  totalTokens: cumulativeTokenCount,
+                );
+                if (submittedViaVoice) {
+                  await _tagRecentContextMessagesViaVoice(count: 1);
+                }
+                _broadcastLocalServerChatUpdated(chatData.currentChat);
+              } else {
+                await addToContext();
+                if (submittedViaVoice) {
+                  await _tagRecentContextMessagesViaVoice(count: 2);
+                }
+              }
+              prompt.clear();
+              _checkAndTriggerTitle();
+              genericRefresh();
+              try {
+                scrollChatlog(const Duration(milliseconds: 250));
+              } catch (_) {}
+              break;
+          }
+        });
+      },
+      onError: (e) {
+        if (myGenId != _streamGenerationId || _disposed) return;
+        _resetTurnLifecycleFlags();
+        isError = true;
+        status = _dictValueOrFallback('error_status', 'Error');
+        responseText = e.toString();
+        genericRefresh();
+      },
+      onDone: () {
+        eventQueue.whenComplete(() {
+          if (myGenId != _streamGenerationId || _disposed) return;
+          if (!receivedDone) {
+            _resetTurnLifecycleFlags();
+            genericRefresh();
+          }
+        });
+      },
+    );
+  }
+
   Future<void> generateStream({
     bool isEmptyStreamRetry = false,
     bool isErrorRetry = false,
     int? retryHistoryBudget,
     int? retrySystemPromptBudget,
+    bool submittedViaVoice = false,
   }) async {
     final bool hasRetryImage = isErrorRetry &&
         chatData.lastImagePath != null &&
@@ -3022,6 +4666,19 @@ class AIEngine with md.ChangeNotifier {
         _isSynthesizing ||
         _activeToolHandling) {
       return; // Don't run if already generating
+    }
+
+    if (!isEmptyStreamRetry && !isErrorRetry) {
+      _lastTurnSubmittedByVoice = submittedViaVoice;
+      _currentTurnSubmittedViaVoice = submittedViaVoice;
+      _voiceTtsMutedForTurn = false;
+      _streamingTtsChunker.reset();
+      _spokenSentenceCount = 0;
+    }
+
+    if (isDemoMode) {
+      await _runDemoGenerateStream(submittedViaVoice: submittedViaVoice);
+      return;
     }
 
     if (isAiCoreKnownUnavailable) {
@@ -3071,6 +4728,7 @@ class AIEngine with md.ChangeNotifier {
     _continuationCount = 0;
     _nullReasonContinuationCount = 0;
     _stopCutoffContinuationCount = 0;
+    _continuationZeroAddedRetried = false;
     cumulativeGenerationMs = 0;
     cumulativeTokenCount = 0;
     streamingUserMessageTime = DateTime.now();
@@ -3257,9 +4915,20 @@ class AIEngine with md.ChangeNotifier {
             }
             status = _dictValueOrFallback('streaming_response', 'Streaming response...');
             _appendThoughtChunk(event.thought);
+            final bool isThoughtOnlyTick = event.thought != null &&
+                event.thought!.trim().isNotEmpty &&
+                (event.response == null || event.response!.text.trim().isEmpty);
             if (event.response != null) {
               response = event.response!;
               responseText = event.response!.text;
+              _lastRawUntrimmedText = responseText;
+              _activeTurnTraceCollector?.onTextUpdate(responseText);
+              if (responseText.isNotEmpty) {
+                _feedVoiceStreamIncremental(
+                  responseText,
+                  isThoughtStreaming: isThoughtOnlyTick,
+                );
+              }
             }
             if (!emittedFirstStreamTick ||
                 uiTickStopwatch.elapsed >= _streamUiTickInterval) {
@@ -3449,8 +5118,7 @@ class AIEngine with md.ChangeNotifier {
                 await continueGenerating();
               } else {
                 final bool invalidTurn1Tool =
-                    M3xToolCallParser.looksLikeIncompleteToolCall(responseText) ||
-                        _looksLikeInvalidToolJson(responseText);
+                    _looksLikeInvalidToolJson(responseText);
                 if (invalidTurn1Tool) {
                   if (!_toolFreeFallbackUsed &&
                       !_lastToolFailed &&
@@ -3459,10 +5127,18 @@ class AIEngine with md.ChangeNotifier {
                     await _triggerToolFreeFallbackAnswer(effectiveUserPrompt);
                     break;
                   }
-                  await log("mesh", "error", "Discarding incomplete tool call after continuation limit: $responseText");
+                  await log(
+                    "mesh",
+                    "error",
+                    "Discarding incomplete tool call after continuation limit (chars=${responseText.length})",
+                    sendRemote: false,
+                  );
                   responseText = _buildIncompleteToolFallback();
                 } else {
-                  responseText = trimTrailingIncompleteSentence(responseText);
+                  _lastRawUntrimmedText = responseText;
+                  responseText = scrubTrailingPartialMarkdown(
+                    trimTrailingIncompleteSentence(responseText),
+                  );
                 }
                 // Natural stop or cap reached — commit
                 _resetTurnLifecycleFlags();
@@ -3557,8 +5233,25 @@ class AIEngine with md.ChangeNotifier {
 
   static final RegExp _leadingEllipsisPattern =
       RegExp(r'^\s*(?:\.{2,}|…+|\.\s*\.\s*\.)\s*');
+  static final RegExp _leadingSpeakerPrefixPattern = RegExp(
+    r'^\s*(?:PAIOS|Assistant|Gemini)\s*:\s*',
+    caseSensitive: false,
+  );
   static final RegExp _trailingEllipsisPattern =
       RegExp(r'(?:\.{3,}|…+)\s*$');
+  static final RegExp _listLinePrefixRegex =
+      RegExp(r'^\s*(?:[-*+]|\d+[.)])\s+');
+  static final RegExp _listItemHeaderRegex = RegExp(
+    r'^\s*(?:[-*+]|\d+[.)])\s+(?:\*{1,2}|`)(?:[a-zA-Z0-9_\\-]{1,30}\s+(?:\*{1,2}|`))?([a-zA-Z0-9_\\-]{3,80}):?(?:\*{1,2}|`)\s*:?',
+  );
+  static final RegExp _trailingPartialListStubLineRegex = RegExp(
+    r'^\s*(?:[-*+]|\d+[.)])(?:\s+(?:[*_`~:\s]*|(?:(?:\*{1,2}|`)(?:[a-zA-Z0-9_\\-]{1,30}\s+(?:\*{1,2}|`))?[a-zA-Z0-9_\\-]*))?)?$',
+  );
+  static final RegExp _trailingBareMarkdownLineRegex = RegExp(
+    r'^\s*(?:\*{1,2}|_{1,2}|`{1,2})\s*$',
+  );
+  static final RegExp _listNumberBeforePeriodRegex =
+      RegExp(r'(?:^|\n)\s*\d+\.$');
   static final RegExp _wordCharRegex = RegExp(r'[\p{L}\p{N}]', unicode: true);
   static final RegExp _joinBoundaryCharRegex =
       RegExp(r'[\s,.;:!?\(\)\[\]{}"“”' "'" r'’\-—/…]');
@@ -3568,6 +5261,64 @@ class AIEngine with md.ChangeNotifier {
   static String stripLeadingEllipsis(String chunk) {
     if (chunk.isEmpty) return chunk;
     return chunk.replaceFirst(_leadingEllipsisPattern, '');
+  }
+
+  /// Strips a leading echoed speaker prefix (`Assistant:`, `PAIOS:`, `Gemini:`)
+  /// with optional surrounding whitespace.
+  static String stripLeadingSpeakerPrefix(String text) {
+    if (text.isEmpty) return text;
+    return text.replaceFirst(_leadingSpeakerPrefixPattern, '');
+  }
+
+  /// Returns true while a streaming round-0 buffer could still turn into a
+  /// leading speaker prefix (`Assistant:`, `PAIOS:`, `Gemini:`), so callers can
+  /// defer emitting partial prefix characters and keep streaming monotonic.
+  static bool _isPotentialLeadingSpeakerPrefix(String text) {
+    final trimmed = text.trimLeft().toLowerCase();
+    if (trimmed.isEmpty) return true;
+    const labels = <String>['assistant:', 'paios:', 'gemini:'];
+    for (final label in labels) {
+      if (label.startsWith(trimmed)) return true;
+    }
+    return RegExp(r'^(?:assistant|paios|gemini)\s+$').hasMatch(trimmed);
+  }
+
+  /// Strips stray leading speaker prefixes (`PAIOS:`, `Assistant:`, `Gemini:`)
+  /// and surrounding continuation ellipses from plain-prose continuation chunks.
+  static String _stripContinuationLeadingNoise(String chunk) {
+    if (chunk.isEmpty) return chunk;
+    String cleaned = stripLeadingEllipsis(chunk);
+    cleaned = stripLeadingSpeakerPrefix(cleaned);
+    return stripLeadingEllipsis(cleaned);
+  }
+
+  /// Strips trailing incomplete markdown/list stubs (e.g. `\n*   **`,
+  /// `\n- **`, `\n*   **paios_`, or bare unclosed list markers) while leaving
+  /// valid list items, horizontal rules, and code blocks intact.
+  @visibleForTesting
+  static String scrubTrailingPartialMarkdown(String text) {
+    final trimmed = text.trimRight();
+    if (trimmed.isEmpty) return text;
+    if (RegExp(r'```').allMatches(trimmed).length % 2 == 1) return text;
+
+    final lines = trimmed.split('\n');
+    int end = lines.length;
+    while (end > 1) {
+      final line = lines[end - 1];
+      if (line.trim().isEmpty) {
+        end--;
+        continue;
+      }
+      if (_trailingPartialListStubLineRegex.hasMatch(line) ||
+          _trailingBareMarkdownLineRegex.hasMatch(line)) {
+        end--;
+        continue;
+      }
+      break;
+    }
+    if (end == lines.length) return text;
+    final scrubbed = lines.sublist(0, end).join('\n').trimRight();
+    return scrubbed.isEmpty ? text : scrubbed;
   }
 
   static bool _isValidSuffixPrefixOverlap(
@@ -3617,18 +5368,46 @@ class AIEngine with md.ChangeNotifier {
 
   static ({String text, bool detected}) _trimRepeatedTrailingClause(
     String text, {
-    int minClauseChars = 24,
+    int minClauseChars = 40,
+    int minClauseWords = 6,
   }) {
     final trimmed = text.trimRight();
-    if (trimmed.length < minClauseChars * 2) {
+    if (trimmed.length < 72) {
       return (text: text, detected: false);
     }
     if (RegExp(r'```').allMatches(trimmed).length % 2 == 1) {
       return (text: text, detected: false);
     }
+
+    // Numbered/bulleted list lines frequently share prefixes (e.g.
+    // "1. PAIOS provides tools for ..."). Skip trimming unless the ENTIRE item
+    // body (>= 36 chars, >= 6 words) is repeated verbatim on an earlier line.
+    final lastNewlineIdx = trimmed.lastIndexOf('\n');
+    if (lastNewlineIdx >= 0) {
+      final lastLine = trimmed.substring(lastNewlineIdx + 1);
+      if (_listLinePrefixRegex.hasMatch(lastLine)) {
+        final itemBody = lastLine.replaceFirst(_listLinePrefixRegex, '').trim();
+        if (itemBody.length < 36 || _countWords(itemBody) < 6) {
+          return (text: text, detected: false);
+        }
+        final beforeLastLine = trimmed.substring(0, lastNewlineIdx).trimRight();
+        final duplicatedItem = beforeLastLine.split('\n').any((line) {
+          final priorBody = line.replaceFirst(_listLinePrefixRegex, '').trim();
+          return priorBody == itemBody;
+        });
+        if (duplicatedItem) {
+          return (text: beforeLastLine, detected: true);
+        }
+        return (text: text, detected: false);
+      }
+    }
+
     final boundaryMatches = RegExp(
       r'[.!?。！？]["”’\x27\)\]\*_]*\s+',
-    ).allMatches(trimmed).toList();
+    ).allMatches(trimmed).where((m) {
+      final prefix = trimmed.substring(0, m.end).trimRight();
+      return !_listNumberBeforePeriodRegex.hasMatch(prefix);
+    }).toList();
     if (boundaryMatches.isEmpty) {
       return (text: text, detected: false);
     }
@@ -3636,7 +5415,10 @@ class AIEngine with md.ChangeNotifier {
     final String beforeBoundary =
         trimmed.substring(0, lastMatch.end).trimRight();
     final String trailingClause = trimmed.substring(lastMatch.end).trim();
-    if (trailingClause.length < minClauseChars ||
+    if (trailingClause.isEmpty ||
+        _listLinePrefixRegex.hasMatch(trailingClause) ||
+        trailingClause.length < minClauseChars ||
+        _countWords(trailingClause) < minClauseWords ||
         beforeBoundary.length < minClauseChars) {
       return (text: text, detected: false);
     }
@@ -3666,7 +5448,13 @@ class AIEngine with md.ChangeNotifier {
     String incoming,
   ) {
     String cleaned = stripLeadingEllipsis(incoming);
-    if (existing.isEmpty) return (text: cleaned, trimmedLoop: false);
+    if (existing.isEmpty) {
+      final trimmedClean = cleaned.trimLeft();
+      if (!trimmedClean.startsWith('{') && !trimmedClean.startsWith('```')) {
+        cleaned = _stripContinuationLeadingNoise(cleaned);
+      }
+      return (text: cleaned, trimmedLoop: false);
+    }
     if (cleaned.isEmpty) return (text: existing, trimmedLoop: false);
 
     final trimmedExistingLeft = existing.trimLeft();
@@ -3704,7 +5492,11 @@ class AIEngine with md.ChangeNotifier {
       return (text: '$existing$sep$cleaned', trimmedLoop: false);
     }
 
-    // Plain prose: strip trailing standalone continuation ellipsis from existing
+    // Plain prose: strip stray leading speaker prefixes ("PAIOS:", "Assistant:")
+    // and trailing standalone continuation ellipsis from existing
+    cleaned = _stripContinuationLeadingNoise(cleaned);
+    if (cleaned.isEmpty) return (text: existing, trimmedLoop: false);
+
     final String baseExisting = existing.replaceFirst(_trailingEllipsisPattern, '');
     if (baseExisting.isEmpty) return (text: cleaned, trimmedLoop: false);
 
@@ -3733,10 +5525,19 @@ class AIEngine with md.ChangeNotifier {
       }
     }
 
+    final String existingLastLine = baseExisting.split('\n').last;
+    final bool continuingListItem =
+        _listLinePrefixRegex.hasMatch(cleaned) ||
+            _listLinePrefixRegex.hasMatch(existingLastLine);
+
     // 3. Repeated trailing clause / sentence rollback within last 280 chars (>= 18 chars)
+    // Skip for list items so parallel list items sharing a prefix are never mangled;
+    // full verbatim duplicate list items are still caught by _trimRepeatedTrailingClause.
     const int minClauseMatch = 18;
     bool strippedPrefix = false;
-    if (cleaned.length >= minClauseMatch && baseExisting.length >= minClauseMatch) {
+    if (!continuingListItem &&
+        cleaned.length >= minClauseMatch &&
+        baseExisting.length >= minClauseMatch) {
       final int windowStart =
           baseExisting.length > 280 ? baseExisting.length - 280 : 0;
       final String probe = cleaned.substring(0, minClauseMatch);
@@ -3772,9 +5573,12 @@ class AIEngine with md.ChangeNotifier {
       }
     }
 
-    // 3b. Earlier-sentence prefix deduplication across full baseExisting (>= 24 chars)
-    const int minFullPrefixMatch = 24;
+    // 3b. Earlier-sentence prefix deduplication across full baseExisting
+    // (>= 40 chars AND >= 6 words, skipping list items).
+    const int minFullPrefixMatch = 40;
+    const int minFullPrefixWords = 6;
     if (!strippedPrefix &&
+        !continuingListItem &&
         cleaned.length >= minFullPrefixMatch &&
         baseExisting.length >= minFullPrefixMatch) {
       final String probe = cleaned.substring(0, minFullPrefixMatch);
@@ -3793,10 +5597,12 @@ class AIEngine with md.ChangeNotifier {
               baseExisting[idx + matchLen] == cleaned[matchLen]) {
             matchLen++;
           }
-          final String deduped = cleaned.substring(matchLen).trimLeft();
-          if (deduped.isEmpty) return (text: baseExisting, trimmedLoop: true);
-          cleaned = deduped;
-          break;
+          if (_countWords(cleaned.substring(0, matchLen)) >= minFullPrefixWords) {
+            final String deduped = cleaned.substring(matchLen).trimLeft();
+            if (deduped.isEmpty) return (text: baseExisting, trimmedLoop: true);
+            cleaned = deduped;
+            break;
+          }
         }
         searchFrom = idx - 1;
       }
@@ -3874,6 +5680,11 @@ class AIEngine with md.ChangeNotifier {
       }
     }
 
+    final repeatedListHeaders = _trimRepeatedListHeaders(trimmed);
+    if (repeatedListHeaders.detected) {
+      return repeatedListHeaders;
+    }
+
     final repeatedClause = _trimRepeatedTrailingClause(trimmed);
     if (repeatedClause.detected) {
       return repeatedClause;
@@ -3882,7 +5693,86 @@ class AIEngine with md.ChangeNotifier {
     return (text: text, detected: false);
   }
 
+  /// Detects repeated bold/backticked list item headers (including escaped
+  /// underscores like `\_`, optional `paios_` prefix variants, and inline
+  /// double-bold glitches like `*   **paios **paios\_query\_...:**`) and trims
+  /// back to right before the first repeated list item in the trailing block.
+  static ({String text, bool detected}) _trimRepeatedListHeaders(String text) {
+    final lines = text.split('\n');
+    if (lines.length < 2) return (text: text, detected: false);
+
+    final seenExact = <String>{};
+    final seenBase = <String>{};
+    bool sawListItem = false;
+    bool separatedSinceLastListItem = false;
+    int? firstRepeatLine;
+    int repeatCount = 0;
+    bool anySameListRepeat = false;
+    bool anyIdentifierRepeat = false;
+
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.trim().isEmpty) continue;
+
+      final match = _listItemHeaderRegex.firstMatch(line);
+      if (match == null) {
+        if (sawListItem &&
+            !_listLinePrefixRegex.hasMatch(line) &&
+            !_trailingPartialListStubLineRegex.hasMatch(line)) {
+          separatedSinceLastListItem = true;
+        }
+        continue;
+      }
+
+      sawListItem = true;
+      final rawHeader = match.group(1)!;
+      final normalized = rawHeader
+          .replaceAll(r'\_', '_')
+          .replaceAll(r'\-', '-')
+          .toLowerCase();
+      final base = normalized.startsWith('paios_') &&
+              normalized.length > 'paios_'.length + 2
+          ? normalized.substring('paios_'.length)
+          : normalized;
+
+      final bool isExactRepeat = seenExact.contains(normalized);
+      final bool isBaseRepeat = seenBase.contains(base);
+      if (isExactRepeat || isBaseRepeat) {
+        firstRepeatLine ??= i;
+        repeatCount++;
+        if (!separatedSinceLastListItem) {
+          anySameListRepeat = true;
+        }
+        if (normalized.contains('_')) {
+          anyIdentifierRepeat = true;
+        }
+      } else {
+        seenExact.add(normalized);
+        seenBase.add(base);
+      }
+    }
+
+    if (firstRepeatLine != null &&
+        firstRepeatLine > 0 &&
+        (anySameListRepeat || anyIdentifierRepeat || repeatCount >= 3)) {
+      final kept = lines.sublist(0, firstRepeatLine).join('\n').trimRight();
+      if (kept.isNotEmpty) {
+        return (text: kept, detected: true);
+      }
+    }
+
+    return (text: text, detected: false);
+  }
+
+  /// Quirk B: malformed JSON only counts as a broken tool call when it carries a tool marker.
+  static final RegExp _toolCallMarkerRegex = RegExp(
+    r'''["'](?:tool|function|tool_calls)["']\s*:|["']action["']\s*:\s*["']tool_call["']''',
+    caseSensitive: false,
+  );
+  static bool hasToolCallMarker(String text) => _toolCallMarkerRegex.hasMatch(text);
+
   bool _looksLikeInvalidToolJson(String text) {
+    if (!hasToolCallMarker(text)) return false;
     if (M3xToolCallParser.looksLikeIncompleteToolCall(text)) return true;
     final trimmed = text.trim();
     if (!trimmed.startsWith('{') && !trimmed.startsWith('```')) return false;
@@ -4175,24 +6065,12 @@ class AIEngine with md.ChangeNotifier {
     return false;
   }
 
-  static bool _isLikelyNonProseTail(String trailingTail) {
-    final trimmedLeft = trailingTail.trimLeft();
-    if (trimmedLeft.isEmpty) return true;
-    if (RegExp(r'^(?:#{1,6}\s|[-*•+]\s|\d+[.)]\s|```|\||\{)').hasMatch(trimmedLeft)) {
-      return true;
-    }
-    final lines = trimmedLeft
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
-    if (lines.isEmpty) return true;
-    final lastLine = lines.last;
-    return RegExp(r'^(?:#{1,6}\s|[-*•+]\s|\d+[.)]\s|```|\||\{)').hasMatch(lastLine);
-  }
-
-  static bool isLikelyMidClauseCutoff(String text) {
-    final trimmed = text.trimRight();
+  /// Returns `true` only for unmistakable broken mid-token/mid-clause cutoffs
+  /// (trailing delimiter/open bracket, dangling contraction apostrophe, or
+  /// dangling conjunction/determiner/preposition/auxiliary). Used by
+  /// [trimTrailingIncompleteSentence] so readable finished phrases and list
+  /// items are never silently erased at commit time.
+  static bool _isUnmistakableBrokenCutoff(String trimmed) {
     if (trimmed.isEmpty) return false;
     if (_openMidClauseTailRegex.hasMatch(trimmed)) return true;
     if (_contractionApostropheTailRegex.hasMatch(trimmed)) return true;
@@ -4201,17 +6079,11 @@ class AIEngine with md.ChangeNotifier {
 
     final rawWords =
         trimmed.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-    if (rawWords.isEmpty) return false;
+    if (rawWords.length < 2) return false;
 
     final lastWord = _normalizeCutoffToken(rawWords.last);
-    final penultWord = rawWords.length >= 2
-        ? _normalizeCutoffToken(rawWords[rawWords.length - 2])
-        : '';
-    final prePenultWord = rawWords.length >= 3
-        ? _normalizeCutoffToken(rawWords[rawWords.length - 3])
-        : '';
-
-    if (rawWords.length >= 2 && _danglingTailWords.contains(lastWord)) {
+    final penultWord = _normalizeCutoffToken(rawWords[rawWords.length - 2]);
+    if (_danglingTailWords.contains(lastWord)) {
       final isDemonstrativeObject =
           (lastWord == 'that' ||
               lastWord == 'this' ||
@@ -4222,42 +6094,30 @@ class AIEngine with md.ChangeNotifier {
         return true;
       }
     }
+    return false;
+  }
 
-    if (rawWords.length >= 4 &&
-        _modifierLeadInWords.contains(penultWord) &&
+  static bool isLikelyMidClauseCutoff(String text) {
+    final trimmed = text.trimRight();
+    if (trimmed.isEmpty) return false;
+    if (_isUnmistakableBrokenCutoff(trimmed)) return true;
+    if (_trailingMarkdownWithTerminalRegex.hasMatch(trimmed)) return false;
+    if (_terminalPunctTailRegex.hasMatch(trimmed)) return false;
+
+    final rawWords =
+        trimmed.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (rawWords.length < 4) return false;
+
+    final lastWord = _normalizeCutoffToken(rawWords.last);
+    final penultWord = _normalizeCutoffToken(rawWords[rawWords.length - 2]);
+
+    if (_modifierLeadInWords.contains(penultWord) &&
         _isLikelyTrailingModifier(lastWord)) {
       return true;
     }
 
-    if (rawWords.length >= 4 &&
-        _prepositionsBeforeDemonstrative.contains(prePenultWord) &&
-        _isLikelyTrailingModifier(penultWord) &&
-        lastWord.endsWith('ing') &&
-        lastWord.length >= 6 &&
-        RegExp(r'^[a-z]+$').hasMatch(lastWord) &&
-        !_nonCutoffIngWords.contains(lastWord)) {
+    if (_isLikelyTrailingIngParticiple(lastWord, penultWord)) {
       return true;
-    }
-
-    if (rawWords.length >= 4 &&
-        _isLikelyTrailingIngParticiple(lastWord, penultWord)) {
-      return true;
-    }
-
-    // Multi-sentence prose tail without terminal punctuation after a completed
-    // sentence (>= 25 chars).
-    if (RegExp(r'```').allMatches(trimmed).length % 2 == 0 &&
-        !M3xToolCallParser.looksLikeIncompleteToolCall(trimmed)) {
-      final priorMatches = _priorSentenceEndRegex.allMatches(trimmed).toList();
-      for (int i = priorMatches.length - 1; i >= 0; i--) {
-        final priorPrefix = trimmed.substring(0, priorMatches[i].end).trimRight();
-        if (priorPrefix.length < 25) continue;
-        final trailingTail = trimmed.substring(priorMatches[i].end).trim();
-        if (_countWords(trailingTail) >= 4 && !_isLikelyNonProseTail(trailingTail)) {
-          return true;
-        }
-        break;
-      }
     }
 
     return false;
@@ -4266,22 +6126,26 @@ class AIEngine with md.ChangeNotifier {
   static final RegExp _priorSentenceEndRegex =
       RegExp(r'[.!?。！？]["”’\x27\)\]\*_]*(?=\s+\S)');
 
-  /// Trims a trailing incomplete sentence/clause at final commit when a prior
-  /// complete sentence (`>= 25` chars) exists in [text]. Preserves single-sentence
-  /// texts, complete texts, code blocks, and tool JSON drafts unchanged.
+  /// Trims an unmistakable trailing broken mid-token/mid-clause cutoff at final
+  /// commit when a prior complete sentence (`>= 25` chars) exists in [text].
+  /// Preserves readable unpunctuated phrases, numbered/bulleted lists, single
+  /// sentences, complete texts, code blocks, and tool JSON drafts unchanged.
   static String trimTrailingIncompleteSentence(String text) {
     final trimmed = text.trimRight();
     if (trimmed.isEmpty) return text;
     if (RegExp(r'```').allMatches(trimmed).length % 2 == 1) return text;
     if (M3xToolCallParser.looksLikeIncompleteToolCall(trimmed)) return text;
-    if (!isLikelyMidClauseCutoff(trimmed)) return text;
+    if (!_isUnmistakableBrokenCutoff(trimmed)) return text;
 
     final matches = _priorSentenceEndRegex.allMatches(trimmed).toList();
     for (int i = matches.length - 1; i >= 0; i--) {
       final candidatePrefix =
           trimmed.substring(0, matches[i].end).trimRight();
+      if (_listNumberBeforePeriodRegex.hasMatch(candidatePrefix)) {
+        continue;
+      }
       if (candidatePrefix.length >= 25 &&
-          !isLikelyMidClauseCutoff(candidatePrefix)) {
+          !_isUnmistakableBrokenCutoff(candidatePrefix)) {
         return candidatePrefix;
       }
     }
@@ -4357,8 +6221,7 @@ class AIEngine with md.ChangeNotifier {
         return true;
       }
       if (_isStopFinishReason(norm)) {
-        if (!isNanoV4Active &&
-            !insideCodeBlock &&
+        if (!insideCodeBlock &&
             !isToolDraft &&
             effectiveStopCutoffCount < maxStopCutoffContinuations &&
             text.length < maxProseSoftStopChars) {
@@ -4384,8 +6247,7 @@ class AIEngine with md.ChangeNotifier {
       return true;
     }
 
-    if (!isNanoV4Active &&
-        _isMissingFinishReason(norm) &&
+    if (_isMissingFinishReason(norm) &&
         effectiveNullCount < maxNullReasonContinuations &&
         isLikelyMidClauseCutoff(text)) {
       return true;
@@ -4823,6 +6685,7 @@ class AIEngine with md.ChangeNotifier {
     final Stopwatch uiTickStopwatch = Stopwatch()..start();
 
     _resetTurnLifecycleFlags();
+    _streamingTtsChunker.reset();
     _forcedFinalSynthesis = true;
     isLoading = true;
     isGenerating = true;
@@ -4834,6 +6697,7 @@ class AIEngine with md.ChangeNotifier {
     _continuationCount = 0;
     _nullReasonContinuationCount = 0;
     _stopCutoffContinuationCount = 0;
+    _continuationZeroAddedRetried = false;
     streamingMessageTime = DateTime.now();
     status = _dictValueOrFallback('retrying_without_tools', 'Retrying without tools...');
     notifyListeners();
@@ -4913,9 +6777,20 @@ class AIEngine with md.ChangeNotifier {
             if (fr != null && fr != "null" && fr.isNotEmpty) {
               _lastFinishReason = fr;
             }
+            final bool isThoughtOnlyTick = event.thought != null &&
+                event.thought!.trim().isNotEmpty &&
+                (event.response == null || event.response!.text.trim().isEmpty);
             if (event.response != null) {
               response = event.response!;
               responseText = stripLeadingEllipsis(event.response!.text);
+              _lastRawUntrimmedText = responseText;
+              _activeTurnTraceCollector?.onTextUpdate(responseText);
+              if (responseText.isNotEmpty) {
+                _feedVoiceStreamIncremental(
+                  responseText,
+                  isThoughtStreaming: isThoughtOnlyTick,
+                );
+              }
             }
             if (!emittedFirstStreamTick ||
                 uiTickStopwatch.elapsed >= _streamUiTickInterval) {
@@ -4937,7 +6812,6 @@ class AIEngine with md.ChangeNotifier {
 
             final bool emittedTool = M3xToolCallParser.extract(responseText) != null ||
                 _extractCtrlToolCall(responseText) != null ||
-                M3xToolCallParser.looksLikeIncompleteToolCall(responseText) ||
                 _looksLikeInvalidToolJson(responseText);
             if (emittedTool || responseText.trim().isEmpty) {
               await log(
@@ -4966,9 +6840,12 @@ class AIEngine with md.ChangeNotifier {
               }
               _continuationCount++;
               _combinedResponse = responseText;
-              await continueGenerating();
+              await continueGenerating(includeTools: false);
             } else {
-              responseText = trimTrailingIncompleteSentence(responseText);
+              _lastRawUntrimmedText = responseText;
+              responseText = scrubTrailingPartialMarkdown(
+                trimTrailingIncompleteSentence(responseText),
+              );
               _resetTurnLifecycleFlags();
               status = "Done";
               await addToContext();
@@ -5005,10 +6882,16 @@ class AIEngine with md.ChangeNotifier {
   /// Continues a generation that was cut off (finishReason 0=MAX_TOKENS or 1=OTHER/timeout).
   /// The model will see its own partial answer and continue — no user "please continue" turn,
   /// so it won't respond to a conversational prompt.
-  Future<void> continueGenerating({bool isSynthesis = false}) async {
+  Future<void> continueGenerating({
+    bool isSynthesis = false,
+    bool? includeTools,
+    bool isTailAnchorRetry = false,
+  }) async {
     if (isSynthesis) {
       _isSynthesizing = true;
     }
+    final bool effectiveIncludeTools =
+        includeTools ?? (!_toolFreeFallbackUsed && !(isSynthesis && _forcedFinalSynthesis));
     final int myGenId = ++_streamGenerationId;
     bool receivedTerminalEvent = false;
     bool emittedFirstStreamTick = false;
@@ -5027,7 +6910,11 @@ class AIEngine with md.ChangeNotifier {
 
     // Use the continuation-specific init: system-level [CONTINUATION] directive,
     // no user turn, so the model simply outputs more text without addressing anyone
-    await _initForContinuation(_combinedResponse, isSynthesis: isSynthesis);
+    await _initForContinuation(
+      _combinedResponse,
+      isSynthesis: isSynthesis,
+      includeTools: effectiveIncludeTools,
+    );
     if (myGenId != _streamGenerationId || _disposed) return;
 
     final double runTemperature = chatData.chats.containsKey(currentChat) && chatData.chats[currentChat].containsKey("chatTemperature") ? chatData.chats[currentChat]["chatTemperature"] : temperature;
@@ -5035,11 +6922,21 @@ class AIEngine with md.ChangeNotifier {
     // Send a minimal system cue — the actual instruction is in the system prompt
     // This is NOT shown to the user and does NOT appear as a user message in context
     final stream = gemini.generateTextEvents(
-      prompt: "Continue.",
+      prompt: () {
+        final anchorTail =
+            Prompt.boundTailAtBoundary(_combinedResponse, maxChars: 160).trim();
+        if (anchorTail.isEmpty) return "Continue.";
+        return isTailAnchorRetry
+            ? 'Do not repeat any earlier sentences. Output ONLY the new continuation words immediately following:\n\n"...$anchorTail"'
+            : 'Continue the text below immediately after the final word without repeating any part of it:\n\n"...$anchorTail"';
+      }(),
       config: GenerationConfig(
         temperature: runTemperature,
-        enableThinking: effectiveEnableThinking,
-      ), // no token cap
+        // Root cause of the ~100-char/round cap: AICore pins maxOutputTokens at 256
+        // and thought tokens share that budget. Re-thinking every continuation round
+        // leaves ~100 visible chars, so continuation rounds never think.
+        enableThinking: false,
+      ), // no token cap (AICore ceiling = 256 output tokens incl. thoughts)
       stream: true,
     );
 
@@ -5066,6 +6963,14 @@ class AIEngine with md.ChangeNotifier {
               // Dynamically re-stitch cumulative response.text against _combinedResponse
               // so multi-token overlaps are deduplicated live without freezing on token 1.
               responseText = stitchContinuation(_combinedResponse, event.response!.text);
+              _lastRawUntrimmedText = responseText;
+              _activeTurnTraceCollector?.onTextUpdate(responseText);
+              if (responseText.isNotEmpty) {
+                _feedVoiceStreamIncremental(
+                  responseText,
+                  isThoughtStreaming: hasThought && responseText == _combinedResponse,
+                );
+              }
             }
             if (hasThought || (event.response != null && responseText != _combinedResponse)) {
               isContinuing = false;
@@ -5127,6 +7032,13 @@ class AIEngine with md.ChangeNotifier {
             // Update accumulator and displayed responseText consistently
             _combinedResponse = stitched;
             responseText = stitched;
+            _lastRawUntrimmedText = stitched;
+            _activeTurnTraceCollector?.onContinuationRound(
+              round: _continuationCount,
+              finishReason: contDoneReason,
+              netAddedChars: netAddedNonWs,
+              loopDetected: loopDetected,
+            );
 
             // Note: stats are only added to cumulative when RECURSING (see cutAgain branch).
             // On the commit path we leave them in response.x so the UI formula
@@ -5145,6 +7057,24 @@ class AIEngine with md.ChangeNotifier {
               responseText,
               lastRoundAddedNonWs: netAddedNonWs,
             );
+            // Quirk A: allow ONE tail-anchored retry when a continuation round adds 0 net chars.
+            if (netAddedNonWs <= 0 &&
+                !loopDetected &&
+                !_continuationZeroAddedRetried &&
+                _continuationCount <= 1 &&
+                _shouldContinueOnDone(contDoneReason, responseText)) {
+              _continuationZeroAddedRetried = true;
+              await log("model", "info",
+                  "Continuation #$_continuationCount added 0 chars; retrying once with tail anchor.",
+                  sendRemote: false);
+              if (myGenId != _streamGenerationId || _disposed) return;
+              await continueGenerating(
+                isSynthesis: _isSynthesizing,
+                includeTools: effectiveIncludeTools,
+                isTailAnchorRetry: true,
+              );
+              break;
+            }
             if (netAddedNonWs <= 0 || loopDetected) {
               cutAgain = false;
             }
@@ -5160,7 +7090,10 @@ class AIEngine with md.ChangeNotifier {
                 _stopCutoffContinuationCount++;
               }
               _continuationCount++;
-              await continueGenerating(isSynthesis: _isSynthesizing);
+              await continueGenerating(
+                isSynthesis: _isSynthesizing,
+                includeTools: effectiveIncludeTools,
+              );
             } else {
               final completedToolMap = _isSynthesizing
                   ? (M3xToolCallParser.extract(responseText) ??
@@ -5185,8 +7118,7 @@ class AIEngine with md.ChangeNotifier {
               }
 
               final bool badToolDraft =
-                  M3xToolCallParser.looksLikeIncompleteToolCall(responseText) ||
-                      _looksLikeInvalidToolJson(responseText);
+                  _looksLikeInvalidToolJson(responseText);
               if (!_isSynthesizing &&
                   badToolDraft &&
                   !_toolFreeFallbackUsed &&
@@ -5200,11 +7132,23 @@ class AIEngine with md.ChangeNotifier {
                   (_isSynthesizing &&
                       (_looksLikeUnformattedToolEcho(responseText) ||
                           _looksLikeHallucinatedNormalOnError(responseText)))) {
-                await log("mesh", "error", "Discarding incomplete or unformatted tool response after continuation: $responseText");
+                await log(
+                  "mesh",
+                  "error",
+                  "Discarding incomplete or unformatted tool response after continuation (chars=${responseText.length})",
+                  sendRemote: false,
+                );
                 if (myGenId != _streamGenerationId || _disposed) return;
                 responseText = _buildIncompleteToolFallback();
               } else {
-                responseText = trimTrailingIncompleteSentence(responseText);
+                _lastRawUntrimmedText = responseText;
+                // Quirk C: once continuation rounds are exhausted, the text was already streamed — never trim it back.
+                final bool roundsExhausted =
+                    _continuationCount >= effectiveMaxContinuationsFor(responseText);
+                if (!roundsExhausted) {
+                  responseText = trimTrailingIncompleteSentence(responseText);
+                }
+                responseText = scrubTrailingPartialMarkdown(responseText);
                 _combinedResponse = responseText;
               }
 
@@ -5215,6 +7159,11 @@ class AIEngine with md.ChangeNotifier {
 
               if (wasSynthesizing) {
                 final committedText = responseText;
+                _flushVoiceStreamFinal(committedText);
+                final rawUntrimmed = _lastRawUntrimmedText.isNotEmpty
+                    ? _lastRawUntrimmedText
+                    : committedText;
+                _lastRawUntrimmedText = "";
                 final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
                 final commitTime = streamingMessageTime ?? DateTime.now();
                 responseText = "";
@@ -5231,8 +7180,21 @@ class AIEngine with md.ChangeNotifier {
                   time: commitTime,
                   thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
                 );
+                if (_currentTurnSubmittedViaVoice) {
+                  await _tagRecentContextMessagesViaVoice(count: 1);
+                }
+                _activeTurnTraceCollector?.complete(
+                  rawUntrimmedText: rawUntrimmed,
+                  committedText: committedText,
+                  chatKey: chatData.currentChat,
+                  thoughtProcess:
+                      trimmedThought.isNotEmpty ? trimmedThought : null,
+                  totalTokens:
+                      cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0),
+                );
                 await log("mesh", "info", "Tool synthesis complete (via continuation)");
                 await chatData.saveChat(chatData.context, chatID: chatData.currentChat);
+                _broadcastLocalServerChatUpdated(chatData.currentChat);
                 _checkAndTriggerTitle();
                 unawaited(_captureVisualMemoryIfNeeded());
                 try {
@@ -5403,6 +7365,11 @@ class AIEngine with md.ChangeNotifier {
   String _lastToolCallSignature = "";
 
   Future<void> _commitSynthesisMessage(String message, {required String logNote}) async {
+    _flushVoiceStreamFinal(message);
+    final rawUntrimmed = _lastRawUntrimmedText.isNotEmpty
+        ? _lastRawUntrimmedText
+        : message;
+    _lastRawUntrimmedText = "";
     isContinuing = false;
     isLoading = false;
     isGenerating = false;
@@ -5424,8 +7391,20 @@ class AIEngine with md.ChangeNotifier {
       time: commitTime,
       thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
     );
+    if (_currentTurnSubmittedViaVoice) {
+      await _tagRecentContextMessagesViaVoice(count: 1);
+    }
+    _activeTurnTraceCollector?.complete(
+      rawUntrimmedText: rawUntrimmed,
+      committedText: message,
+      chatKey: chatData.currentChat,
+      thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+      totalTokens:
+          cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0),
+    );
     await log("mesh", "info", logNote);
     await chatData.saveChat(chatData.context, chatID: chatData.currentChat);
+    _broadcastLocalServerChatUpdated(chatData.currentChat);
     _checkAndTriggerTitle();
     unawaited(_captureVisualMemoryIfNeeded());
     try {
@@ -5541,7 +7520,17 @@ class AIEngine with md.ChangeNotifier {
 
     _lastToolCallSignature = "${call.tool}:${jsonEncode(effectiveArgs)}";
 
-    await log("mesh", "info", "Detected tool call (#$_toolTurnCount): '${call.tool}' on app: '$effectiveApp' with arguments: ${jsonEncode(effectiveArgs)}");
+    await log(
+      "mesh",
+      "info",
+      AnalyticsService.formatSafeToolCallLog(
+        turn: _toolTurnCount,
+        toolName: call.tool,
+        appName: effectiveApp,
+        arguments: effectiveArgs,
+      ),
+      sendRemote: false,
+    );
     if (myGenId != _streamGenerationId || _disposed) return;
 
     status = "Executing ${call.tool}...";
@@ -5549,6 +7538,14 @@ class AIEngine with md.ChangeNotifier {
     isGenerating = true;
     _isSynthesizing = true;
     notifyListeners();
+
+    _activeTurnTraceCollector?.onToolCall(
+      app: effectiveApp,
+      tool: call.tool,
+      arguments: effectiveArgs,
+    );
+    _activeTurnTraceCollector?.resetDisplayedTextBaseline();
+    final Stopwatch toolSw = Stopwatch()..start();
 
     final bool isPermitted = internalMod != null
         ? isExtensionEnabled(internalMod.id)
@@ -5567,6 +7564,7 @@ class AIEngine with md.ChangeNotifier {
             effectiveArgs,
             callId: call.id,
           );
+    toolSw.stop();
     if (myGenId != _streamGenerationId || _disposed) return;
 
     final String resultPayload;
@@ -5602,17 +7600,49 @@ class AIEngine with md.ChangeNotifier {
             ? "[TOOL ERROR — PARAMETER] Calling '${call.tool}' failed: $errMsg"
             : "[TOOL ERROR — DATA UNAVAILABLE] Calling '${call.tool}' failed: $errMsg";
       }
-      await log("mesh", "error", "Tool '${call.tool}' failed (infra=$isInfra, retry=$allowSelfCorrection): $resultPayload");
+      await log(
+        "mesh",
+        "error",
+        "Tool '${call.tool}' failed (infra=$isInfra, retry=$allowSelfCorrection, bytes=${resultPayload.length})",
+        sendRemote: false,
+      );
+      unawaited(logger.logToolCall(
+        toolName: call.tool,
+        appName: effectiveApp,
+        success: false,
+        isInfraError: isInfra,
+      ));
     } else {
       _lastToolFailed = false;
       _lastToolErrorText = "";
       _lastToolErrorIsInfra = false;
       resultPayload = jsonEncode(toolResult.result ?? {});
       toolResultEntry = "[TOOL RESULT: $resultPayload]";
-      await log("mesh", "info", "Tool '${call.tool}' succeeded: $resultPayload");
+      await log(
+        "mesh",
+        "info",
+        "Tool '${call.tool}' succeeded (bytes=${resultPayload.length})",
+        sendRemote: false,
+      );
+      unawaited(logger.logToolCall(
+        toolName: call.tool,
+        appName: effectiveApp,
+        success: true,
+      ));
     }
     if (myGenId != _streamGenerationId || _disposed) return;
     _lastToolResultPayload = resultPayload;
+    dynamic decodedToolResultForTrace = resultPayload;
+    try {
+      decodedToolResultForTrace = jsonDecode(resultPayload);
+    } catch (_) {}
+    _activeTurnTraceCollector?.onToolResult(
+      app: effectiveApp,
+      tool: call.tool,
+      arguments: effectiveArgs,
+      result: decodedToolResultForTrace,
+      durationMs: toolSw.elapsedMilliseconds,
+    );
 
     if (!isFollowUpTurn) {
       await chatData.appendMessage(
@@ -5673,12 +7703,14 @@ class AIEngine with md.ChangeNotifier {
     isGenerating = true;
     isContinuing = false;
     _isSynthesizing = true;
+    _streamingTtsChunker.reset();
     responseText = "";
     _clearThoughtChunk();
     _lastFinishReason = "";
     _continuationCount = 0;
     _nullReasonContinuationCount = 0;
     _stopCutoffContinuationCount = 0;
+    _continuationZeroAddedRetried = false;
     _combinedResponse = "";
     streamingMessageTime = DateTime.now();
     notifyListeners();
@@ -5786,10 +7818,21 @@ class AIEngine with md.ChangeNotifier {
             if (fr != null && fr != "null" && fr.isNotEmpty) {
               _lastFinishReason = fr;
             }
+            final bool isThoughtOnlyTick = event.thought != null &&
+                event.thought!.trim().isNotEmpty &&
+                (event.response == null || event.response!.text.trim().isEmpty);
             if (event.response != null) {
               response = event.response!;
               responseText = stripLeadingEllipsis(event.response!.text);
               _combinedResponse = responseText;
+              _lastRawUntrimmedText = responseText;
+              _activeTurnTraceCollector?.onTextUpdate(responseText);
+              if (responseText.isNotEmpty) {
+                _feedVoiceStreamIncremental(
+                  responseText,
+                  isThoughtStreaming: isThoughtOnlyTick,
+                );
+              }
             }
             if (!emittedFirstStreamTick ||
                 uiTickStopwatch.elapsed >= _streamUiTickInterval) {
@@ -5863,7 +7906,10 @@ class AIEngine with md.ChangeNotifier {
               );
               if (myGenId != _streamGenerationId || _disposed) return;
               if (kDebugMode) print("[AUTO-CONTINUE #$_continuationCount] tool synthesis reason=$doneReason");
-              await continueGenerating(isSynthesis: true);
+              await continueGenerating(
+                isSynthesis: true,
+                includeTools: !forceFinalNoTools,
+              );
             } else if (!forceFinalNoTools &&
                 _looksLikeUnformattedToolEcho(responseText)) {
               await log(
@@ -5882,12 +7928,16 @@ class AIEngine with md.ChangeNotifier {
               );
             } else {
               final bool badOutput =
-                  M3xToolCallParser.looksLikeIncompleteToolCall(responseText) ||
+                  (hasToolCallMarker(responseText) &&
+                          M3xToolCallParser.looksLikeIncompleteToolCall(responseText)) ||
                       _looksLikeUnformattedToolEcho(responseText) ||
                       _looksLikeHallucinatedNormalOnError(responseText);
+              _lastRawUntrimmedText = responseText;
               final finalMessage = badOutput
                   ? _buildIncompleteToolFallback()
-                  : trimTrailingIncompleteSentence(responseText);
+                  : scrubTrailingPartialMarkdown(
+                      trimTrailingIncompleteSentence(responseText),
+                    );
               _forcedFinalSynthesis = false;
               await _commitSynthesisMessage(
                 finalMessage,
@@ -5907,7 +7957,12 @@ class AIEngine with md.ChangeNotifier {
             streamingMessageTime = null;
             streamingUserMessageTime = null;
             responseText = event.error ?? "Error during tool synthesis";
-            await log("mesh", "error", responseText);
+            await log(
+              "mesh",
+              "error",
+              "Tool synthesis error (type=${_classifyError(responseText)}, code=${_extractErrorCode(responseText)})",
+              sendRemote: false,
+            );
             break;
         }
         genericRefresh();
@@ -6022,10 +8077,22 @@ class AIEngine with md.ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    if (_foregroundWaiters.isNotEmpty) {
+      final waiters = List<Completer<bool>>.from(_foregroundWaiters);
+      _foregroundWaiters.clear();
+      for (final waiter in waiters) {
+        if (!waiter.isCompleted) {
+          waiter.complete(false);
+        }
+      }
+    }
     prompt.dispose();
     instructions.dispose();
     _statusSubscription?.cancel();
+    _speechSubscription?.cancel();
+    _demoSubscription?.cancel();
     _aiSubscription?.cancel(); // Cancel stream
+    unawaited(_localAiServer.stop());
     unawaited(gemini.dispose()); // Tell native code to clean up
     super.dispose();
   }

@@ -1,13 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:m3x_chat/m3x_chat.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
-import 'package:provider/provider.dart';
-import 'package:geminilocal/engine.dart';
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'platform_bridge_stub.dart'
+    if (dart.library.io) 'platform_bridge_io.dart';
 
 
 class Cards {
@@ -180,41 +180,73 @@ class CardContents {
     required String subtitle,
     required VoidCallback action,
     Widget? trailing,
+    bool selected = false,
   }) {
     final bool hasSubtitle = subtitle.isNotEmpty;
-    return InkWell(
-      onTap: action,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-            horizontal: 20, vertical: 10
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (!hasSubtitle) const SizedBox(height: 10),
-                  Text(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+    return Builder(
+      builder: (context) {
+        final ColorScheme scheme = Theme.of(context).colorScheme;
+        final Color? emphasisColor =
+            selected ? scheme.onSecondaryContainer : null;
+        final Color? subtitleColor = selected
+            ? scheme.onSecondaryContainer.withValues(alpha: 0.85)
+            : null;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: action,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                child: IconTheme.merge(
+                  data: IconThemeData(color: emphasisColor),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (!hasSubtitle) const SizedBox(height: 10),
+                            Text(
+                              title,
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 18,
+                                color: emphasisColor,
+                              ),
+                            ),
+                            if (hasSubtitle)
+                              Text(
+                                subtitle,
+                                style: subtitleColor != null
+                                    ? TextStyle(color: subtitleColor)
+                                    : null,
+                              )
+                            else
+                              const SizedBox(height: 10),
+                          ],
+                        ),
+                      ),
+                      if (trailing != null) ...[
+                        const SizedBox(width: 12),
+                        trailing,
+                      ],
+                    ],
                   ),
-                  if (hasSubtitle)
-                    Text(subtitle)
-                  else
-                    const SizedBox(height: 10),
-                ],
+                ),
               ),
             ),
-            if (trailing != null) ...[
-              const SizedBox(width: 12),
-              trailing,
-            ],
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
   static Widget halfTap({
@@ -265,52 +297,86 @@ class CardContents {
     required VoidCallback action,
     required IconData icon,
     required Color color,
-    required Color colorBG
+    required Color colorBG,
+    Widget? trailing,
+    bool selected = false,
   }) {
     final bool hasSubtitle = subtitle.isNotEmpty;
-    return InkWell(
-      onTap: action,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-            horizontal: 20, vertical: 10
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.start,
-          children: [
-            ClipRRect(
-              clipBehavior: Clip.hardEdge,
-              borderRadius: const BorderRadius.all(Radius.circular(35)),
-              child: Container(
-                height: 35,
-                width: 35,
-                color: colorBG,
-                child: Icon(
-                  icon,
-                  color: color,
+    return Builder(
+      builder: (context) {
+        final ColorScheme scheme = Theme.of(context).colorScheme;
+        final Color? emphasisColor =
+            selected ? scheme.onSecondaryContainer : null;
+        final Color? subtitleColor = selected
+            ? scheme.onSecondaryContainer.withValues(alpha: 0.85)
+            : null;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: action,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      clipBehavior: Clip.hardEdge,
+                      borderRadius: const BorderRadius.all(Radius.circular(35)),
+                      child: Container(
+                        height: 35,
+                        width: 35,
+                        color: colorBG,
+                        child: Icon(
+                          icon,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 15),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (!hasSubtitle) const SizedBox(height: 10),
+                          Text(
+                            title,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 18,
+                              color: emphasisColor,
+                            ),
+                          ),
+                          if (hasSubtitle)
+                            Text(
+                              subtitle,
+                              style: subtitleColor != null
+                                  ? TextStyle(color: subtitleColor)
+                                  : null,
+                            )
+                          else
+                            const SizedBox(height: 10),
+                        ],
+                      ),
+                    ),
+                    if (trailing != null) ...[
+                      const SizedBox(width: 12),
+                      trailing,
+                    ],
+                  ],
                 ),
               ),
             ),
-            const SizedBox(width: 15),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (!hasSubtitle) const SizedBox(height: 10),
-                  Text(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-                  ),
-                  if (hasSubtitle)
-                    Text(subtitle)
-                  else
-                    const SizedBox(height: 10),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
   static Widget static({
@@ -413,61 +479,93 @@ class CardContents {
     required String subtitle,
     required VoidCallback action,
     required VoidCallback secondAction,
-    required IconData icon
+    required IconData icon,
+    bool selected = false,
   }) {
     final bool hasSubtitle = subtitle.isNotEmpty;
-    return InkWell(
-      onTap: action,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-            horizontal: 20, vertical: 10
-        ),
-        child: IntrinsicHeight(
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (!hasSubtitle) const SizedBox(height: 10),
-                    Text(
-                      title,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (hasSubtitle)
-                      Text(
-                        subtitle,
-                        overflow: TextOverflow.ellipsis,
-                      )
-                    else
-                      const SizedBox(height: 10),
-                  ],
+    return Builder(
+      builder: (context) {
+        final ColorScheme scheme = Theme.of(context).colorScheme;
+        final Color? emphasisColor =
+            selected ? scheme.onSecondaryContainer : null;
+        final Color? subtitleColor = selected
+            ? scheme.onSecondaryContainer.withValues(alpha: 0.85)
+            : null;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: action,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                child: IntrinsicHeight(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (!hasSubtitle) const SizedBox(height: 10),
+                            Text(
+                              title,
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 18,
+                                color: emphasisColor,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (hasSubtitle)
+                              Text(
+                                subtitle,
+                                style: subtitleColor != null
+                                    ? TextStyle(color: subtitleColor)
+                                    : null,
+                                overflow: TextOverflow.ellipsis,
+                              )
+                            else
+                              const SizedBox(height: 10),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          VerticalDivider(
+                            thickness: 3,
+                            radius: const BorderRadius.all(Radius.circular(15)),
+                            color: selected
+                                ? scheme.onSecondaryContainer
+                                    .withValues(alpha: 0.25)
+                                : null,
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              icon,
+                              size: 32,
+                              color: emphasisColor,
+                            ),
+                            onPressed: secondAction,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(width: 8),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const VerticalDivider(
-                    thickness: 3,
-                    radius: BorderRadius.all(Radius.circular(15)),
-                  ),
-                  IconButton(
-                    icon: Icon(
-                      icon,
-                      size: 32,
-                    ),
-                    onPressed: secondAction,
-                  ),
-                ],
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
   static Widget longTap({
@@ -779,7 +877,7 @@ class text {
     }
     bool exists = false;
     try {
-      exists = File(path).existsSync();
+      exists = localFileExistsSync(path);
     } catch (_) {
       exists = false;
     }
@@ -847,6 +945,123 @@ class text {
     );
   }
 
+  static Widget _buildSpeechActionButton({
+    required BuildContext context,
+    required String rawText,
+    required int messageIndex,
+    required Dictionary? dict,
+    required bool isSpeakingThis,
+    required void Function(String rawText, int messageIndex)? onSpeakMessage,
+    required VoidCallback? onStopSpeaking,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final String tooltip = isSpeakingThis
+        ? _dictOrDefault(dict, 'voice_stop_speaking', 'Stop speaking')
+        : _dictOrDefault(dict, 'voice_read_aloud', 'Read aloud');
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 6, top: 2, bottom: 2),
+        child: IconButton(
+          key: ValueKey<String>('read_aloud_btn_$messageIndex'),
+          icon: Icon(
+            isSpeakingThis
+                ? Icons.stop_circle_rounded
+                : Icons.volume_up_rounded,
+            size: 18,
+            color: isSpeakingThis
+                ? scheme.primary
+                : scheme.onSurfaceVariant.withValues(alpha: 0.78),
+          ),
+          tooltip: tooltip,
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(6),
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            backgroundColor: isSpeakingThis
+                ? scheme.primaryContainer.withValues(alpha: 0.55)
+                : Colors.transparent,
+          ),
+          onPressed: () {
+            HapticFeedback.lightImpact();
+            if (isSpeakingThis) {
+              onStopSpeaking?.call();
+            } else {
+              onSpeakMessage?.call(rawText, messageIndex);
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  static Widget _buildRemoteImageThumbnail(
+    BuildContext context,
+    String imageUrl,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: () {
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => Dialog(
+            backgroundColor: Colors.black87,
+            insetPadding: const EdgeInsets.all(16),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 4.0,
+                  child: Image.network(
+                    imageUrl,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => Icon(
+                      Icons.broken_image_outlined,
+                      color: scheme.onSurfaceVariant,
+                      size: 48,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: IconButton.filledTonal(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 200),
+          child: Image.network(
+            imageUrl,
+            fit: BoxFit.cover,
+            height: 200,
+            errorBuilder: (_, __, ___) => Container(
+              height: 120,
+              width: 160,
+              color: scheme.surfaceContainerHighest,
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.broken_image_outlined,
+                color: scheme.onSurfaceVariant,
+                size: 32,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   List<Widget> chatlog({
     required String aiChunk,
     String aiThoughtChunk = "",
@@ -861,29 +1076,47 @@ class text {
     String? userAuthor,
     DateTime? streamingMessageTime,
     DateTime? streamingUserMessageTime,
+    bool? isSpeechAvailable,
+    bool? isVoiceSpeaking,
+    int? speakingMessageIndex,
+    void Function(String rawText, int messageIndex)? onSpeakMessage,
+    VoidCallback? onStopSpeaking,
   }) {
-    AIEngine? engine;
-    try {
-      engine = Provider.of<AIEngine>(context, listen: false);
-    } catch (_) {}
+    final PaiosChatController? controller = maybeReadChatController(context);
 
-    final Dictionary? effectiveDict = dict ?? engine?.dict;
+    final bool effectiveSpeechAvailable =
+        isSpeechAvailable ?? (controller?.isSpeechAvailable ?? false);
+    final bool effectiveIsVoiceSpeaking =
+        isVoiceSpeaking ?? (controller?.isVoiceSpeaking ?? false);
+    final int? effectiveSpeakingIndex =
+        speakingMessageIndex ?? controller?.speakingMessageIndex;
+    final void Function(String rawText, int messageIndex)? effectiveOnSpeak =
+        onSpeakMessage ??
+            (controller != null
+                ? (String rawText, int idx) =>
+                    controller.speakMessage(rawText, messageIndex: idx)
+                : null);
+    final VoidCallback? effectiveOnStopSpeaking = onStopSpeaking ??
+        (controller != null ? () => controller.stopSpeaking() : null);
+
+    final Dictionary? effectiveDict = dict ?? controller?.dict;
     final String effectiveThoughtChunk = aiThoughtChunk.isNotEmpty
         ? aiThoughtChunk
-        : (engine?.currentThoughtChunk ?? "");
-    final bool effectiveIsLoading = isLoading ?? (engine?.isLoading ?? false);
+        : (controller?.currentThoughtChunk ?? "");
+    final bool effectiveIsLoading =
+        isLoading ?? (controller?.isLoading ?? false);
     final String resolvedAssistantAuthor =
         (assistantAuthor != null && assistantAuthor.trim().isNotEmpty)
             ? assistantAuthor.trim()
-            : (engine?.assistantAuthorLabel ?? 'Gemini Nano');
+            : (controller?.assistantAuthorLabel ?? 'Gemini Nano');
     final String resolvedUserAuthor =
         (userAuthor != null && userAuthor.trim().isNotEmpty)
             ? userAuthor.trim()
             : _dictOrDefault(effectiveDict, 'chat_author_you', 'You');
     final DateTime? effectiveAiTime =
-        streamingMessageTime ?? engine?.streamingMessageTime;
+        streamingMessageTime ?? controller?.streamingMessageTime;
     final DateTime? effectiveUserTime =
-        streamingUserMessageTime ?? engine?.streamingUserMessageTime;
+        streamingUserMessageTime ?? controller?.streamingUserMessageTime;
 
     final String thinkingInProgressLabel = _dictOrDefault(
       effectiveDict,
@@ -927,13 +1160,26 @@ class text {
               : (isUser ? resolvedUserAuthor : resolvedAssistantAuthor);
 
       if (isUser) {
-        bool hasValidImage =
+        bool hasLocalImage =
             parsed.imageBytes != null && parsed.imageBytes!.isNotEmpty;
-        if (!hasValidImage &&
+        if (!hasLocalImage &&
             parsed.imagePath != null &&
             parsed.imagePath!.isNotEmpty) {
-          hasValidImage = _imagePathExists(parsed.imagePath);
+          hasLocalImage = _imagePathExists(parsed.imagePath);
         }
+        final String? rawImageUrl = rawLine['imageUrl']?.toString().trim();
+        final String? remoteBaseUrl = controller?.remoteBaseUrl;
+        final String? resolvedImageUrl = (!hasLocalImage &&
+                rawImageUrl != null &&
+                rawImageUrl.isNotEmpty &&
+                remoteBaseUrl != null &&
+                remoteBaseUrl.isNotEmpty)
+            ? (rawImageUrl.startsWith('http://') ||
+                    rawImageUrl.startsWith('https://')
+                ? rawImageUrl
+                : '$remoteBaseUrl$rawImageUrl')
+            : null;
+        final bool hasValidImage = hasLocalImage || resolvedImageUrl != null;
         if (rawMsg.isNotEmpty || hasValidImage) {
           splits.add(
             Padding(
@@ -945,6 +1191,9 @@ class text {
                   isUser: true,
                   author: effectiveAuthor,
                 ),
+                customContent: resolvedImageUrl != null
+                    ? _buildRemoteImageThumbnail(context, resolvedImageUrl)
+                    : null,
               ),
             ),
           );
@@ -1008,23 +1257,46 @@ class text {
             lastUser.isEmpty &&
             i == lastGeminiIdx &&
             i > lastUserIdx;
+        final bool showReadAloud = effectiveSpeechAvailable &&
+            !isActiveLastHistoryAi &&
+            rawMsg.trim().isNotEmpty;
+        final bool isSpeakingThis =
+            effectiveIsVoiceSpeaking && effectiveSpeakingIndex == i;
+        final Widget bubble = ChatMessageBubble(
+          showAvatar: false,
+          thoughtProcessLabel: thoughtProcessLabel,
+          thinkingInProgressLabel: thinkingInProgressLabel,
+          markdownStyleSheet: aiStyleSheet,
+          message: parsed.copyWith(
+            sender: sender.isNotEmpty ? sender : 'Gemini',
+            isUser: false,
+            author: effectiveAuthor,
+            isLoading: isActiveLastHistoryAi,
+            loadingLabel: isActiveLastHistoryAi ? continuingLabel : null,
+            clearLoadingLabel: !isActiveLastHistoryAi,
+          ),
+        );
         splits.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: ChatMessageBubble(
-              showAvatar: false,
-              thoughtProcessLabel: thoughtProcessLabel,
-              thinkingInProgressLabel: thinkingInProgressLabel,
-              markdownStyleSheet: aiStyleSheet,
-              message: parsed.copyWith(
-                sender: sender.isNotEmpty ? sender : 'Gemini',
-                isUser: false,
-                author: effectiveAuthor,
-                isLoading: isActiveLastHistoryAi,
-                loadingLabel: isActiveLastHistoryAi ? continuingLabel : null,
-                clearLoadingLabel: !isActiveLastHistoryAi,
-              ),
-            ),
+            child: showReadAloud
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      bubble,
+                      _buildSpeechActionButton(
+                        context: context,
+                        rawText: rawMsg,
+                        messageIndex: i,
+                        dict: effectiveDict,
+                        isSpeakingThis: isSpeakingThis,
+                        onSpeakMessage: effectiveOnSpeak,
+                        onStopSpeaking: effectiveOnStopSpeaking,
+                      ),
+                    ],
+                  )
+                : bubble,
           ),
         );
       }
@@ -1127,27 +1399,63 @@ class text {
       } else {
         final bool activeBubbleLoading =
             isWaitingInitial || isActiveContinuing;
+        final bool isCompletedActiveBubble = !activeBubbleLoading &&
+            !effectiveIsLoading &&
+            hasAiChunk &&
+            aiChunk.trim().isNotEmpty;
+        final int activeMessageIndex = (lastGeminiIdx != -1 &&
+                conversation[lastGeminiIdx] is Map &&
+                ((conversation[lastGeminiIdx] as Map)['message']?.toString() ==
+                        aiChunk ||
+                    aiChunk.startsWith(
+                        (conversation[lastGeminiIdx] as Map)['message']
+                                ?.toString() ??
+                            '')))
+            ? lastGeminiIdx
+            : conversation.length;
+        final bool showActiveReadAloud =
+            effectiveSpeechAvailable && isCompletedActiveBubble;
+        final bool isSpeakingActive = effectiveIsVoiceSpeaking &&
+            effectiveSpeakingIndex == activeMessageIndex;
+        final Widget activeBubble = ChatMessageBubble(
+          showAvatar: false,
+          thoughtProcessLabel: thoughtProcessLabel,
+          thinkingInProgressLabel: thinkingInProgressLabel,
+          markdownStyleSheet: aiStyleSheet,
+          message: ChatMessage(
+            sender: 'Gemini',
+            author: resolvedAssistantAuthor,
+            message: aiChunk,
+            isUser: false,
+            timestamp: effectiveAiTime,
+            thoughts: hasLiveThought ? trimmedLiveThought : null,
+            isThinkingStreaming: hasLiveThought && !hasAiChunk,
+            isLoading: activeBubbleLoading,
+            loadingLabel: isActiveContinuing ? continuingLabel : null,
+          ),
+        );
         splits.add(
           Padding(
             key: const ValueKey<String>('active_ai_bubble'),
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: ChatMessageBubble(
-              showAvatar: false,
-              thoughtProcessLabel: thoughtProcessLabel,
-              thinkingInProgressLabel: thinkingInProgressLabel,
-              markdownStyleSheet: aiStyleSheet,
-              message: ChatMessage(
-                sender: 'Gemini',
-                author: resolvedAssistantAuthor,
-                message: aiChunk,
-                isUser: false,
-                timestamp: effectiveAiTime,
-                thoughts: hasLiveThought ? trimmedLiveThought : null,
-                isThinkingStreaming: hasLiveThought && !hasAiChunk,
-                isLoading: activeBubbleLoading,
-                loadingLabel: isActiveContinuing ? continuingLabel : null,
-              ),
-            ),
+            child: showActiveReadAloud
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      activeBubble,
+                      _buildSpeechActionButton(
+                        context: context,
+                        rawText: aiChunk,
+                        messageIndex: activeMessageIndex,
+                        dict: effectiveDict,
+                        isSpeakingThis: isSpeakingActive,
+                        onSpeakMessage: effectiveOnSpeak,
+                        onStopSpeaking: effectiveOnStopSpeaking,
+                      ),
+                    ],
+                  )
+                : activeBubble,
           ),
         );
       }

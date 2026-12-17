@@ -781,7 +781,7 @@ Documentation for $title.
       M3xTool(
         name: 'query_aicore_documentation',
         app: 'paios',
-        description: "Searches official PAIOS, Google ML Kit GenAI, and AICore documentation for \"who are you?\", \"tell me about yourself\", PAIOS features, extensions, system assistant overlay, model variants, Gemini Nano architecture, supported devices, token limits, system prompts, thinking mode, function calling, and AICore APIs.",
+        description: "Searches official PAIOS, AICore, and Gemini Nano technical documentation. Never call for facts the user told you in chat history.",
         parameters: {
           'type': 'object',
           'properties': {

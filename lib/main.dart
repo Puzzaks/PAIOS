@@ -4,9 +4,11 @@ import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
+import 'package:geminilocal/pages/settings/ambient_server_dashboard.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,9 +18,13 @@ import 'firebase_options.dart';
 
 
 
-final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> paiosNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> appNavigatorKey = paiosNavigatorKey;
 
 Future<void> _initFirebaseNonBlocking() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    return;
+  }
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
@@ -47,12 +53,70 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
   int? _lastWrittenPrimary;
   int? _lastWrittenSurface;
   int? _lastWrittenOnSurface;
+  bool _pendingAmbientDashboardPush = false;
+
+  void _onExternalClientConnected() {
+    final engine = _engine;
+    if (!mounted ||
+        engine == null ||
+        !engine.localServerAutoDashboard ||
+        AmbientServerDashboardPage.isOpen ||
+        !engine.isPhoneIdleForAmbientDashboard ||
+        _pendingAmbientDashboardPush) {
+      return;
+    }
+    _pendingAmbientDashboardPush = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingAmbientDashboardPush = false;
+      final nav = paiosNavigatorKey.currentState;
+      final currentEngine = _engine;
+      if (!mounted ||
+          nav == null ||
+          currentEngine == null ||
+          !currentEngine.localServerAutoDashboard ||
+          AmbientServerDashboardPage.isOpen ||
+          !currentEngine.isPhoneIdleForAmbientDashboard) {
+        return;
+      }
+      nav.push(
+        MaterialPageRoute(
+          builder: (_) => const AmbientServerDashboardPage(),
+          settings: const RouteSettings(name: 'AmbientServerDashboardPage'),
+        ),
+      );
+    });
+  }
+
+  void _onBackgroundInferenceBlocked(String client) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    unawaited(() async {
+      try {
+        await const MethodChannel('page.puzzak.paios/server')
+            .invokeMethod<void>(
+          'showBackgroundWakeNotification',
+          <String, dynamic>{'client': client},
+        );
+      } catch (_) {}
+    }());
+  }
 
   void _openAssistantChat() {
     void pushChat() {
       final nav = appNavigatorKey.currentState;
       if (nav == null || !mounted) return;
       nav.popUntil((route) => route.isFirst);
+      final engine = _engine;
+      if (engine != null &&
+          !engine.firstLaunch &&
+          engine.currentChat != "0" &&
+          engine.chats.containsKey(engine.currentChat)) {
+        // ChatsPage's M3xAdaptiveMasterDetail automatically opens currentChat
+        // in compact or split-pane mode without pushing a duplicate route.
+        engine.notify();
+        return;
+      }
       nav.push(
         MaterialPageRoute(
           builder: (_) => const ChatPage(),
@@ -75,6 +139,8 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     final engine = Provider.of<AIEngine>(context, listen: false);
     _engine = engine;
     engine.onOpenAssistantChat = _openAssistantChat;
+    engine.onExternalClientConnected = _onExternalClientConnected;
+    engine.onBackgroundInferenceBlocked = _onBackgroundInferenceBlocked;
     engine.start();
     widget.firebaseInitFuture?.whenComplete(() {
       if (!mounted) return;
@@ -87,6 +153,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _engine?.setAppInBackground(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       _engine?.onAppResumed();
     }
@@ -97,6 +164,12 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     if (_engine?.onOpenAssistantChat == _openAssistantChat) {
       _engine?.onOpenAssistantChat = null;
+    }
+    if (_engine?.onExternalClientConnected == _onExternalClientConnected) {
+      _engine?.onExternalClientConnected = null;
+    }
+    if (_engine?.onBackgroundInferenceBlocked == _onBackgroundInferenceBlocked) {
+      _engine?.onBackgroundInferenceBlocked = null;
     }
     super.dispose();
   }
@@ -163,7 +236,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
       final activeDark = darkColorScheme ?? defaultDarkColorScheme;
       _persistThemeColorsIfChanged(activeDark);
       return MaterialApp(
-        navigatorKey: appNavigatorKey,
+        navigatorKey: paiosNavigatorKey,
         navigatorObservers: [
           if (analytics != null)
             FirebaseAnalyticsObserver(
@@ -175,6 +248,19 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
         darkTheme: themeData(darkColorScheme ?? defaultDarkColorScheme),
         themeMode: ThemeMode.system,
         debugShowCheckedModeBanner: kDebugMode,
+        builder: (context, child) {
+          final engine = _engine ?? Provider.of<AIEngine>(context, listen: false);
+          engine.updateThemeSnapshot(Theme.of(context).colorScheme);
+          return Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) {
+              if (!AmbientServerDashboardPage.isOpen) {
+                engine.recordPhoneUserInteraction();
+              }
+            },
+            child: child ?? const SizedBox.shrink(),
+          );
+        },
         initialRoute: 'ChatsPage',
         onGenerateRoute: (settings) {
           return MaterialPageRoute(

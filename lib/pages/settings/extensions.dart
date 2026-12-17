@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
-import 'package:m3x_ui/m3x_ui.dart' show MotionBlurContainer;
+import 'package:m3x_ui/m3x_ui.dart'
+    show M3xAdaptiveContentFrame, MotionBlurContainer;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
@@ -10,7 +11,14 @@ import '../../services/internal_tools_service.dart';
 import '../support/elements.dart';
 
 class ExtensionsSettingsPage extends StatefulWidget {
-  const ExtensionsSettingsPage({super.key});
+  final bool embedded;
+  final VoidCallback? onBack;
+
+  const ExtensionsSettingsPage({
+    super.key,
+    this.embedded = false,
+    this.onBack,
+  });
 
   @override
   State<ExtensionsSettingsPage> createState() => _ExtensionsSettingsPageState();
@@ -23,6 +31,132 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
   Map<String, String> _appLabels = {};
   List<Map<String, dynamic>> _allProposals = [];
 
+  String _t(AIEngine engine, String key, String fallback) {
+    return engine.dict.tryValue(key) ?? fallback;
+  }
+
+  Future<void> _refreshExtensions() async {
+    HapticFeedback.lightImpact();
+    final engine = Provider.of<AIEngine>(context, listen: false);
+    await engine.ensureMeshToolsDiscovered(forceRefresh: true);
+    if (!mounted) return;
+    await _loadData();
+  }
+
+  Widget _buildInternalModuleTile(
+    BuildContext context,
+    AIEngine engine,
+    ColorScheme scheme,
+    InternalExtensionModule mod,
+  ) {
+    final isEnabled = engine.isExtensionEnabled(mod.id);
+    final modTools = _toolsForInternalModule(engine, mod);
+    final toolNamesSummary = mod.toolNames.join(', ');
+    final iconData = _resolveInternalIcon(mod.id);
+
+    return InkWell(
+      onTap: () => _showExtensionDetails(
+        context,
+        mod.id,
+        modTools,
+        isEnabled,
+        customTitle: mod.localizedTitle(engine.dict),
+        customIcon: iconData,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: isEnabled
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(
+                iconData,
+                color: isEnabled
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          mod.localizedTitle(engine.dict),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (mod.requiresInternet) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.tertiaryContainer,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            engine.dict.value("online_badge"),
+                            style: TextStyle(
+                              color: scheme.onTertiaryContainer,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    mod.localizedDescription(engine.dict),
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    "${mod.tools.length} ${mod.tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $toolNamesSummary",
+                    style: TextStyle(
+                      color: scheme.outline,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Switch(
+              value: isEnabled,
+              onChanged: (val) async {
+                await engine.setExtensionEnabled(mod.id, val);
+                setState(() {});
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -31,6 +165,12 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
 
   String _proposalPackage(Map<String, dynamic> p) =>
       ((p['package']?.toString().trim().isNotEmpty ?? false) ? p['package'] : p['packageName'])?.toString().trim() ?? '';
+
+  static const String _speechPackageId = 'page.puzzak.speech';
+
+  bool _isSpeechPackage(String pkg) =>
+      AIEngine.canonicalExtensionId(pkg) ==
+      AIEngine.canonicalExtensionId(_speechPackageId);
 
   Map<String, dynamic>? _findProposal(String pkg) {
     final canon = AIEngine.canonicalExtensionId(pkg);
@@ -189,6 +329,20 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
       }
     }
 
+    // Ensure Speech Services appears in Connected Extensions when detected
+    final speechCanon = AIEngine.canonicalExtensionId(_speechPackageId);
+    if (engine.isSpeechAvailable && !allPkgs.contains(speechCanon)) {
+      allPkgs.add(speechCanon);
+    }
+
+    // Exclude discovered M3x Mesh apps that expose 0 tools, while keeping
+    // apps with registered tools and Speech Services when installed.
+    allPkgs.removeWhere((pkg) {
+      if (_isSpeechPackage(pkg)) return false;
+      final pkgTools = grouped[pkg];
+      return pkgTools == null || pkgTools.isEmpty;
+    });
+
     // 3. Dynamically resolve human-readable app labels via Android PackageManager
     final Map<String, String> labels = {};
     for (final pkg in allPkgs) {
@@ -330,6 +484,22 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                     controller: scrollController,
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                     children: [
+                      if (_isSpeechPackage(pkg) &&
+                          (engine.isSpeechAvailable ||
+                              _connectedPackages.contains(AIEngine.canonicalExtensionId(pkg)))) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: FilledButton.tonalIcon(
+                            key: const ValueKey<String>('open_speech_services_sheet_btn'),
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              engine.openSpeechServicesApp();
+                            },
+                            icon: const Icon(Icons.open_in_new_rounded),
+                            label: Text(engine.dict.value('voice_open_speech_services')),
+                          ),
+                        ),
+                      ],
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Text(
@@ -524,32 +694,95 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                 return !_connectedPackages.contains(canon) && !_groupedTools.containsKey(canon);
               }).toList();
 
+              final Widget? leadingWidget = widget.embedded
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.only(left: 5),
+                      child: IconButton(
+                        onPressed:
+                            widget.onBack ?? () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
+                    );
+
+              final offlineBuiltInModules = InternalToolsService.modules
+                  .where((m) => !m.requiresInternet)
+                  .toList(growable: false);
+              final onlineBuiltInModules = InternalToolsService.modules
+                  .where((m) => m.requiresInternet)
+                  .toList(growable: false);
+
+              final List<Widget> appBarActions = [
+                IconButton(
+                  onPressed: _isLoading ? null : _refreshExtensions,
+                  tooltip: _t(engine, "refresh", "Refresh"),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ];
+
               return Scaffold(
+                backgroundColor: widget.embedded ? Colors.transparent : null,
                 body: CustomScrollView(
                   slivers: [
-                    SliverAppBar.large(
-                      surfaceTintColor: Colors.transparent,
-                      leading: Padding(
-                        padding: const EdgeInsets.only(left: 5),
-                        child: IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.arrow_back_rounded),
+                    if (widget.embedded)
+                      SliverAppBar(
+                        surfaceTintColor: Colors.transparent,
+                        backgroundColor: Colors.transparent,
+                        automaticallyImplyLeading: false,
+                        toolbarHeight: 56,
+                        title: Text(
+                          engine.dict.value("extensions"),
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w600),
                         ),
+                        actions: appBarActions,
+                        pinned: true,
+                      )
+                    else
+                      SliverAppBar.large(
+                        surfaceTintColor: Colors.transparent,
+                        automaticallyImplyLeading: false,
+                        leading: leadingWidget,
+                        title: Text(engine.dict.value("extensions")),
+                        actions: appBarActions,
+                        pinned: true,
                       ),
-                      title: Text(engine.dict.value("extensions")),
-                      pinned: true,
-                    ),
                     SliverToBoxAdapter(
                       child: MotionBlurContainer(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Section 1: Master Switch
+                        child: M3xAdaptiveContentFrame(
+                          maxWidth: 880,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                            // Section 1: Agentic Mesh
                             Category.settings(
-                              title: engine.dict.value("settings_app"),
+                              title: _t(
+                                engine,
+                                "settings_agentic_mesh",
+                                "Agentic Mesh",
+                              ),
                               context: context,
                             ),
                             cards.cardGroup([
+                              CardContents.turn(
+                                title: engine.dict.value("enable_mesh"),
+                                subtitle: engine.dict.value("enable_mesh_desc"),
+                                action: () {
+                                  setState(() {
+                                    engine.enableMesh = !engine.enableMesh;
+                                  });
+                                  engine.saveSettings();
+                                },
+                                switcher: (val) {
+                                  setState(() {
+                                    engine.enableMesh = val;
+                                  });
+                                  engine.saveSettings();
+                                },
+                                value: engine.enableMesh,
+                              ),
                               CardContents.turn(
                                 title: engine.dict.value("allow_all_extensions"),
                                 subtitle: engine.dict.value("allow_all_extensions_desc"),
@@ -566,9 +799,13 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                               ),
                             ]),
 
-                            // Section 2: PAIOS Built-in Extensions
+                            // Section 2a: Built-in Offline Tools
                             Category.settings(
-                              title: engine.dict.value("built_in_extensions"),
+                              title: _t(
+                                engine,
+                                "extensions_builtin_offline",
+                                "Built-in Offline Tools",
+                              ),
                               context: context,
                             ),
                             Padding(
@@ -583,131 +820,38 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                               ),
                             ),
                             cards.cardGroup(
-                              InternalToolsService.modules.map((mod) {
-                                final isEnabled = engine.isExtensionEnabled(mod.id);
-                                final modTools = _toolsForInternalModule(engine, mod);
-                                final toolNamesSummary = mod.toolNames.join(', ');
-                                final iconData = _resolveInternalIcon(mod.id);
+                              offlineBuiltInModules
+                                  .map(
+                                    (mod) => _buildInternalModuleTile(
+                                      context,
+                                      engine,
+                                      scheme,
+                                      mod,
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
 
-                                return InkWell(
-                                  onTap: () => _showExtensionDetails(
-                                    context,
-                                    mod.id,
-                                    modTools,
-                                    isEnabled,
-                                    customTitle: mod.localizedTitle(engine.dict),
-                                    customIcon: iconData,
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 20,
-                                      vertical: 12,
+                            // Section 2b: Online Lookup Tools
+                            Category.settings(
+                              title: _t(
+                                engine,
+                                "extensions_builtin_online",
+                                "Online Lookup Tools",
+                              ),
+                              context: context,
+                            ),
+                            cards.cardGroup(
+                              onlineBuiltInModules
+                                  .map(
+                                    (mod) => _buildInternalModuleTile(
+                                      context,
+                                      engine,
+                                      scheme,
+                                      mod,
                                     ),
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          width: 40,
-                                          height: 40,
-                                          decoration: BoxDecoration(
-                                            color: isEnabled
-                                                ? scheme.primaryContainer
-                                                : scheme.surfaceContainerHighest,
-                                            borderRadius: BorderRadius.circular(12),
-                                          ),
-                                          child: Icon(
-                                            iconData,
-                                            color: isEnabled
-                                                ? scheme.onPrimaryContainer
-                                                : scheme.onSurfaceVariant,
-                                            size: 22,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 14),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Row(
-                                                children: [
-                                                  Flexible(
-                                                    child: Text(
-                                                      mod.localizedTitle(engine.dict),
-                                                      style: const TextStyle(
-                                                        fontWeight: FontWeight.bold,
-                                                        fontSize: 16,
-                                                      ),
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                    ),
-                                                  ),
-                                                  if (mod.requiresInternet) ...[
-                                                    const SizedBox(width: 8),
-                                                    Container(
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                        horizontal: 8,
-                                                        vertical: 2,
-                                                      ),
-                                                      decoration: BoxDecoration(
-                                                        color: scheme
-                                                            .tertiaryContainer,
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                          8,
-                                                        ),
-                                                      ),
-                                                      child: Text(
-                                                        engine.dict.value(
-                                                          "online_badge",
-                                                        ),
-                                                        style: TextStyle(
-                                                          color: scheme
-                                                              .onTertiaryContainer,
-                                                          fontSize: 11,
-                                                          fontWeight:
-                                                              FontWeight.bold,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ],
-                                              ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                mod.localizedDescription(engine.dict),
-                                                style: TextStyle(
-                                                  color: scheme.onSurfaceVariant,
-                                                  fontSize: 13,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                "${mod.tools.length} ${mod.tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $toolNamesSummary",
-                                                style: TextStyle(
-                                                  color: scheme.outline,
-                                                  fontSize: 12,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Switch(
-                                          value: isEnabled,
-                                          onChanged: (val) async {
-                                            await engine.setExtensionEnabled(
-                                              mod.id,
-                                              val,
-                                            );
-                                            setState(() {});
-                                          },
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
+                                  )
+                                  .toList(),
                             ),
 
                             // Section 3: Connected Extensions
@@ -732,66 +876,81 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                 ),
                               ])
                             else
-                              cards.cardGroup(
-                                _connectedPackages.map((pkg) {
-                                  final tools = _groupedTools[pkg] ?? [];
-                                  final isEnabled = engine.isExtensionEnabled(pkg);
-                                  final title = _formatPackageTitle(pkg);
-                                  final iconData = _resolveIcon(
-                                    _findProposal(pkg)?['icon']?.toString(),
-                                  );
+                              Opacity(
+                                opacity: engine.enableMesh ? 1.0 : 0.48,
+                                child: cards.cardGroup(
+                                  _connectedPackages.map((pkg) {
+                                    final tools = _groupedTools[pkg] ?? [];
+                                    final isEnabled = engine.isExtensionEnabled(pkg);
+                                    final title = _formatPackageTitle(pkg);
+                                    final iconData = _resolveIcon(
+                                      _findProposal(pkg)?['icon']?.toString(),
+                                    );
 
-                                  return InkWell(
-                                    onTap: () => _showExtensionDetails(context, pkg, tools, isEnabled),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                                      child: Row(
-                                        children: [
-                                          Container(
-                                            width: 40,
-                                            height: 40,
-                                            decoration: BoxDecoration(
-                                              color: isEnabled ? scheme.primaryContainer : scheme.surfaceContainerHighest,
-                                              borderRadius: BorderRadius.circular(12),
+                                    return InkWell(
+                                      onTap: () => _showExtensionDetails(context, pkg, tools, isEnabled),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                        child: Row(
+                                          children: [
+                                            Container(
+                                              width: 40,
+                                              height: 40,
+                                              decoration: BoxDecoration(
+                                                color: isEnabled ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+                                                borderRadius: BorderRadius.circular(12),
+                                              ),
+                                              child: Icon(
+                                                iconData,
+                                                color: isEnabled ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                                                size: 22,
+                                              ),
                                             ),
-                                            child: Icon(
-                                              iconData,
-                                              color: isEnabled ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-                                              size: 22,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 14),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  title,
-                                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Text(
-                                                  "${tools.length} ${tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $pkg",
-                                                  style: TextStyle(
-                                                    color: scheme.onSurfaceVariant,
-                                                    fontSize: 13,
+                                            const SizedBox(width: 14),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    title,
+                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                                                   ),
-                                                ),
-                                              ],
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    "${tools.length} ${tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $pkg",
+                                                    style: TextStyle(
+                                                      color: scheme.onSurfaceVariant,
+                                                      fontSize: 13,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
                                             ),
-                                          ),
-                                          Switch(
-                                            value: isEnabled,
-                                            onChanged: (val) async {
-                                              await engine.setExtensionEnabled(pkg, val);
-                                              setState(() {});
-                                            },
-                                          ),
-                                        ],
+                                            if (_isSpeechPackage(pkg) &&
+                                                (engine.isSpeechAvailable ||
+                                                    _connectedPackages.contains(AIEngine.canonicalExtensionId(pkg))))
+                                              IconButton(
+                                                key: const ValueKey<String>('open_speech_services_card_btn'),
+                                                icon: const Icon(Icons.open_in_new_rounded),
+                                                tooltip: engine.dict.value("voice_open_speech_services"),
+                                                onPressed: () {
+                                                  HapticFeedback.lightImpact();
+                                                  engine.openSpeechServicesApp();
+                                                },
+                                              ),
+                                            Switch(
+                                              value: isEnabled,
+                                              onChanged: (val) async {
+                                                await engine.setExtensionEnabled(pkg, val);
+                                                setState(() {});
+                                              },
+                                            ),
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                                  );
-                                }).toList(),
+                                    );
+                                  }).toList(),
+                                ),
                               ),
 
                             // Section 3: Works with PAIOS
@@ -916,6 +1075,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                         ),
                       ),
                     ),
+                  ),
                   ],
                 ),
               );

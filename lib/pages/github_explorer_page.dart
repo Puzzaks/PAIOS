@@ -95,7 +95,15 @@ enum IssueStatusFilter { all, open, closed }
 /// issue tracking with filtering and search, releases browser, and security status.
 class GitHubExplorerPage extends StatefulWidget {
   final int initialTab;
-  const GitHubExplorerPage({super.key, this.initialTab = 0});
+  final bool embedded;
+  final VoidCallback? onBack;
+
+  const GitHubExplorerPage({
+    super.key,
+    this.initialTab = 0,
+    this.embedded = false,
+    this.onBack,
+  });
 
   @override
   State<GitHubExplorerPage> createState() => _GitHubExplorerPageState();
@@ -885,7 +893,17 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
       child: Consumer<GitHubService>(
         builder: (context, github, _) {
           return Scaffold(
+            backgroundColor: widget.embedded ? Colors.transparent : null,
             appBar: AppBar(
+              backgroundColor: widget.embedded ? Colors.transparent : null,
+              surfaceTintColor: Colors.transparent,
+              automaticallyImplyLeading: false,
+              leading: widget.embedded
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      onPressed: widget.onBack ?? () => Navigator.pop(context),
+                    ),
               title: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1002,16 +1020,28 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
                     physics: const NeverScrollableScrollPhysics(), // Disables horizontal tab drag
                     children: [
                       // 1. Root Docs Tab (README, License, Security, Roadmap pills + markdown reader)
-                      _buildDocsViewerTab(context, github),
+                      M3xAdaptiveContentFrame(
+                        maxWidth: 880,
+                        child: _buildDocsViewerTab(context, github),
+                      ),
 
                       // 2. Issues Tab (Search, Filter by status, Details bottom sheet)
-                      _buildIssuesTab(context, github, engine),
+                      M3xAdaptiveContentFrame(
+                        maxWidth: 880,
+                        child: _buildIssuesTab(context, github, engine),
+                      ),
 
                       // 3. Releases Tab (Versions, changelogs, assets download)
-                      _buildReleasesTab(context, github, engine),
+                      M3xAdaptiveContentFrame(
+                        maxWidth: 880,
+                        child: _buildReleasesTab(context, github, engine),
+                      ),
 
                       // 4. Security Tab (Dependabot, License, Open source cards)
-                      _buildSecurityTab(context, github),
+                      M3xAdaptiveContentFrame(
+                        maxWidth: 880,
+                        child: _buildSecurityTab(context, github),
+                      ),
                     ],
                   ),
           );

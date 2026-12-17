@@ -41,7 +41,7 @@
     - Polishing and fixing issues, supporting users and optimisations
 
 
-## Phase 2 `AI Core - Improved` 11/13
+## Phase 2 `AI Core - Improved` 13/16
  - [x] **Agentism** `1.2.0`
     - Add agentic and RAG capabilities to the model with tool use loops, tool usage protocol
  - [ ] **Context expansion**
@@ -62,14 +62,20 @@
     - `Stable` (`gemini-nano-v3`) & `Preview` (`gemini-nano-v4-full` / `fast`) model switcher, live capability badges, collapsible streaming `ChatThoughtsBlock`, and decoupled parallel background downloader with speed (`B/s`–`GB/s`) & remaining-bytes progress.
  - [x] **Overlay Camera & On-Demand `inspect_screen` (3-Turn TTL)** `1.6.0`, `1.8.5`, `1.8.6`
     - Assistant overlay `Take Photo` camera capture with EXIF orientation fix, 768px fast vision downsampling + background visual memory, and lazy `inspect_screen` tool (`3`-turn TTL) replacing passive auto-attached screenshots.
- - [x] **`m3x_chat` UI, Cutoff Rescue & Cancel Hardening** `1.8.3`, `1.8.4`, `1.8.5`, `1.8.6`, `1.8.7`, `1.8.8`, `1.8.9`
-    - Standardized `m3x_chat` shrink-wrap bubbles with author attribution & tap-to-reveal timestamps, auto-continuation + mid-clause/contraction `STOP` rescue, 240-char overlap + earlier-sentence loop deduplication, `trimTrailingIncompleteSentence` (including unpunctuated multi-sentence cutoff trimming), token-budgeted sliding window, stutter guard, tool JSON repair/fallback, and stream cancel lifecycle hardening.
+ - [x] **`m3x_chat` UI, Cutoff Rescue & Cancel Hardening** `1.8.3`, `1.8.4`, `1.8.5`, `1.8.6`, `1.8.7`, `1.8.8`, `1.8.9`, `1.9.0`
+    - Standardized `m3x_chat` shrink-wrap bubbles with author attribution & tap-to-reveal timestamps, auto-continuation + mid-clause/contraction `STOP` rescue, 240-char overlap + earlier-sentence & bulleted-list loop deduplication, `enableThinking: false` continuation budget recovery, `trimTrailingIncompleteSentence` + trailing partial-markdown scrubbing, token-budgeted sliding window, stutter guard, tool JSON repair/fallback, and stream cancel lifecycle hardening.
+ - [x] **Local AI Server (OpenAI API Bridge) & QA Eval Runner** `1.9.0`
+    - On-device OpenAI-compatible HTTP server (`:11435`, LAN toggle) supporting `/v1/models`, `/v1/chat/completions`, `/v1/completions`, OpenAI `tools` (`tool_calls`), monotonic SSE streaming, and the 24-scenario `scripts/paios_eval_runner.py` benchmark suite.
+ - [x] **Self-Hosted Offline Web UI & Ambient Lockscreen Server Dashboard** `1.9.0`
+    - Serves a bundled 100% offline Flutter Web (`kIsWeb`) PAIOS UI directly from the phone's Local AI Server (`:11435`) with live SSE chat sync, multimodal image ingestion (file picker, clipboard paste, drag-and-drop), Material You theme & locale mirroring, paired with an OLED-dimmed keep-awake Ambient Lockscreen Server Dashboard showing LAN URLs, active model, active requests, connected clients, and tok/s.
  - [x] **Nightly CI/CD & Release Automation** `1.8.3`
     - Hardened `build_releases.ps1` (`-ApkOnly` / `-AabOnly`) and `publish_nightly.ps1` (`dev` branch push, GitHub Nightly Prereleases, Google Play Internal Testing upload).
  - [ ] **Ephemeral Context**
     - Implementing a "Short-Term Memory" buffer for heavy data (files/logs) that doesn't pollute the long-term chat history.
+ - [ ] **Floating Chat Bubbles (`BubbleMetadata`)** *(Planned `1.10.x`)*
+    - Play-Store-safe Android Notification Bubbles (`MessagingStyle` + `ShortcutInfo`) so users can tap a wake notification or chat to keep PAIOS expanded in a floating window over other apps while maintaining foreground AICore eligibility.
 
-## Phase 3 `Model-agnosticizm` 0/4
+## Phase 3 `Model-agnosticizm` 1/4
  - [ ] **Custom models**
     - Allow users to set up and run custom models (like Gemma 2B) besides Gemini Nano for redundancy
  - [ ] **Connectivity**
@@ -77,8 +83,8 @@
     - This has to be made in a way that allows even users who are not tech-savvy to just install the model and run it
  - [ ] **Failover**
     - Auto-switch to local model if the remote connection drops.
- - [ ] **Voice Assistant & Voice Confirmation (`M3x Mesh` Companion: PAIOS Voice)**
-    - Planned standalone **PAIOS Voice (`TinyASR` + TTS)** companion M3x Extension app (`android.speech.RecognitionService` + `TextToSpeech` + offline Live Voice loop over `M3xMesh`), split out as a standalone extension APK so PAIOS stays dependency-light.
+ - [x] **Voice Assistant & Voice Confirmation (`M3x Mesh` Companion: Speech Services)** `1.9.0`
+    - Standalone **Speech Services (`TinyASR` + TTS)** companion M3x Extension app (`page.puzzak.speech`, `android.speech.RecognitionService` + `TextToSpeech` + `M3xMesh` IPC), integrated into PAIOS chat and Assistant Overlay while keeping PAIOS dependency-light.
 
 ## Phase 4 `PAIOS` 0/∞
  - [ ] **File System Access**

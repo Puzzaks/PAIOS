@@ -2,7 +2,7 @@ name: geminilocal
 description: "Local AI, on-device client"
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.8.9+26112001
+version: 1.9.0+26121712
 
 environment:
   sdk: ^3.9.2
@@ -10,23 +10,18 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  m3x:
-    path: ../demo/packages/m3x
-  m3x_ui:
-    path: ../demo/packages/m3x_ui
-  m3x_dict:
-    path: ../demo/packages/m3x_dict
-  m3x_core:
-    path: ../demo/packages/m3x_core
-  m3x_chat:
-    path: ../demo/packages/m3x_chat
-  m3x_mesh:
-    path: ../demo/packages/m3x_mesh
+  m3x: ^0.0.7
+  m3x_ui: ^0.1.3
+  m3x_dict: ^0.0.4
+  m3x_core: ^0.0.3
+  m3x_chat: ^0.2.6
+  m3x_mesh: ^1.1.8
   provider: ^6.0.5
   dynamic_color: ^1.6.9
   shared_preferences: ^2.5.3
   http: ^1.2.0
   flutter_markdown: 0.7.7+1
+  flutter_markdown_plus: ^1.0.7
   plugin_platform_interface: ^2.1.8
   url_launcher: ^6.3.2
   share_plus: 12.0.1
@@ -73,3 +68,13 @@ flutter:
     - assets/data/
     - assets/docs/
     - assets/docs/docs_manifest.json
+    - assets/web_ui/
+    - assets/web_ui/icons/
+    - assets/web_ui/assets/
+    - assets/web_ui/assets/assets/translations/
+    - assets/web_ui/assets/fonts/
+    - assets/web_ui/assets/fonts/fallback/
+    - assets/web_ui/assets/shaders/
+    - assets/web_ui/assets/packages/material_ui/shaders/
+    - assets/web_ui/canvaskit/
+    - assets/web_ui/canvaskit/chromium/

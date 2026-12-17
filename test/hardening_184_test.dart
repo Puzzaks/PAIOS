@@ -300,7 +300,7 @@ void main() {
             },
           ),
         ],
-        maxToolSchemaChars: 480,
+        maxToolSchemaChars: 200,
       );
       expect(
         toolsPrompt,
@@ -1266,7 +1266,7 @@ void main() {
       const truncated =
           'The concept of a "paperclip maximizer" is a thought experiment that highlights a potential risk with advanced';
 
-      expect(AIEngine.maxStopCutoffContinuations, 1);
+      expect(AIEngine.maxStopCutoffContinuations, 2);
       expect(engine.shouldContinueOnDoneForTest('STOP', truncated), isTrue);
       expect(engine.shouldContinueOnDoneForTest('0', truncated), isTrue);
       expect(
@@ -1325,18 +1325,26 @@ void main() {
       );
 
       engine.modelInfo = {'isNanoV4': true};
-      expect(engine.shouldContinueOnDoneForTest('STOP', truncated), isFalse);
+      expect(engine.shouldContinueOnDoneForTest('STOP', truncated), isTrue);
       expect(
         engine.shouldContinueOnDoneForTest(
           'STOP',
           'The forecast for',
           isSynthesis: true,
         ),
+        isTrue,
+      );
+      expect(
+        engine.shouldContinueOnDoneForTest(
+          'STOP',
+          truncated,
+          stopCutoffCount: AIEngine.maxStopCutoffContinuations,
+        ),
         isFalse,
       );
     });
 
-    test('generateStream rescues a single STOP mid-clause cutoff via continueGenerating and halts after maxStopCutoffContinuations=1', () async {
+    test('generateStream rescues up to maxStopCutoffContinuations=2 STOP mid-clause cutoffs via continueGenerating', () async {
       int streamRound = 0;
       const truncatedHead =
           'The concept of a "paperclip maximizer" is a thought experiment that highlights a potential risk with advanced';
@@ -1416,11 +1424,11 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      expect(streamRound, 2);
+      expect(streamRound, 3);
       expect(engine.context.length, 2);
       expect(
         engine.context.last['message'],
-        '$truncatedHead $continuationTail',
+        '$truncatedHead $continuationTail $thirdTail',
       );
     });
 
@@ -1747,13 +1755,13 @@ void main() {
       expect(engine.downloadErrorRetryCount, 0);
     });
 
-    test('unpunctuated multi-sentence prose cutoff triggers isLikelyMidClauseCutoff and trimTrailingIncompleteSentence while keeping single sentences, lists, headings, and JSON untouched', () {
-      const multiSentenceCutoff =
+    test('readable unpunctuated multi-sentence prose, single sentences, lists, headings, and JSON stay untouched by trimTrailingIncompleteSentence', () {
+      const multiSentenceReadable =
           "I am PAIOS, an on-device AI assistant powered by Google's Gemini Nano model. I'm designed to be your personal AI, offering features like multimodal vision, a thinking mode for enhanced reasoning";
-      expect(AIEngine.isLikelyMidClauseCutoff(multiSentenceCutoff), isTrue);
+      expect(AIEngine.isLikelyMidClauseCutoff(multiSentenceReadable), isFalse);
       expect(
-        AIEngine.trimTrailingIncompleteSentence(multiSentenceCutoff),
-        "I am PAIOS, an on-device AI assistant powered by Google's Gemini Nano model.",
+        AIEngine.trimTrailingIncompleteSentence(multiSentenceReadable),
+        multiSentenceReadable,
       );
 
       // Complete single sentence without trailing punctuation

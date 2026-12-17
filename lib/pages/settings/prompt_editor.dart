@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:fluttertoast/fluttertoast.dart';
 import 'package:provider/provider.dart';
 import 'package:m3x_ui/m3x_ui.dart' show MotionBlurContainer;
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
+import '../../services/toast_service.dart';
 import '../support/elements.dart';
 
 class PromptEditorPage extends StatefulWidget {
@@ -80,7 +80,11 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                              contentController.text,
                              "User",
                            );
-                           Fluttertoast.showToast(msg: engine.dict.value("saved"));
+                           if (!context.mounted) return;
+                           await showAppToast(
+                             engine.dict.value("saved"),
+                             context: context,
+                           );
                            // If name is still the default sentinel, auto-generate one
                            if (currentName == defaultName) {
                              setState(() { engine.isLoading = true; });
@@ -190,10 +194,9 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                                                             child: IconButton(
                                                                 onPressed: () async {
                                                                   if(nameController.text.isEmpty){
-                                                                    Fluttertoast.showToast(
-                                                                        msg: engine.dict.value("name_wrong"),
-                                                                        toastLength: Toast.LENGTH_SHORT,
-                                                                        fontSize: 16.0
+                                                                    await showAppToast(
+                                                                      engine.dict.value("name_wrong"),
+                                                                      context: context,
                                                                     );
                                                                   }else {
                                                                     setState(() {

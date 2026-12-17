@@ -6,7 +6,12 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:m3x/m3x.dart' show M3x;
 import 'settings/doc_explorer.dart';
-import 'package:m3x_ui/m3x_ui.dart' show ChoiceCard, MotionBlurContainer;
+import 'package:m3x_ui/m3x_ui.dart'
+    show
+        ChoiceCard,
+        M3xAdaptiveContentFrame,
+        M3xAdaptiveSplitHero,
+        MotionBlurContainer;
 import '../engine.dart';
 import '../storage/intro_slide_repository.dart';
 import 'github_explorer_page.dart';
@@ -64,7 +69,8 @@ class IntroPageState extends State<IntroPage> {
     final engine = Provider.of<AIEngine>(context, listen: false);
     List<Map<String, dynamic>> proposals = [];
     try {
-      final jsonStr = await rootBundle.loadString('assets/data/mesh_proposals.json');
+      final jsonStr =
+          await rootBundle.loadString('assets/data/mesh_proposals.json');
       final decoded = jsonDecode(jsonStr);
       if (decoded is List) {
         proposals = decoded.whereType<Map<String, dynamic>>().toList();
@@ -78,7 +84,8 @@ class IntroPageState extends State<IntroPage> {
           AIEngine.canonicalExtensionId(p['package']!.toString()),
       for (final t in engine.toolRegistry.tools)
         if (AIEngine.canonicalToolExtensionId(t).isNotEmpty &&
-            AIEngine.canonicalToolExtensionId(t) != AIEngine.canonicalExtensionId('paios'))
+            AIEngine.canonicalToolExtensionId(t) !=
+                AIEngine.canonicalExtensionId('paios'))
           AIEngine.canonicalToolExtensionId(t),
     };
     for (final pkg in pkgsToResolve) {
@@ -126,7 +133,8 @@ class IntroPageState extends State<IntroPage> {
     final label = _meshAppLabels[canon];
     if (label != null && label.isNotEmpty) return label;
     for (final p in _meshProposals) {
-      if (AIEngine.canonicalExtensionId(p['package']?.toString() ?? '') == canon &&
+      if (AIEngine.canonicalExtensionId(p['package']?.toString() ?? '') ==
+              canon &&
           p['name'] != null) {
         return p['name'].toString();
       }
@@ -147,7 +155,9 @@ class IntroPageState extends State<IntroPage> {
 
   Future<void> _checkAssistantStatus() async {
     try {
-      final isDef = await Provider.of<AIEngine>(context, listen: false).gemini.isDefaultAssistant();
+      final isDef = await Provider.of<AIEngine>(context, listen: false)
+          .gemini
+          .isDefaultAssistant();
       if (mounted) setState(() => _isDefaultAssistant = isDef);
     } catch (_) {}
   }
@@ -171,24 +181,35 @@ class IntroPageState extends State<IntroPage> {
     await engine.endFirstLaunch();
   }
 
+  Future<void> _enterDemoMode(AIEngine engine) async {
+    HapticFeedback.lightImpact();
+    await engine.setDemoMode(true);
+    await engine.endFirstLaunch();
+  }
+
   String _calcSpeed(List log, AIEngine engine) {
     if (log.length > 1) {
       int lastSize = int.tryParse(log[log.length - 1]["value"].toString()) ?? 0;
-      int lastTime = (((log[log.length - 1]["time"] as int? ?? 0) + 1) / 1000).toInt();
+      int lastTime =
+          (((log[log.length - 1]["time"] as int? ?? 0) + 1) / 1000).toInt();
       int prevSize = int.tryParse(log[log.length - 2]["value"].toString()) ?? 0;
-      int prevTime = ((log[log.length - 2]["time"] as int? ?? 0) / 1000).toInt();
+      int prevTime =
+          ((log[log.length - 2]["time"] as int? ?? 0) / 1000).toInt();
 
       if (lastTime == prevTime || lastSize == prevSize) {
         return engine.convertSize(_latestSpeed, true);
       }
       int speed = ((lastSize - prevSize) / (lastTime - prevTime)).toInt();
       if (log.length > 2) {
-        int anotherSize = int.tryParse(log[log.length - 3]["value"].toString()) ?? 0;
-        int anotherTime = ((log[log.length - 3]["time"] as int? ?? 0) / 1000).toInt();
+        int anotherSize =
+            int.tryParse(log[log.length - 3]["value"].toString()) ?? 0;
+        int anotherTime =
+            ((log[log.length - 3]["time"] as int? ?? 0) / 1000).toInt();
         if (prevSize == anotherSize || prevTime == anotherTime) {
           return engine.convertSize(_latestSpeed, true);
         }
-        int lastSpeed = ((prevSize - anotherSize) / (prevTime - anotherTime)).toInt();
+        int lastSpeed =
+            ((prevSize - anotherSize) / (prevTime - anotherTime)).toInt();
         int avgSpeed = ((speed + lastSpeed) / 2).toInt();
         if (avgSpeed < 100) {
           return engine.convertSize(_latestSpeed, true);
@@ -284,6 +305,43 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     }
   }
 
+  Widget _buildHeroHeader({
+    required Widget visual,
+    required String title,
+    String? description,
+    Color? titleColor,
+    required ColorScheme scheme,
+    required TextTheme textTheme,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        visual,
+        const SizedBox(height: 24),
+        Text(
+          title,
+          style: textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+            color: titleColor,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        if (description != null && description.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            description,
+            style: textTheme.bodyLarge?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.45,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<AIEngine>(builder: (context, engine, child) {
@@ -349,86 +407,99 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
               ),
 
               if (requiresModelDownload && (isLastSlide || _currentPage == 3))
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.secondaryContainer,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.download_for_offline_rounded,
-                          size: 18,
-                          color: scheme.onSecondaryContainer,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _dictTemplateOrFallback(
-                              engine,
-                              'onboarding_download_required',
-                              'Download the default Gemini Nano model to continue.',
-                            ),
-                            style: textTheme.bodySmall?.copyWith(
-                              color: scheme.onSecondaryContainer,
-                              fontWeight: FontWeight.w500,
+                M3xAdaptiveContentFrame(
+                  maxWidth: 1080,
+                  compactPadding: EdgeInsets.zero,
+                  mediumPadding: EdgeInsets.zero,
+                  expandedPadding: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.download_for_offline_rounded,
+                            size: 18,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _dictTemplateOrFallback(
+                                engine,
+                                'onboarding_download_required',
+                                'Download the default Gemini Nano model to continue.',
+                              ),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSecondaryContainer,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
 
               // Bottom action bar
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 4, 24, 20),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: !isLastSlide && !requiresModelDownload
-                          ? TextButton(
-                              onPressed: () {
-                                _pageController.animateToPage(
-                                  totalSlides - 1,
-                                  duration: const Duration(milliseconds: 400),
-                                  curve: Curves.easeInOutCubic,
-                                );
-                              },
-                              child: Text(
-                                engine.dict.value("intro_skip"),
-                                overflow: TextOverflow.ellipsis,
+              M3xAdaptiveContentFrame(
+                maxWidth: 1080,
+                compactPadding: EdgeInsets.zero,
+                mediumPadding: EdgeInsets.zero,
+                expandedPadding: EdgeInsets.zero,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 4, 24, 20),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: !isLastSlide && !requiresModelDownload
+                            ? TextButton(
+                                onPressed: () {
+                                  _pageController.animateToPage(
+                                    totalSlides - 1,
+                                    duration: const Duration(milliseconds: 400),
+                                    curve: Curves.easeInOutCubic,
+                                  );
+                                },
+                                child: Text(
+                                  engine.dict.value("intro_skip"),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              )
+                            : const SizedBox(width: 72),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: !isLastSlide
+                            ? FilledButton(
+                                onPressed: () => _nextPage(totalSlides),
+                                child: Text(
+                                  engine.dict.value("intro_next"),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              )
+                            : FilledButton.icon(
+                                onPressed:
+                                    requiresModelDownload ? null : _finish,
+                                icon: const Icon(Icons.check_rounded),
+                                label: Text(
+                                  engine.dict.value("intro_get_started"),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
-                            )
-                          : const SizedBox(width: 72),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: !isLastSlide
-                          ? FilledButton(
-                              onPressed: () => _nextPage(totalSlides),
-                              child: Text(
-                                engine.dict.value("intro_next"),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            )
-                          : FilledButton.icon(
-                              onPressed: requiresModelDownload ? null : _finish,
-                              icon: const Icon(Icons.check_rounded),
-                              label: Text(
-                                engine.dict.value("intro_get_started"),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -438,7 +509,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     });
   }
 
-  // в”Ђв”Ђ BRANCH A: SUPPORTED / READY / DOWNLOADING в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  // ── BRANCH A: SUPPORTED / READY / DOWNLOADING ─────────────────────────────
 
   List<Widget> _buildBranchASlides(
     BuildContext context,
@@ -507,63 +578,38 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     return [
       // Slide A-1: 100% On-Device Intelligence
       _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Image.asset(
-              'assets/images/logo.png',
-              width: 84,
-              height: 84,
-              errorBuilder: (ctx, err, stack) => Icon(
-                Icons.psychology_rounded,
-                size: 84,
-                color: scheme.primary,
-              ),
+        child: _buildHeroHeader(
+          visual: Image.asset(
+            'assets/images/logo.png',
+            width: 84,
+            height: 84,
+            errorBuilder: (ctx, err, stack) => Icon(
+              Icons.psychology_rounded,
+              size: 84,
+              color: scheme.primary,
             ),
-            const SizedBox(height: 28),
-            Text(
-              engine.dict.value("intro_mind_on_device_title"),
-              style: textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              engine.dict.value("intro_mind_on_device_desc"),
-              style: textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.5,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
+          ),
+          title: engine.dict.value("intro_mind_on_device_title"),
+          description: engine.dict.value("intro_mind_on_device_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
         ),
       ),
 
       // Slide A-2: Anonymous Stability & Telemetry
-      _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual:
+              Icon(Icons.query_stats_rounded, size: 72, color: scheme.primary),
+          title: engine.dict.value("intro_telemetry_title"),
+          description: engine.dict.value("intro_telemetry_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.query_stats_rounded, size: 72, color: scheme.primary),
-            const SizedBox(height: 24),
-            Text(
-              engine.dict.value("intro_telemetry_title"),
-              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              engine.dict.value("intro_telemetry_desc"),
-              style: textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
             cards.cardGroup([
               CardContents.turn(
                 title: engine.dict.value("allow_anonymous_usage"),
@@ -599,28 +645,19 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       ),
 
       // Slide A-3: Default Assistant Setup
-      _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual:
+              Icon(Icons.assistant_rounded, size: 72, color: scheme.primary),
+          title: engine.dict.value("intro_assistant_title"),
+          description: engine.dict.value("intro_assistant_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.assistant_rounded, size: 72, color: scheme.primary),
-            const SizedBox(height: 24),
-            Text(
-              engine.dict.value("intro_assistant_title"),
-              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              engine.dict.value("intro_assistant_desc"),
-              style: textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
             cards.cardGroup([
               if (!_isDefaultAssistant)
                 CardContents.tapIcon(
@@ -654,34 +691,24 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       ),
 
       // Slide A-4: Preparing / Ready / Downloadable / Checking Gemini Nano
-      _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual:
+              Icon(Icons.psychology_rounded, size: 72, color: scheme.primary),
+          title: slideA4Title,
+          description: slideA4Desc,
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.psychology_rounded, size: 72, color: scheme.primary),
-            const SizedBox(height: 24),
-            Text(
-              slideA4Title,
-              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              slideA4Desc,
-              style: textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
             Category.settings(
               title: engine.dict.value("settings_status"),
               context: context,
             ),
             cards.cardGroup([
-              // Ready / Already downloaded state (mutually exclusive with download/checking cards)
               if (isModelReady)
                 CardContents.tapIcon(
                   title: _dictTemplateOrFallback(
@@ -703,7 +730,6 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                   color: scheme.primary,
                   action: () {},
                 )
-              // Active variant download with live DownloadStarted.bytesToDownload / speed / remaining
               else if (activeDownload != null) ...[
                 if (activeDownload.totalBytes > 0)
                   CardContents.progress(
@@ -718,11 +744,17 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                           )
                             .replaceAll(
                               '{speed}',
-                              engine.convertSize(activeDownload.bytesPerSec.round(), true),
+                              engine.convertSize(
+                                activeDownload.bytesPerSec.round(),
+                                true,
+                              ),
                             )
                             .replaceAll(
                               '{remaining}',
-                              engine.convertSize(activeDownload.remainingBytes, false),
+                              engine.convertSize(
+                                activeDownload.remainingBytes,
+                                false,
+                              ),
                             )
                         : _dictTemplateOrFallback(
                             engine,
@@ -730,7 +762,10 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                             '{remaining} remaining',
                           ).replaceAll(
                             '{remaining}',
-                            engine.convertSize(activeDownload.remainingBytes, false),
+                            engine.convertSize(
+                              activeDownload.remainingBytes,
+                              false,
+                            ),
                           ),
                     progress: activeDownload.progress,
                   )
@@ -741,9 +776,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                     subsubtitle: "",
                     progress: null,
                   ),
-              ]
-              // Error state
-              else if (engine.modelDownloadLog.isNotEmpty &&
+              ] else if (engine.modelDownloadLog.isNotEmpty &&
                   engine.modelDownloadLog.last["status"] == "Error")
                 CardContents.doubleTap(
                   title: engine.dict.value("model_unavailable_title"),
@@ -757,31 +790,35 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                   },
                   icon: Icons.refresh_rounded,
                 )
-              // Legacy log-based download state
               else if (engine.modelDownloadLog.isNotEmpty &&
                   engine.modelDownloadLog.last["status"] == "Download" &&
                   engine.modelDownloadLog.last["info"] != "Error") ...[
-                if ((int.tryParse(engine.modelDownloadLog.last["value"].toString()) ?? 0) > 0)
+                if ((int.tryParse(
+                            engine.modelDownloadLog.last["value"].toString()) ??
+                        0) >
+                    0)
                   CardContents.progress(
-                    title: engine.dict.value(engine.modelDownloadLog.last["info"].toString()),
+                    title: engine.dict
+                        .value(engine.modelDownloadLog.last["info"].toString()),
                     subtitle:
                         "${engine.convertSize(int.parse(engine.modelDownloadLog.last["value"].toString()), false)} / ${engine.convertSize(engine.usualModelSize, false)} (${((int.parse(engine.modelDownloadLog.last["value"].toString()) / engine.usualModelSize) * 100).toStringAsFixed(1)}%)",
-                    subsubtitle: engine.modelDownloadLog.last["info"] == "waiting_network"
-                        ? ""
-                        : _calcSpeed(engine.modelDownloadLog, engine),
-                    progress: (int.parse(engine.modelDownloadLog.last["value"].toString()) /
+                    subsubtitle:
+                        engine.modelDownloadLog.last["info"] == "waiting_network"
+                            ? ""
+                            : _calcSpeed(engine.modelDownloadLog, engine),
+                    progress: (int.parse(
+                            engine.modelDownloadLog.last["value"].toString()) /
                         engine.usualModelSize),
                   )
                 else
                   CardContents.progress(
-                    title: engine.dict.value(engine.modelDownloadLog.last["info"].toString()),
+                    title: engine.dict
+                        .value(engine.modelDownloadLog.last["info"].toString()),
                     subtitle: engine.dict.value("aicore_background_download"),
                     subsubtitle: "",
                     progress: 0.0,
                   ),
-              ]
-              // Supported device with 0 downloaded models and no active download yet -> trigger stable download
-              else if (isDownloadable)
+              ] else if (isDownloadable)
                 CardContents.tapIcon(
                   title: _dictTemplateOrFallback(
                     engine,
@@ -800,7 +837,6 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                     );
                   },
                 )
-              // Probing / inspecting initial AICore status
               else if (isChecking)
                 CardContents.progress(
                   title: _dictTemplateOrFallback(
@@ -821,10 +857,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                   title: engine.dict.value("downloading_model"),
                   subtitle: engine.dict.value("aicore_background_download"),
                   subsubtitle: "",
-                  progress: null, // Indeterminate progress indicator
+                  progress: null,
                 ),
-
-              // Logs button
               if (engine.isAiCoreFeatureNotFoundError)
                 CardContents.static(
                   title: engine.dict.value("aicore_status"),
@@ -861,32 +895,25 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       ),
 
       // Slide A-5: Choose Default Prompt
-      _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual:
+              Icon(Icons.psychology_rounded, size: 72, color: scheme.primary),
+          title: engine.dict.value("intro_prompt_title"),
+          description: engine.dict.value("intro_prompt_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.psychology_rounded, size: 72, color: scheme.primary),
-            const SizedBox(height: 24),
-            Text(
-              engine.dict.value("intro_prompt_title"),
-              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              engine.dict.value("intro_prompt_desc"),
-              style: textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
             ...engine.promptData.defaultPrompts.values.map((prompt) {
               final id = prompt["id"]?.toString() ?? "";
-              final name = engine.promptData.getPromptDisplayName(id, engine.dict);
-              final desc = engine.promptData.getPromptDisplayDescription(id, engine.dict);
+              final name =
+                  engine.promptData.getPromptDisplayName(id, engine.dict);
+              final desc = engine.promptData
+                  .getPromptDisplayDescription(id, engine.dict);
               final isSelected = engine.config.defaultPromptId == id;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -908,35 +935,27 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       ),
 
       // Slide A-6: Local Agentic Mesh & Tool Calling
-      _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual: Icon(Icons.hub_rounded, size: 72, color: scheme.primary),
+          title: engine.dict.value("intro_mesh_title"),
+          description: engine.dict.value("intro_mesh_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.hub_rounded, size: 72, color: scheme.primary),
-            const SizedBox(height: 24),
-            Text(
-              engine.dict.value("intro_mesh_title"),
-              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              engine.dict.value("intro_mesh_desc"),
-              style: textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
             Category.settings(
               title: engine.dict.value("mesh_ecosystem_showcase"),
               context: context,
             ),
             cards.cardGroup([
               ..._meshProposals
-                  .where((p) => (p['status']?.toString().toLowerCase() ?? '') == 'available')
+                  .where((p) =>
+                      (p['status']?.toString().toLowerCase() ?? '') ==
+                      'available')
                   .toList()
                   .asMap()
                   .entries
@@ -944,7 +963,9 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 final idx = entry.key;
                 final p = entry.value;
                 final pkg = p['package']?.toString() ?? '';
-                final title = (pkg.isNotEmpty ? _meshAppLabels[AIEngine.canonicalExtensionId(pkg)] : null) ??
+                final title = (pkg.isNotEmpty
+                        ? _meshAppLabels[AIEngine.canonicalExtensionId(pkg)]
+                        : null) ??
                     p['name']?.toString() ??
                     pkg;
                 final desc = p['description']?.toString() ?? '';
@@ -954,8 +975,12 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                   title: title,
                   subtitle: desc,
                   icon: _iconForMeshProposal(p['icon']?.toString()),
-                  colorBG: usePrimary ? scheme.primaryContainer : scheme.secondaryContainer,
-                  color: usePrimary ? scheme.onPrimaryContainer : scheme.onSecondaryContainer,
+                  colorBG: usePrimary
+                      ? scheme.primaryContainer
+                      : scheme.secondaryContainer,
+                  color: usePrimary
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSecondaryContainer,
                   action: () async {
                     if (url != null && url.trim().isNotEmpty) {
                       await launchUrl(
@@ -980,7 +1005,11 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 action: () {},
               ),
             ]),
-            if (engine.toolRegistry.tools.where((tool) => tool.name != 'query_local_ai' && tool.name != 'get_ai_status').isNotEmpty) ...[
+            if (engine.toolRegistry.tools
+                .where((tool) =>
+                    tool.name != 'query_local_ai' &&
+                    tool.name != 'get_ai_status')
+                .isNotEmpty) ...[
               const SizedBox(height: 20),
               Category.settings(
                 title: engine.dict.value("mesh_detected_tools"),
@@ -988,7 +1017,9 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
               ),
               cards.cardGroup([
                 ...engine.toolRegistry.tools
-                    .where((tool) => tool.name != 'query_local_ai' && tool.name != 'get_ai_status')
+                    .where((tool) =>
+                        tool.name != 'query_local_ai' &&
+                        tool.name != 'get_ai_status')
                     .map((tool) {
                   final extId = AIEngine.canonicalToolExtensionId(tool);
                   final appLabel = extId.isEmpty
@@ -1018,10 +1049,60 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
           ],
         ),
       ),
+
+      // Slide A-7: Local AI Server, Offline Web UI & Ambient Mode
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual: Icon(Icons.dns_rounded, size: 72, color: scheme.primary),
+          title: engine.dict.value("intro_local_server_title"),
+          description: engine.dict.value("intro_local_server_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            cards.cardGroup([
+              CardContents.tapIcon(
+                title: engine.dict.value("intro_local_server_api_title"),
+                subtitle: engine.dict.value("intro_local_server_api_desc"),
+                icon: Icons.api_rounded,
+                colorBG: scheme.primaryContainer,
+                color: scheme.onPrimaryContainer,
+                action: () {},
+              ),
+              CardContents.tapIcon(
+                title: engine.dict.value("intro_local_server_webui_title"),
+                subtitle: engine.dict.value("intro_local_server_webui_desc"),
+                icon: Icons.web_rounded,
+                colorBG: scheme.secondaryContainer,
+                color: scheme.onSecondaryContainer,
+                action: () {},
+              ),
+              CardContents.tapIcon(
+                title: engine.dict.value("intro_local_server_ambient_title"),
+                subtitle: engine.dict.value("intro_local_server_ambient_desc"),
+                icon: Icons.nights_stay_rounded,
+                colorBG: scheme.tertiaryContainer,
+                color: scheme.onTertiaryContainer,
+                action: () {},
+              ),
+            ]),
+            const SizedBox(height: 12),
+            text.infoShort(
+              title: engine.dict.value("intro_local_server_opt_in_note"),
+              subtitle: "",
+              action: () {},
+              context: context,
+            ),
+          ],
+        ),
+      ),
     ];
   }
 
-  // в”Ђв”Ђ BRANCH B: AICORE NOT DETECTED / UNSUPPORTED в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  // ── BRANCH B: AICORE NOT DETECTED / UNSUPPORTED ───────────────────────────
 
   List<Widget> _buildBranchBSlides(
     BuildContext context,
@@ -1033,36 +1114,37 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     final filteredDevices = _deviceSearchQuery.trim().isEmpty
         ? _knownSupportedDevices
         : _knownSupportedDevices
-            .where((d) => d.toLowerCase().contains(_deviceSearchQuery.toLowerCase()))
+            .where((d) =>
+                d.toLowerCase().contains(_deviceSearchQuery.toLowerCase()))
             .toList();
 
     return [
       // Slide B-1: Compatibility Check & Searchable Catalog
-      _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual:
+              Icon(Icons.phonelink_erase_rounded, size: 72, color: scheme.error),
+          title: engine.dict.value("intro_aicore_unsupported_title"),
+          titleColor: scheme.error,
+          description: engine.dict.value("intro_aicore_unsupported_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.phonelink_erase_rounded, size: 72, color: scheme.error),
-            const SizedBox(height: 24),
-            Text(
-              engine.dict.value("intro_aicore_unsupported_title"),
-              style: textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: scheme.error,
+            cards.cardGroup([
+              CardContents.tapIcon(
+                title: 'Try Demo Mode (Simulated AI)',
+                subtitle:
+                    'Explore PAIOS right now with simulated streaming responses, thinking blocks, and sample chats.',
+                icon: Icons.science_rounded,
+                colorBG: scheme.tertiaryContainer,
+                color: scheme.onTertiaryContainer,
+                action: () => _enterDemoMode(engine),
               ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              engine.dict.value("intro_aicore_unsupported_desc"),
-              style: textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
+            ]),
             Category.settings(
               title: engine.dict.value("device_hardware_info"),
               context: context,
@@ -1070,11 +1152,13 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
             cards.cardGroup([
               CardContents.static(
                 title: engine.dict.value("your_device"),
-                subtitle: engine.modelInfo["deviceModel"]?.toString() ?? engine.dict.value("unknown_android_device"),
+                subtitle: engine.modelInfo["deviceModel"]?.toString() ??
+                    engine.dict.value("unknown_android_device"),
               ),
               CardContents.static(
                 title: engine.dict.value("os_version"),
-                subtitle: engine.modelInfo["osVersion"]?.toString() ?? "Android",
+                subtitle:
+                    engine.modelInfo["osVersion"]?.toString() ?? "Android",
               ),
               CardContents.static(
                 title: engine.dict.value("aicore_status"),
@@ -1089,7 +1173,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                         : engine.dict.value("aicore_unavailable"),
               ),
             ]),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             Category.settings(
               title: engine.dict.value("supported_devices_catalog"),
               context: context,
@@ -1132,7 +1216,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                       for (final device in filteredDevices.take(4))
                         CardContents.static(
                           title: device,
-                          subtitle: engine.dict.value("supported_device_tier_subtitle"),
+                          subtitle: engine.dict
+                              .value("supported_device_tier_subtitle"),
                         ),
                     ],
             ),
@@ -1140,20 +1225,19 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
         ),
       ),
 
-      // Slide B-2: Troubleshooting & 5 Action Buttons
-      _buildSlideContainer(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      // Slide B-2: Troubleshooting & Action Buttons + Try Demo Mode
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual:
+              Icon(Icons.bug_report_rounded, size: 72, color: scheme.primary),
+          title: engine.dict.value("intro_troubleshooting_title"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.bug_report_rounded, size: 72, color: scheme.primary),
-            const SizedBox(height: 24),
-            Text(
-              engine.dict.value("intro_troubleshooting_title"),
-              style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 20),
             cards.cardGroup([
               if (engine.isAiCoreFeatureNotFoundError)
                 CardContents.static(
@@ -1173,12 +1257,23 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 subtitle: engine.dict.value("troubleshooting_tip_3"),
               ),
             ]),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             Category.settings(
               title: engine.dict.value("intro_actions_category"),
               context: context,
             ),
             cards.cardGroup([
+              // 0. Try Demo Mode (Simulated AI)
+              CardContents.tapIcon(
+                title: 'Try Demo Mode (Simulated AI)',
+                subtitle:
+                    'Launch PAIOS immediately with simulated Gemini Nano v4 streaming and showcase conversations.',
+                icon: Icons.science_rounded,
+                colorBG: scheme.tertiaryContainer,
+                color: scheme.onTertiaryContainer,
+                action: () => _enterDemoMode(engine),
+              ),
+
               // 1. Copy Diagnostic Report
               CardContents.tapIcon(
                 title: engine.dict.value("btn_copy_diagnostic"),
@@ -1295,7 +1390,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     ];
   }
 
-  // в”Ђв”Ђ REMOTE CONFIGURABLE SLIDE в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  // ── REMOTE CONFIGURABLE SLIDE ─────────────────────────────────────────────
 
   Widget _buildRemoteSlide(
     BuildContext context,
@@ -1308,18 +1403,23 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     final titleKey = slide['title_key']?.toString() ?? "";
     final descKey = slide['desc_key']?.toString() ?? "";
     final actionLabelKey = slide['action_label_key']?.toString() ?? "learn_more";
-    final isCommunity = slide['id'] == 'open_source_community' || titleKey == 'intro_slide_community_title';
+    final isCommunity = slide['id'] == 'open_source_community' ||
+        titleKey == 'intro_slide_community_title';
     final actionUrl = isCommunity
         ? engine.config.githubRepoUrl
         : slide['action_url']?.toString();
 
     final title = isCommunity
         ? engine.dict.value("intro_slide_community_title")
-        : (engine.dict.value(titleKey).isNotEmpty ? engine.dict.value(titleKey) : (slide['title']?.toString() ?? ""));
+        : (engine.dict.value(titleKey).isNotEmpty
+            ? engine.dict.value(titleKey)
+            : (slide['title']?.toString() ?? ""));
     final desc = engine.dict.value(descKey);
     final actionLabel = isCommunity
         ? engine.dict.value("gh_repo")
-        : (engine.dict.value(actionLabelKey).isNotEmpty ? engine.dict.value(actionLabelKey) : engine.dict.value("tap_to_open"));
+        : (engine.dict.value(actionLabelKey).isNotEmpty
+            ? engine.dict.value(actionLabelKey)
+            : engine.dict.value("tap_to_open"));
 
     return _buildSlideContainer(
       child: Column(
@@ -1329,7 +1429,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
           const SizedBox(height: 28),
           Text(
             title.isNotEmpty ? title : (slide['title']?.toString() ?? ""),
-            style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+            style:
+                textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 16),
@@ -1345,7 +1446,11 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
             const SizedBox(height: 32),
             FilledButton.icon(
               icon: const Icon(Icons.open_in_new_rounded, size: 20),
-              label: Text(actionLabel.isNotEmpty ? actionLabel : engine.dict.value("tap_to_open")),
+              label: Text(
+                actionLabel.isNotEmpty
+                    ? actionLabel
+                    : engine.dict.value("tap_to_open"),
+              ),
               onPressed: () => launchUrl(
                 Uri.parse(actionUrl),
                 mode: LaunchMode.externalApplication,
@@ -1357,14 +1462,14 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     );
   }
 
-  // в”Ђв”Ђ SLIDE CONTAINER HELPER в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  // ── SLIDE CONTAINER HELPER ────────────────────────────────────────────────
 
   Widget _buildSlideContainer({required Widget child}) {
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 580),
+          constraints: const BoxConstraints(maxWidth: 620),
           child: child,
         ),
       ),

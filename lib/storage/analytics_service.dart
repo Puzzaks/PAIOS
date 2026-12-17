@@ -11,7 +11,52 @@ class AnalyticsService {
   List<Map> logs = [];
   final VoidCallback notifyEngine;
 
-  AnalyticsService({required this.notifyEngine});
+  /// Optional test hook invoked instead of `FirebaseAnalytics.instance.logEvent`
+  /// when provided. Kept null in production.
+  final Future<void> Function(String name, Map<String, Object> parameters)?
+      remoteEventSink;
+
+  AnalyticsService({
+    required this.notifyEngine,
+    this.remoteEventSink,
+  });
+
+  /// Formats a privacy-safe diagnostic log line for an agentic tool call.
+  ///
+  /// Includes ONLY structural metadata (turn index, tool name, app name, and
+  /// sorted argument key names) — NEVER argument values, search queries, or
+  /// user content.
+  static String formatSafeToolCallLog({
+    required int turn,
+    required String toolName,
+    required String appName,
+    required Map<String, dynamic> arguments,
+  }) {
+    final keys = arguments.keys.map((k) => k.toString()).toList()..sort();
+    final keySummary = keys.isEmpty ? 'none' : keys.join(', ');
+    return "Detected tool call (#$turn): '$toolName' on app: '$appName' (argKeys: $keySummary)";
+  }
+
+  static final RegExp _sensitivePayloadPattern = RegExp(
+    r'with arguments:|arguments\s*:|args\s*:|resultPayload|\{[^}]*\}|\[[^\]]*\]|Saving chat\.\s*Length:|Found chats:\s*\d+|\b\d{10,}\b',
+    caseSensitive: false,
+  );
+
+  /// Returns `true` only if [message] is safe to forward to Firebase Analytics
+  /// (no PII/argument payloads, no JSON blobs, no high-cardinality numeric
+  /// spam such as chat lengths or millisecond chat IDs).
+  static bool isSafeForRemoteAnalytics(String message) {
+    final trimmed = message.trim();
+    if (trimmed.isEmpty || trimmed.length > 120) return false;
+    if (_sensitivePayloadPattern.hasMatch(trimmed)) return false;
+    return true;
+  }
+
+  static String _sanitizeIdentifier(String raw) {
+    final cleaned = raw.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_.\-]'), '_');
+    if (cleaned.isEmpty) return 'unknown';
+    return cleaned.length > 64 ? cleaned.substring(0, 64) : cleaned;
+  }
 
   Future<void> startAnalytics() async {
     try {
@@ -78,7 +123,34 @@ class AnalyticsService {
     unawaited(log("application", "info", "Disabling analytics"));
   }
 
-  Future<void> log(String name, String type, String message, {bool sendRemote = true}) async {
+  Future<void> _dispatchRemoteEvent(
+    String name,
+    Map<String, Object> parameters,
+  ) async {
+    if (!analyticsEnabled || !analyticsDone) return;
+    if (remoteEventSink != null) {
+      await remoteEventSink!(name, parameters);
+      return;
+    }
+    if (Firebase.apps.isEmpty) return;
+    await FirebaseAnalytics.instance
+        .logEvent(name: name, parameters: parameters)
+        .timeout(const Duration(seconds: 2));
+  }
+
+  /// Appends a diagnostic entry to the local in-memory log buffer ([logs]).
+  ///
+  /// Defaults to **`sendRemote = false`** (local-only) so dynamic diagnostic
+  /// strings, error details, or high-cardinality counters are never accidentally
+  /// shipped to Firebase Analytics. Even when [sendRemote] is explicitly `true`,
+  /// [isSafeForRemoteAnalytics] blocks any message containing argument payloads,
+  /// JSON blobs, or high-cardinality numeric/ID spam.
+  Future<void> log(
+    String name,
+    String type,
+    String message, {
+    bool sendRemote = false,
+  }) async {
     if (logs.isEmpty) {
       logs.add({
         "thread": name,
@@ -110,23 +182,40 @@ class AnalyticsService {
     // Bubble up to engine so UI can see the new logs
     notifyEngine();
 
-    if (sendRemote &&
-        analyticsEnabled &&
-        analyticsDone &&
-        Firebase.apps.isNotEmpty) {
+    if (sendRemote && isSafeForRemoteAnalytics(message)) {
       unawaited(
-        FirebaseAnalytics.instance
-            .logEvent(
-              name: name,
-              parameters: <String, Object>{'type': type, 'message': message},
-            )
-            .timeout(const Duration(seconds: 2))
-            .catchError((e) {
+        _dispatchRemoteEvent(
+          name,
+          <String, Object>{'type': type, 'message': message},
+        ).catchError((e) {
           if (kDebugMode) {
             print("Analytics failed. Not waiting anymore. Error: $e");
           }
         }),
       );
+    }
+  }
+
+  /// Dispatches a privacy-safe, low-cardinality GA4 event for a tool execution.
+  /// Never includes argument values, search queries, or tool result payloads.
+  Future<void> logToolCall({
+    required String toolName,
+    required String appName,
+    required bool success,
+    bool isInfraError = false,
+  }) async {
+    try {
+      await _dispatchRemoteEvent(
+        'tool_call',
+        <String, Object>{
+          'tool_name': _sanitizeIdentifier(toolName),
+          'app_name': _sanitizeIdentifier(appName),
+          'status': success ? 'success' : 'error',
+          'is_infra_error': isInfraError ? 1 : 0,
+        },
+      );
+    } catch (e) {
+      if (kDebugMode) print("GA4 tool_call logging error: $e");
     }
   }
 

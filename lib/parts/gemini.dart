@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
 class GenerationConfig {
@@ -125,6 +127,23 @@ class GeminiNano {
   EventChannel downloadChannel = EventChannel('download_channel');                    /// Status of model
   late Stream<String> statusStream;
 
+  static bool get _isAndroidPlatform {
+    if (kIsWeb) return false;
+    try {
+      if (Platform.environment.containsKey('FLUTTER_TEST')) return true;
+      return Platform.isAndroid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Map<String, dynamic> _unsupportedPlatformModelInfo() => {
+        'status': 'unavailable',
+        'available': false,
+        'statusCode': 0,
+        'version': 'Unsupported platform',
+      };
+
   Map<String, dynamic> _normalizeModelInfoMap(Map<dynamic, dynamic>? raw) {
     if (raw == null) {
       return {
@@ -149,6 +168,9 @@ class GeminiNano {
     String releaseStage = 'stable',
     String preference = 'full',
   }) async {
+    if (!_isAndroidPlatform) {
+      return _unsupportedPlatformModelInfo();
+    }
     try {
       final Map<dynamic, dynamic>? info = await _methodChannel.invokeMethod(
         'getModelInfo',
@@ -158,6 +180,10 @@ class GeminiNano {
         },
       );
       return _normalizeModelInfoMap(info);
+    } on MissingPluginException {
+      return _unsupportedPlatformModelInfo();
+    } on UnsupportedError {
+      return _unsupportedPlatformModelInfo();
     } catch (e) {
       return {'status': 'Error', 'available': false, 'version': e.toString()};
     }
@@ -168,6 +194,9 @@ class GeminiNano {
     String releaseStage = 'stable',
     String preference = 'full',
   }) async {
+    if (!_isAndroidPlatform) {
+      return _unsupportedPlatformModelInfo();
+    }
     try {
       final dynamic res = await _methodChannel.invokeMethod(
         'initAiCore',
@@ -185,15 +214,9 @@ class GeminiNano {
         preference: preference,
       );
     } on MissingPluginException {
-      await init(
-        instructions: instructions,
-        releaseStage: releaseStage,
-        preference: preference,
-      );
-      return await getModelInfo(
-        releaseStage: releaseStage,
-        preference: preference,
-      );
+      return _unsupportedPlatformModelInfo();
+    } on UnsupportedError {
+      return _unsupportedPlatformModelInfo();
     } catch (e) {
       return {'status': 'Error', 'available': false, 'version': e.toString()};
     }
@@ -203,6 +226,9 @@ class GeminiNano {
     required String releaseStage,
     required String preference,
   }) async {
+    if (!_isAndroidPlatform) {
+      return _unsupportedPlatformModelInfo();
+    }
     try {
       final dynamic res = await _methodChannel.invokeMethod(
         'switchModelConfig',
@@ -219,10 +245,9 @@ class GeminiNano {
         preference: preference,
       );
     } on MissingPluginException {
-      return await getModelInfo(
-        releaseStage: releaseStage,
-        preference: preference,
-      );
+      return _unsupportedPlatformModelInfo();
+    } on UnsupportedError {
+      return _unsupportedPlatformModelInfo();
     } catch (e) {
       return {'status': 'Error', 'available': false, 'version': e.toString()};
     }
@@ -232,6 +257,9 @@ class GeminiNano {
     required String releaseStage,
     required String preference,
   }) async {
+    if (!_isAndroidPlatform) {
+      return _unsupportedPlatformModelInfo();
+    }
     try {
       final dynamic res = await _methodChannel.invokeMethod(
         'downloadModel',
@@ -247,6 +275,10 @@ class GeminiNano {
         releaseStage: releaseStage,
         preference: preference,
       );
+    } on MissingPluginException {
+      return _unsupportedPlatformModelInfo();
+    } on UnsupportedError {
+      return _unsupportedPlatformModelInfo();
     } catch (e) {
       return {'status': 'Error', 'available': false, 'version': e.toString()};
     }
@@ -257,33 +289,49 @@ class GeminiNano {
     String releaseStage = 'stable',
     String preference = 'full',
   }) async {
-    final dynamic res = await _methodChannel.invokeMethod(
-      'init',
-      {
-        'instructions': instructions,
-        'releaseStage': releaseStage,
-        'preference': preference,
-      },
-    );
-    if (res is Map) {
-      final map = _normalizeModelInfoMap(res);
-      final status = map['status']?.toString() ?? '';
-      if (map['available'] == true || status.toLowerCase() == 'available') {
-        return 'Available=Available=0';
-      }
-      if (status.toLowerCase() == 'unavailable') {
-        return 'Error=AICore=Unavailable';
-      }
-      return status.isNotEmpty ? status : 'Available=Available=0';
+    if (!_isAndroidPlatform) {
+      return 'Error=AICore=Unavailable';
     }
-    return res?.toString();
+    try {
+      final dynamic res = await _methodChannel.invokeMethod(
+        'init',
+        {
+          'instructions': instructions,
+          'releaseStage': releaseStage,
+          'preference': preference,
+        },
+      );
+      if (res is Map) {
+        final map = _normalizeModelInfoMap(res);
+        final status = map['status']?.toString() ?? '';
+        if (map['available'] == true || status.toLowerCase() == 'available') {
+          return 'Available=Available=0';
+        }
+        if (status.toLowerCase() == 'unavailable') {
+          return 'Error=AICore=Unavailable';
+        }
+        return status.isNotEmpty ? status : 'Available=Available=0';
+      }
+      return res?.toString();
+    } on MissingPluginException {
+      return 'Error=AICore=Unavailable';
+    } on UnsupportedError {
+      return 'Error=AICore=Unavailable';
+    }
   }
 
   Future<Map<String, dynamic>?> pickImage() async {
-    final Map<dynamic, dynamic>? res =
-        await _methodChannel.invokeMethod('pickImage');
-    if (res == null) return null;
-    return res.map((key, value) => MapEntry(key.toString(), value));
+    if (!_isAndroidPlatform) return null;
+    try {
+      final Map<dynamic, dynamic>? res =
+          await _methodChannel.invokeMethod('pickImage');
+      if (res == null) return null;
+      return res.map((key, value) => MapEntry(key.toString(), value));
+    } on MissingPluginException {
+      return null;
+    } on UnsupportedError {
+      return null;
+    }
   }
 
   Stream<AiEvent> _getAiEvents({
@@ -295,6 +343,14 @@ class GeminiNano {
     String? imageBase64,
     bool downsample = true,
   }) {
+    if (!_isAndroidPlatform) {
+      return Stream<AiEvent>.value(
+        AiEvent(
+          status: AiEventStatus.error,
+          error: 'On-device AICore is only available on Android.',
+        ),
+      );
+    }
     final arguments = {
       'method': stream ? 'generateTextStream' : 'generateText',
       'payload': {
@@ -320,6 +376,9 @@ class GeminiNano {
     String? imageBase64,
     bool downsample = true,
   }) async {
+    if (!_isAndroidPlatform) {
+      return "Error";
+    }
     final stream = _getAiEvents(
       prompt: prompt,
       config: config,
@@ -331,24 +390,37 @@ class GeminiNano {
     );
     bool isFinished = false;
     String response = "Loading...";
-    stream.listen((AiEvent event) {
-      if(event.status == AiEventStatus.streaming){
-        response = event.response!.text;
-      }
-      if(event.status == AiEventStatus.done){
-        isFinished = true;
-      }
-      if(event.status == AiEventStatus.error){
+    final sub = stream.listen(
+      (AiEvent event) {
+        if (event.status == AiEventStatus.streaming) {
+          response = event.response!.text;
+        }
+        if (event.status == AiEventStatus.done) {
+          isFinished = true;
+        }
+        if (event.status == AiEventStatus.error) {
+          response = "Error";
+          isFinished = true;
+        }
+      },
+      onError: (_) {
         response = "Error";
         isFinished = true;
+      },
+      onDone: () {
+        isFinished = true;
+      },
+    );
+    try {
+      while (true) {
+        if (isFinished) {
+          return response;
+        } else {
+          await Future.delayed(const Duration(milliseconds: 50));
+        }
       }
-    });
-    while(true){
-      if(isFinished){
-        return response;
-      }else{
-        await Future.delayed(Duration(milliseconds: 50));
-      }
+    } finally {
+      await sub.cancel();
     }
   }
 
@@ -400,35 +472,64 @@ class GeminiNano {
     int maxTokens = 192,
     double temperature = 0.2,
   }) async {
-    final int clampedTokens = maxTokens.clamp(1, 256);
-    final String? result = await _methodChannel.invokeMethod<String>(
-      'generateInternalInference',
-      {
-        'prompt': prompt,
-        if (instructions != null && instructions.isNotEmpty)
-          'instructions': instructions,
-        if (imageBytes != null && imageBytes.isNotEmpty)
-          'imageBytes': imageBytes,
-        'maxTokens': clampedTokens,
-        'temperature': temperature,
-      },
-    );
-    return result ?? '';
+    if (!_isAndroidPlatform) return '';
+    try {
+      final int clampedTokens = maxTokens.clamp(1, 256);
+      final String? result = await _methodChannel.invokeMethod<String>(
+        'generateInternalInference',
+        {
+          'prompt': prompt,
+          if (instructions != null && instructions.isNotEmpty)
+            'instructions': instructions,
+          if (imageBytes != null && imageBytes.isNotEmpty)
+            'imageBytes': imageBytes,
+          'maxTokens': clampedTokens,
+          'temperature': temperature,
+        },
+      );
+      return result ?? '';
+    } on MissingPluginException {
+      return '';
+    } on UnsupportedError {
+      return '';
+    }
   }
 
   Future<void> openAICorePlayStore() async {
-    await _methodChannel.invokeMethod('openAICorePlayStore');
+    if (!_isAndroidPlatform) return;
+    try {
+      await _methodChannel.invokeMethod('openAICorePlayStore');
+    } on MissingPluginException {
+      return;
+    } on UnsupportedError {
+      return;
+    }
   }
 
   Future<void> openAICoreBetaProgram() async {
-    await _methodChannel.invokeMethod('openAICoreBetaProgram');
+    if (!_isAndroidPlatform) return;
+    try {
+      await _methodChannel.invokeMethod('openAICoreBetaProgram');
+    } on MissingPluginException {
+      return;
+    } on UnsupportedError {
+      return;
+    }
   }
 
   Future<void> openAICoreDevSettings() async {
-    await _methodChannel.invokeMethod('openAICoreDevSettings');
+    if (!_isAndroidPlatform) return;
+    try {
+      await _methodChannel.invokeMethod('openAICoreDevSettings');
+    } on MissingPluginException {
+      return;
+    } on UnsupportedError {
+      return;
+    }
   }
 
   Future<Map<String, dynamic>?> getInitialAssistantChat() async {
+    if (!_isAndroidPlatform) return null;
     try {
       final res = await _methodChannel.invokeMethod('getInitialAssistantChat');
       if (res is Map) {
@@ -439,6 +540,7 @@ class GeminiNano {
   }
 
   void setAssistantChatHandler(void Function(Map<String, dynamic> payload) handler) {
+    if (!_isAndroidPlatform) return;
     _methodChannel.setMethodCallHandler((call) async {
       if (call.method == 'onAssistantChatReceived' && call.arguments is Map) {
         handler(Map<String, dynamic>.from(call.arguments as Map));
@@ -447,6 +549,7 @@ class GeminiNano {
   }
 
   Future<bool> isDefaultAssistant() async {
+    if (!_isAndroidPlatform) return false;
     try {
       final bool? isDefault = await _methodChannel.invokeMethod<bool>('isDefaultAssistant');
       return isDefault ?? false;
@@ -456,12 +559,14 @@ class GeminiNano {
   }
 
   Future<void> openAssistantSettings() async {
+    if (!_isAndroidPlatform) return;
     try {
       await _methodChannel.invokeMethod('openAssistantSettings');
     } catch (_) {}
   }
 
   Future<void> dispose() async {
+    if (!_isAndroidPlatform) return;
     try {
       await _methodChannel.invokeMethod('dispose');
     } catch (_) {}
