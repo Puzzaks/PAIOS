@@ -511,5 +511,14 @@
     "local_server_foreground_note": "Android AICore вимагає, щоб PAIOS залишався на передньому плані під час обробки зовнішніх API-запитів.",
     "local_server_copy_curl": "Копіювати curl для перевірки",
     "local_server_idle": "Очікування",
-    "local_server_generating": "Генерація"
+    "local_server_generating": "Генерація",
+    "intro_local_server_title": "Локальний ШІ-сервер і вебінтерфейс",
+    "intro_local_server_desc": "Перетворіть телефон на приватний локальний ШІ-хаб для ноутбука, планшета чи IDE — 100% через локальний Wi-Fi або USB без хмарних серверів.",
+    "intro_local_server_api_title": "OpenAI-сумісний LAN API",
+    "intro_local_server_api_desc": "Підключайте IDE, скрипти та клієнти на кшталт Open WebUI через Wi-Fi або ADB за стандартними кінцевими точками OpenAI.",
+    "intro_local_server_webui_title": "Автономний офлайн-вебінтерфейс",
+    "intro_local_server_webui_desc": "Спілкуйтеся з Gemini Nano з будь-якого браузера на комп'ютері чи планшеті у вашій мережі — без облікових записів та інтернету.",
+    "intro_local_server_ambient_title": "Фонова панель у режимі очікування",
+    "intro_local_server_ambient_desc": "Залишайте пристрій активним у притемненій OLED-консолі сервера під час обробки зовнішніх запитів.",
+    "intro_local_server_opt_in_note": "Локальний ШІ-сервер вимкнено за замовчуванням для вашої приватності. Його можна ввімкнути й налаштувати будь-коли в меню Налаштування → Локальний ШІ-сервер."
 }

@@ -43,10 +43,16 @@
   - Capture photo or attach from the gallery (yes, it's been a year, it is finally done).
   - Intelligent ability to check out the screen context in assistant mode - when needed.
 - **RAG, Agentism & Modular Extensions**:
-  - Using IPC (already implemented in [PTK](https://github.com/Puzzaks/PTK), and upcoming `Air Raid Alerts`) supporting up to 6-turn tool chaining and per-app / per-module Extensions Settings.
+  - Using M3x Mesh IPC (implemented in [PTK](https://github.com/Puzzaks/PTK), `Air Raid Alerts`, and the `Speech Services (TinyASR & TTS)` companion app) supporting up to 6-turn tool chaining and per-app / per-module Extensions Settings.
   - Tool calls as bundled modules (Documentation, basic Device Info and screen resolver) and opt-in modules for online capabilities (Wikipedia, DuckDuckGo, Open-Meteo Weather).
+- **Local AI Server (OpenAI-Compatible LAN API)**:
+  - On-device HTTP server on port `11435` exposing `/v1/chat/completions`, `/v1/completions`, and `/v1/models` with SSE streaming, tool calling, multimodal image ingestion, LAN binding toggle, and background wake notification with request hold queue.
+- **Self-Hosted Offline Web UI**:
+  - Bundled 100% offline Flutter Web interface served directly from the phone (`http://<phone-ip>:11435/`) mirroring PAIOS's native M3X chat UI, Material You theme, locale, live SSE sync, and image attachments (picker, clipboard paste, drag-and-drop).
+- **Ambient Lockscreen Server Dashboard**:
+  - Full-screen OLED-dimmed keep-awake display with live active-request & connected-client telemetry.
 - **M3 Expressive UI, Docs Explorer, 6 Languages and so much more**:
-  - Custom UI package (TBD) that builds upon Material 3 eXpressive
+  - Powered by the published [`m3x`](https://pub.dev/packages/m3x) packages on `pub.dev` (`m3x_ui`, `m3x_chat`, `m3x_mesh`, `m3x_dict`, `m3x_core`, `m3x_storage`, `m3x_gh`) built upon Material 3 eXpressive
   - 23-page GenAI/AICore Docs Explorer (bundled offline + live `.md.txt` sync + RAG tool)
   - Multilingual support - 6 languages (`EN / UK / ZH-Hant / ZH-Hans / DE / TR` - or you can add yours :) ),
   - GitHub issue and documentation viewer in-app

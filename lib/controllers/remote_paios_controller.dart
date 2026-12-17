@@ -68,6 +68,7 @@ class RemotePaiosController extends ChangeNotifier
   bool _hasSyncedInitialBrightness = false;
   String _lastThemeSignature = '';
   bool _isPhoneBackgrounded = false;
+  bool _downsampleImages = true;
 
   bool get isPhoneBackgrounded => _isPhoneBackgrounded;
 
@@ -214,7 +215,7 @@ class RemotePaiosController extends ChangeNotifier
   Dictionary get dict => _dict;
 
   @override
-  bool get downsampleImages => true;
+  bool get downsampleImages => _downsampleImages;
 
   @override
   bool get isAiCoreAvailable => _isAiCoreAvailable;
@@ -469,6 +470,13 @@ class RemotePaiosController extends ChangeNotifier
             final nextBg = map['isBackgrounded'] == true;
             if (_isPhoneBackgrounded != nextBg) {
               _isPhoneBackgrounded = nextBg;
+              _safeNotify();
+            }
+          }
+          if (map['downsampleImages'] is bool) {
+            final nextDownsample = map['downsampleImages'] as bool;
+            if (_downsampleImages != nextDownsample) {
+              _downsampleImages = nextDownsample;
               _safeNotify();
             }
           }
@@ -948,6 +956,13 @@ class RemotePaiosController extends ChangeNotifier
     if (_isDisposed) return;
     if (eventName == 'config_changed') {
       unawaited(_fetchConfig());
+      return;
+    }
+    if (eventName == 'wake_waiting') {
+      if (_isGenerating) {
+        _status = 'Waiting for PAIOS to open on phone…';
+        _safeNotify();
+      }
       return;
     }
     if (eventName != 'chat_updated') return;

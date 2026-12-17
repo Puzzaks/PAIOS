@@ -194,11 +194,11 @@ void main() {
           await tester.pumpWidget(wrapWithApp(engine, const IntroPage()));
           await pumpFrames(tester);
 
-          // Branch A has 6 built-in slides + 1 remote slide ("all") = 7 slides
+          // Branch A has 7 built-in slides + 1 remote slide ("all") = 8 slides
           final nextLabel = engine.dict.value('intro_next');
           final getStartedLabel = engine.dict.value('intro_get_started');
 
-          for (int slideIdx = 0; slideIdx < 6; slideIdx++) {
+          for (int slideIdx = 0; slideIdx < 7; slideIdx++) {
             await verifyCurrentSlideScrollsIfOverflowing(tester);
             final nextBtn = find.widgetWithText(FilledButton, nextLabel);
             expect(nextBtn, findsOneWidget, reason: 'Slide $slideIdx should show Next button');
@@ -1392,7 +1392,7 @@ void main() {
           expect(find.textContaining('50.0%'), findsOneWidget);
 
           // Advance to final slide — Get Started must be disabled with helper label
-          for (int i = 3; i < 6; i++) {
+          for (int i = 3; i < 7; i++) {
             await tester.tap(find.widgetWithText(FilledButton, nextLabel));
             await pumpFrames(tester);
           }

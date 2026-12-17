@@ -511,5 +511,14 @@
     "local_server_foreground_note": "Android AICore requires PAIOS to stay in the foreground while serving external API requests.",
     "local_server_copy_curl": "Copy curl Health Check",
     "local_server_idle": "Idle",
-    "local_server_generating": "Generating"
+    "local_server_generating": "Generating",
+    "intro_local_server_title": "Local AI Server & Web UI",
+    "intro_local_server_desc": "Turn your phone into a private on-device AI hub for your laptop, tablet, or IDE—100% over your local Wi-Fi or USB with zero cloud relays.",
+    "intro_local_server_api_title": "OpenAI-Compatible LAN API",
+    "intro_local_server_api_desc": "Connect IDEs, scripts, and apps like Open WebUI over Wi-Fi or ADB using standard OpenAI endpoints.",
+    "intro_local_server_webui_title": "Self-Hosted Offline Web UI",
+    "intro_local_server_webui_desc": "Chat with Gemini Nano from any desktop or tablet browser on your network—no accounts or internet needed.",
+    "intro_local_server_ambient_title": "Ambient Lockscreen Dashboard",
+    "intro_local_server_ambient_desc": "Keep your device awake in a dimmed OLED-friendly server console while serving live requests.",
+    "intro_local_server_opt_in_note": "The Local AI Server is off by default for your privacy. You can enable and configure it anytime in Settings → Local AI Server."
 }

@@ -511,5 +511,14 @@
     "local_server_foreground_note": "Android AICore, harici API isteklerini yanıtlarken PAIOS'un ön planda kalmasını gerektirir.",
     "local_server_copy_curl": "curl Durum Kontrolünü Kopyala",
     "local_server_idle": "Boşta",
-    "local_server_generating": "Oluşturuluyor"
+    "local_server_generating": "Oluşturuluyor",
+    "intro_local_server_title": "Yerel Yapay Zeka Sunucusu ve Web Arayüzü",
+    "intro_local_server_desc": "Telefonunuzu dizüstü bilgisayar, tablet veya IDE'niz için özel bir yerel yapay zeka merkezine dönüştürün; bulut olmadan tamamen yerel Wi-Fi veya USB üzerinden.",
+    "intro_local_server_api_title": "OpenAI Uyumlu LAN API",
+    "intro_local_server_api_desc": "Standart OpenAI uç noktalarıyla IDE'leri, betikleri ve Open WebUI gibi uygulamaları Wi-Fi veya ADB üzerinden bağlayın.",
+    "intro_local_server_webui_title": "Kendinden Barındırmalı Çevrimdışı Web Arayüzü",
+    "intro_local_server_webui_desc": "Ağınızdaki herhangi bir masaüstü veya tablet tarayıcısından Gemini Nano ile sohbet edin; hesap veya internet gerekmez.",
+    "intro_local_server_ambient_title": "Ortam Kilit Ekranı Panosu",
+    "intro_local_server_ambient_desc": "Canlı istekler işlenirken cihazınızı kısık ışıklı, OLED dostu bir sunucu konsolunda uyanık tutun.",
+    "intro_local_server_opt_in_note": "Yerel Yapay Zeka Sunucusu gizliliğiniz için varsayılan olarak kapalıdır. İstediğiniz zaman Ayarlar → Yerel Yapay Zeka Sunucusu bölümünden etkinleştirebilirsiniz."
 }

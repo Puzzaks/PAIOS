@@ -511,5 +511,14 @@
     "local_server_foreground_note": "Android AICore 要求 PAIOS 在處理外部 API 請求時保持於前景執行。",
     "local_server_copy_curl": "複製 curl 健康檢查指令",
     "local_server_idle": "閒置",
-    "local_server_generating": "生成中"
+    "local_server_generating": "生成中",
+    "intro_local_server_title": "本機 AI 伺服器與網頁介面",
+    "intro_local_server_desc": "將手機變成筆電、平板或 IDE 的私人裝置端 AI 中樞——完全透過區域 Wi-Fi 或 USB 連線，零雲端中繼。",
+    "intro_local_server_api_title": "相容 OpenAI 的區域網路 API",
+    "intro_local_server_api_desc": "使用標準 OpenAI 端點，透過 Wi-Fi 或 ADB 連接 IDE、指令碼與 Open WebUI 等應用程式。",
+    "intro_local_server_webui_title": "自託管離線網頁介面",
+    "intro_local_server_webui_desc": "在區域網路內的任何電腦或平板瀏覽器與 Gemini Nano 對話——無需帳號，也無需網際網路。",
+    "intro_local_server_ambient_title": "微光鎖定畫面儀表板",
+    "intro_local_server_ambient_desc": "處理即時請求時，讓裝置保持於低亮度、適合 OLED 螢幕的伺服器主控台模式。",
+    "intro_local_server_opt_in_note": "基於隱私考量，本機 AI 伺服器預設為關閉。您隨時可在「設定 → 本機 AI 伺服器」中啟用與設定。"
 }

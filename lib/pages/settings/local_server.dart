@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:m3x_ui/m3x_ui.dart' show SliverPageScaffold;
@@ -26,6 +27,14 @@ class LocalServerSettingsPage extends StatefulWidget {
 
 class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
   bool _isRefreshingIps = false;
+
+  Future<void> _requestNotificationPermissionIfNeeded() async {
+    if (kIsWeb) return;
+    try {
+      await const MethodChannel('page.puzzak.paios/server')
+          .invokeMethod<bool>('requestNotificationPermission');
+    } catch (_) {}
+  }
 
   String _tr(Dictionary dict, String key, String fallback) {
     final direct = dict.tryValue(key);
@@ -669,11 +678,18 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
                 value: engine.localServerEnabled,
                 action: () async {
                   HapticFeedback.lightImpact();
-                  await engine.setLocalServerEnabled(!engine.localServerEnabled);
+                  final next = !engine.localServerEnabled;
+                  await engine.setLocalServerEnabled(next);
+                  if (next) {
+                    await _requestNotificationPermissionIfNeeded();
+                  }
                 },
                 switcher: (val) async {
                   HapticFeedback.lightImpact();
                   await engine.setLocalServerEnabled(val);
+                  if (val) {
+                    await _requestNotificationPermissionIfNeeded();
+                  }
                 },
               ),
               if (engine.localServerEnabled) ...[

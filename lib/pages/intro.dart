@@ -1049,6 +1049,56 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
           ],
         ),
       ),
+
+      // Slide A-7: Local AI Server, Offline Web UI & Ambient Mode
+      M3xAdaptiveSplitHero(
+        heroPane: _buildHeroHeader(
+          visual: Icon(Icons.dns_rounded, size: 72, color: scheme.primary),
+          title: engine.dict.value("intro_local_server_title"),
+          description: engine.dict.value("intro_local_server_desc"),
+          scheme: scheme,
+          textTheme: textTheme,
+        ),
+        contentPane: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            cards.cardGroup([
+              CardContents.tapIcon(
+                title: engine.dict.value("intro_local_server_api_title"),
+                subtitle: engine.dict.value("intro_local_server_api_desc"),
+                icon: Icons.api_rounded,
+                colorBG: scheme.primaryContainer,
+                color: scheme.onPrimaryContainer,
+                action: () {},
+              ),
+              CardContents.tapIcon(
+                title: engine.dict.value("intro_local_server_webui_title"),
+                subtitle: engine.dict.value("intro_local_server_webui_desc"),
+                icon: Icons.web_rounded,
+                colorBG: scheme.secondaryContainer,
+                color: scheme.onSecondaryContainer,
+                action: () {},
+              ),
+              CardContents.tapIcon(
+                title: engine.dict.value("intro_local_server_ambient_title"),
+                subtitle: engine.dict.value("intro_local_server_ambient_desc"),
+                icon: Icons.nights_stay_rounded,
+                colorBG: scheme.tertiaryContainer,
+                color: scheme.onTertiaryContainer,
+                action: () {},
+              ),
+            ]),
+            const SizedBox(height: 12),
+            text.infoShort(
+              title: engine.dict.value("intro_local_server_opt_in_note"),
+              subtitle: "",
+              action: () {},
+              context: context,
+            ),
+          ],
+        ),
+      ),
     ];
   }
 

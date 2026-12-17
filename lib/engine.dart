@@ -388,6 +388,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   bool _localServerEnabled = kDebugMode && !isFlutterTestHost;
   bool _localServerAutoDashboard = true;
   bool _isAppInBackground = false;
+  final List<Completer<bool>> _foregroundWaiters = <Completer<bool>>[];
   String _lastBroadcastLocale = '';
   Map<String, dynamic>? _themeSnapshot;
   VoidCallback? onExternalClientConnected;
@@ -445,9 +446,34 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   List<String> get localServerUrls => _localAiServer.urls;
   String? get localServerLastError => _localAiServer.lastError;
 
+  Future<bool> waitForForeground({
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    if (!_isAppInBackground) return true;
+    final completer = Completer<bool>();
+    _foregroundWaiters.add(completer);
+    try {
+      return await completer.future.timeout(
+        timeout,
+        onTimeout: () => false,
+      );
+    } finally {
+      _foregroundWaiters.remove(completer);
+    }
+  }
+
   void setAppInBackground(bool value) {
     if (_isAppInBackground == value) return;
     _isAppInBackground = value;
+    if (!value && _foregroundWaiters.isNotEmpty) {
+      final waiters = List<Completer<bool>>.from(_foregroundWaiters);
+      _foregroundWaiters.clear();
+      for (final waiter in waiters) {
+        if (!waiter.isCompleted) {
+          waiter.complete(true);
+        }
+      }
+    }
     if (_localAiServer.isRunning) {
       _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
         'reason': 'lifecycle',
@@ -875,7 +901,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   bool get ignoreInstructions => config.ignoreInstructions;
   set ignoreInstructions(bool value) => config.ignoreInstructions = value;
   bool get downsampleImages => config.downsampleImages;
-  set downsampleImages(bool value) => config.downsampleImages = value;
+  set downsampleImages(bool value) {
+    if (config.downsampleImages == value) return;
+    config.downsampleImages = value;
+    notifyRemoteConfigChanged('downsample_images');
+  }
   bool get enableMesh => config.enableMesh;
   set enableMesh(bool value) {
     config.enableMesh = value;
@@ -8047,6 +8077,15 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   @override
   void dispose() {
     _disposed = true;
+    if (_foregroundWaiters.isNotEmpty) {
+      final waiters = List<Completer<bool>>.from(_foregroundWaiters);
+      _foregroundWaiters.clear();
+      for (final waiter in waiters) {
+        if (!waiter.isCompleted) {
+          waiter.complete(false);
+        }
+      }
+    }
     prompt.dispose();
     instructions.dispose();
     _statusSubscription?.cancel();

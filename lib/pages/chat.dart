@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
+import 'package:geminilocal/services/web_image_picker.dart';
 import 'package:m3x_ui/m3x_ui.dart'
     show M3xAdaptiveContentFrame, MotionBlurContainer;
 import 'support/elements.dart';
@@ -31,6 +32,8 @@ class ChatPage extends StatefulWidget {
 class ChatPageState extends State<ChatPage> {
   text tWid = text();
   late final FocusNode _promptFocusNode;
+  WebImageDropHandle? _webImageDropHandle;
+  bool _isDraggingImage = false;
 
   bool get _isDesktopPlatform =>
       defaultTargetPlatform == TargetPlatform.windows ||
@@ -41,10 +44,33 @@ class ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _promptFocusNode = FocusNode(onKeyEvent: _handlePromptKeyEvent);
+    if (kIsWeb) {
+      _webImageDropHandle = registerWebImageDropAndPaste(
+        onImage: (PickedWebImage image) {
+          if (!mounted) return;
+          final engine = readChatController(context);
+          final bool unavailable =
+              !engine.isAiCoreAvailable && !engine.isDemoMode;
+          if (unavailable || engine.isLoading || engine.isContinuing) {
+            return;
+          }
+          engine.pendingImageBytes = image.bytes;
+          engine.pendingImageName = image.name;
+        },
+        onDragStateChanged: (bool isDragging) {
+          if (!mounted || _isDraggingImage == isDragging) return;
+          setState(() {
+            _isDraggingImage = isDragging;
+          });
+        },
+      );
+    }
   }
 
   @override
   void dispose() {
+    _webImageDropHandle?.dispose();
+    _webImageDropHandle = null;
     _promptFocusNode.dispose();
     super.dispose();
   }
@@ -368,9 +394,11 @@ class ChatPageState extends State<ChatPage> {
             ),
             body: Builder(
               builder: (context) {
-                return SafeArea(
-                  top: false,
-                  child: Column(
+                return Stack(
+                  children: [
+                    SafeArea(
+                      top: false,
+                      child: Column(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       SizedBox(height: isCompactHeight ? 4 : 8),
@@ -1115,6 +1143,58 @@ class ChatPageState extends State<ChatPage> {
                       ),
                     ],
                   ),
+                ),
+                    if (kIsWeb && _isDraggingImage)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: scheme.primaryContainer
+                                    .withValues(alpha: 0.25),
+                                borderRadius: BorderRadius.circular(28),
+                                border: Border.all(
+                                  color: scheme.primary,
+                                  width: 2,
+                                ),
+                              ),
+                              child: Center(
+                                child: Material(
+                                  color: scheme.primaryContainer,
+                                  elevation: 2,
+                                  borderRadius: BorderRadius.circular(24),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 20,
+                                      vertical: 12,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.add_photo_alternate_rounded,
+                                          color: scheme.onPrimaryContainer,
+                                          size: 22,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          'Drop image to attach',
+                                          style: textTheme.titleSmall?.copyWith(
+                                            color: scheme.onPrimaryContainer,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 );
               },
             ),

@@ -164,6 +164,26 @@ class MainActivity : FlutterActivity() {
                         ?: "An external client"
                     result.success(showBackgroundWakeNotification(client))
                 }
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            android.Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            result.success(true)
+                        } else {
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                                1042
+                            )
+                            result.success(false)
+                        }
+                    } else {
+                        result.success(true)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

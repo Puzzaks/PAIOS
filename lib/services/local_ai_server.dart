@@ -367,6 +367,7 @@ class PaiosLocalAiServer {
 
   final AIEngine engine;
   VoidCallback? onStateChanged;
+  Duration backgroundWaitTimeout;
   HttpServer? _server;
   int _configuredPort = defaultPort;
   bool _allowLan = false;
@@ -389,6 +390,7 @@ class PaiosLocalAiServer {
     required this.engine,
     int port = defaultPort,
     bool allowLan = false,
+    this.backgroundWaitTimeout = const Duration(seconds: 60),
   })  : _configuredPort = port,
         _allowLan = allowLan;
 
@@ -685,6 +687,13 @@ class PaiosLocalAiServer {
     }
   }
 
+  void notifyWakeWaiting({required String clientLabel}) {
+    broadcastEvent('wake_waiting', <String, dynamic>{
+      'waiting': true,
+      'client': clientLabel,
+    });
+  }
+
   void _applyCorsHeaders(HttpResponse response) {
     response.headers.set('Access-Control-Allow-Origin', '*');
     response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -961,6 +970,7 @@ class PaiosLocalAiServer {
         'activeModelName': activeVariantModelId,
         'isDemoMode': engine.isDemoMode,
         'isBackgrounded': engine.isAppInBackground,
+        'downsampleImages': engine.downsampleImages,
       },
     );
   }
@@ -1568,12 +1578,18 @@ class PaiosLocalAiServer {
     final body = await _readJsonBody(request);
     if (engine.isAppInBackground && !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
-      await _sendJson(
-        request.response,
-        HttpStatus.serviceUnavailable,
-        _backgroundBlockedErrorPayload(),
+      notifyWakeWaiting(clientLabel: clientLabel);
+      final resumed = await engine.waitForForeground(
+        timeout: backgroundWaitTimeout,
       );
-      return;
+      if (!resumed || engine.isAppInBackground || !isRunning) {
+        await _sendJson(
+          request.response,
+          HttpStatus.serviceUnavailable,
+          _backgroundBlockedErrorPayload(),
+        );
+        return;
+      }
     }
     final bool stream = body['stream'] == true;
     final String? rawSessionId = body['session_id']?.toString().trim();
@@ -1957,12 +1973,18 @@ class PaiosLocalAiServer {
     final body = await _readJsonBody(request);
     if (engine.isAppInBackground && !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
-      await _sendJson(
-        request.response,
-        HttpStatus.serviceUnavailable,
-        _backgroundBlockedErrorPayload(),
+      notifyWakeWaiting(clientLabel: clientLabel);
+      final resumed = await engine.waitForForeground(
+        timeout: backgroundWaitTimeout,
       );
-      return;
+      if (!resumed || engine.isAppInBackground || !isRunning) {
+        await _sendJson(
+          request.response,
+          HttpStatus.serviceUnavailable,
+          _backgroundBlockedErrorPayload(),
+        );
+        return;
+      }
     }
     final rawPrompt = body['prompt'];
     String promptText = '';

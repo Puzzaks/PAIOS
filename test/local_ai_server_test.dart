@@ -1411,6 +1411,8 @@ void main() {
       };
 
       await engine.setDemoMode(false, seedIfEmpty: false);
+      engine.localAiServer.backgroundWaitTimeout =
+          const Duration(milliseconds: 100);
       engine.setAppInBackground(true);
 
       Future<int> postWithAgent(String path, Map<String, dynamic> body) async {
@@ -1456,6 +1458,151 @@ void main() {
 
         expect(blockedClients, <String>['PAIOS Web UI', 'PAIOS Web UI']);
       } finally {
+        engine.localAiServer.backgroundWaitTimeout =
+            const Duration(seconds: 60);
+        engine.setAppInBackground(false);
+        await engine.setDemoMode(true, seedIfEmpty: false);
+      }
+    });
+
+    test('GET /paios/v1/config reflects downsampleImages (true and false) and toggling broadcasts config_changed', () async {
+      final port = engine.localServerPort;
+      final originalDownsample = engine.downsampleImages;
+      final client = HttpClient();
+      StreamSubscription<String>? sub;
+
+      try {
+        final req = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port/paios/v1/events'),
+        );
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.ok);
+
+        final buffer = StringBuffer();
+        final connectedCompleter = Completer<void>();
+        final downsampleEventCompleter = Completer<void>();
+
+        sub = utf8.decoder.bind(res).listen((chunk) {
+          buffer.write(chunk);
+          final text = buffer.toString();
+          if (!connectedCompleter.isCompleted &&
+              text.contains('event: connected\ndata: {"ok":true}\n\n')) {
+            connectedCompleter.complete();
+          }
+          if (!downsampleEventCompleter.isCompleted &&
+              text.contains(
+                'event: config_changed\ndata: {"reason":"downsample_images"}\n\n',
+              )) {
+            downsampleEventCompleter.complete();
+          }
+        });
+
+        await connectedCompleter.future.timeout(const Duration(seconds: 5));
+
+        engine.downsampleImages = true;
+        final trueRes = await _httpGetJson(
+          Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+        );
+        expect(trueRes.statusCode, HttpStatus.ok);
+        expect(trueRes.json['downsampleImages'], isTrue);
+
+        engine.downsampleImages = false;
+        await downsampleEventCompleter.future.timeout(
+          const Duration(seconds: 5),
+        );
+        final falseRes = await _httpGetJson(
+          Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+        );
+        expect(falseRes.statusCode, HttpStatus.ok);
+        expect(falseRes.json['downsampleImages'], isFalse);
+      } finally {
+        await sub?.cancel();
+        client.close(force: true);
+        engine.downsampleImages = originalDownsample;
+      }
+    });
+
+    test('Background hold queue waits for foreground resume, triggers onBackgroundInferenceBlocked, and succeeds with HTTP 200', () async {
+      final port = engine.localServerPort;
+      final blockedClients = <String>[];
+      final blockedCompleter = Completer<void>();
+      engine.onBackgroundInferenceBlocked = (client) {
+        blockedClients.add(client);
+        if (!blockedCompleter.isCompleted) {
+          blockedCompleter.complete();
+        }
+      };
+
+      await engine.setDemoMode(false, seedIfEmpty: false);
+      engine.localAiServer.backgroundWaitTimeout = const Duration(seconds: 5);
+      engine.setAppInBackground(true);
+
+      try {
+        final responseFuture = _httpPostJson(
+          Uri.parse('http://127.0.0.1:$port/v1/chat/completions'),
+          <String, dynamic>{
+            'model': 'paios-local',
+            'stream': false,
+            'messages': <Map<String, String>>[
+              <String, String>{
+                'role': 'user',
+                'content': 'Resume from background test',
+              },
+            ],
+          },
+        );
+
+        await blockedCompleter.future.timeout(const Duration(seconds: 5));
+        expect(blockedClients, hasLength(1));
+
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await engine.setDemoMode(true, seedIfEmpty: false);
+        engine.setAppInBackground(false);
+
+        final res = await responseFuture.timeout(const Duration(seconds: 10));
+        expect(res.statusCode, HttpStatus.ok);
+        expect(res.json['object'], 'chat.completion');
+        final choices = res.json['choices'] as List<dynamic>;
+        expect(choices, isNotEmpty);
+      } finally {
+        engine.localAiServer.backgroundWaitTimeout =
+            const Duration(seconds: 60);
+        engine.setAppInBackground(false);
+        await engine.setDemoMode(true, seedIfEmpty: false);
+      }
+    });
+
+    test('Background hold queue returns HTTP 503 aicore_background_blocked after backgroundWaitTimeout expires', () async {
+      final port = engine.localServerPort;
+      await engine.setDemoMode(false, seedIfEmpty: false);
+      engine.localAiServer.backgroundWaitTimeout =
+          const Duration(milliseconds: 200);
+      engine.setAppInBackground(true);
+
+      try {
+        final sw = Stopwatch()..start();
+        final res = await _httpPostJson(
+          Uri.parse('http://127.0.0.1:$port/v1/chat/completions'),
+          <String, dynamic>{
+            'model': 'paios-local',
+            'stream': false,
+            'messages': <Map<String, String>>[
+              <String, String>{
+                'role': 'user',
+                'content': 'Background timeout test',
+              },
+            ],
+          },
+        );
+        sw.stop();
+
+        expect(res.statusCode, HttpStatus.serviceUnavailable);
+        expect(sw.elapsedMilliseconds, greaterThanOrEqualTo(150));
+        final err = res.json['error'] as Map<String, dynamic>?;
+        expect(err?['code'], 'aicore_background_blocked');
+      } finally {
+        engine.localAiServer.backgroundWaitTimeout =
+            const Duration(seconds: 60);
         engine.setAppInBackground(false);
         await engine.setDemoMode(true, seedIfEmpty: false);
       }
