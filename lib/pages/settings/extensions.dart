@@ -335,6 +335,14 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
       allPkgs.add(speechCanon);
     }
 
+    // Exclude discovered M3x Mesh apps that expose 0 tools, while keeping
+    // apps with registered tools and Speech Services when installed.
+    allPkgs.removeWhere((pkg) {
+      if (_isSpeechPackage(pkg)) return false;
+      final pkgTools = grouped[pkg];
+      return pkgTools == null || pkgTools.isEmpty;
+    });
+
     // 3. Dynamically resolve human-readable app labels via Android PackageManager
     final Map<String, String> labels = {};
     for (final pkg in allPkgs) {

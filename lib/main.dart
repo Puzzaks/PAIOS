@@ -4,6 +4,7 @@ import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
@@ -86,6 +87,21 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     });
   }
 
+  void _onBackgroundInferenceBlocked(String client) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    unawaited(() async {
+      try {
+        await const MethodChannel('page.puzzak.paios/server')
+            .invokeMethod<void>(
+          'showBackgroundWakeNotification',
+          <String, dynamic>{'client': client},
+        );
+      } catch (_) {}
+    }());
+  }
+
   void _openAssistantChat() {
     void pushChat() {
       final nav = appNavigatorKey.currentState;
@@ -124,6 +140,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _engine = engine;
     engine.onOpenAssistantChat = _openAssistantChat;
     engine.onExternalClientConnected = _onExternalClientConnected;
+    engine.onBackgroundInferenceBlocked = _onBackgroundInferenceBlocked;
     engine.start();
     widget.firebaseInitFuture?.whenComplete(() {
       if (!mounted) return;
@@ -150,6 +167,9 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
     if (_engine?.onExternalClientConnected == _onExternalClientConnected) {
       _engine?.onExternalClientConnected = null;
+    }
+    if (_engine?.onBackgroundInferenceBlocked == _onBackgroundInferenceBlocked) {
+      _engine?.onBackgroundInferenceBlocked = null;
     }
     super.dispose();
   }

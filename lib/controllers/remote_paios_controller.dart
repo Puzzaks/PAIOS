@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'web_image_picker_stub.dart'
+    if (dart.library.js_interop) 'web_image_picker_web.dart';
 import 'web_stream_client_stub.dart'
     if (dart.library.js_interop) 'web_stream_client_web.dart';
 
@@ -1127,7 +1129,13 @@ class RemotePaiosController extends ChangeNotifier
   @override
   Future<void> generateStream() async {
     final text = _prompt.text.trim();
-    if (text.isEmpty || _isGenerating) return;
+    if ((text.isEmpty && _pendingImageBytes == null) || _isGenerating) return;
+
+    final effectivePrompt = text.isNotEmpty ? text : 'Describe this image';
+    final attachedBytes = _pendingImageBytes;
+    final attachedName = _pendingImageName;
+    _pendingImageBytes = null;
+    _pendingImageName = null;
 
     _prompt.clear();
     final now = DateTime.now();
@@ -1135,7 +1143,7 @@ class RemotePaiosController extends ChangeNotifier
 
     // Build OpenAI-compatible message history from current context + new prompt
     // before appending the user message to _context.
-    final payloadMessages = <Map<String, String>>[];
+    final payloadMessages = <Map<String, dynamic>>[];
     for (final item in _context) {
       if (item is! Map) continue;
       final userField = (item['user'] ?? item['role'] ?? '').toString().trim();
@@ -1143,15 +1151,40 @@ class RemotePaiosController extends ChangeNotifier
           userField == 'User' || userField.toLowerCase() == 'user';
       final content = (item['message'] ?? item['content'] ?? '').toString();
       if (content.trim().isEmpty) continue;
-      payloadMessages.add(<String, String>{
+      payloadMessages.add(<String, dynamic>{
         'role': isUser ? 'user' : 'assistant',
         'content': content,
       });
     }
-    payloadMessages.add(<String, String>{
-      'role': 'user',
-      'content': text,
-    });
+    if (attachedBytes != null) {
+      String mime = 'image/jpeg';
+      final lowerName = (attachedName ?? '').toLowerCase();
+      if (lowerName.endsWith('.png')) {
+        mime = 'image/png';
+      } else if (lowerName.endsWith('.webp')) {
+        mime = 'image/webp';
+      } else if (lowerName.endsWith('.gif')) {
+        mime = 'image/gif';
+      } else if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) {
+        mime = 'image/jpeg';
+      }
+      final dataUri = 'data:$mime;base64,${base64Encode(attachedBytes)}';
+      payloadMessages.add(<String, dynamic>{
+        'role': 'user',
+        'content': <Map<String, dynamic>>[
+          <String, dynamic>{'type': 'text', 'text': effectivePrompt},
+          <String, dynamic>{
+            'type': 'image_url',
+            'image_url': <String, dynamic>{'url': dataUri},
+          },
+        ],
+      });
+    } else {
+      payloadMessages.add(<String, dynamic>{
+        'role': 'user',
+        'content': effectivePrompt,
+      });
+    }
 
     // Immediately create a placeholder chat if starting from the empty state
     // so the sidebar and ChatPage transition out of the mock empty view at once.
@@ -1161,7 +1194,7 @@ class RemotePaiosController extends ChangeNotifier
       _currentChat = tempId;
       _chats[tempId] = <String, dynamic>{
         'id': tempId,
-        'name': text,
+        'name': effectivePrompt,
         'tokens': '0',
         'messageCount': 1,
         'pinned': false,
@@ -1178,7 +1211,7 @@ class RemotePaiosController extends ChangeNotifier
     _context = List<dynamic>.from(_context)
       ..add(<String, dynamic>{
         'user': 'User',
-        'message': text,
+        'message': effectivePrompt,
         'time': nowMs,
       });
     _contextSize = _context.length;
@@ -1429,7 +1462,13 @@ class RemotePaiosController extends ChangeNotifier
   }
 
   @override
-  Future<void> pickImageAttachment() async {}
+  Future<void> pickImageAttachment() async {
+    final picked = await pickWebImage();
+    if (picked == null || _isDisposed) return;
+    _pendingImageBytes = picked.bytes;
+    _pendingImageName = picked.name;
+    _safeNotify();
+  }
 
   @override
   Future<void> setDemoMode(bool enabled, {bool seedIfEmpty = true}) async {}

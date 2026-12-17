@@ -1108,6 +1108,66 @@ class PaiosLocalAiServer {
     return rawContent?.toString() ?? '';
   }
 
+  static List<String> _extractImageDataUrisFromContent(dynamic content) {
+    if (content is! List) return const <String>[];
+    final uris = <String>[];
+    for (final part in content) {
+      if (part is! Map) continue;
+      final type = part['type']?.toString().trim().toLowerCase() ?? '';
+      if (type != 'image_url') continue;
+      final rawImageUrl = part['image_url'];
+      String? url;
+      if (rawImageUrl is Map) {
+        url = rawImageUrl['url']?.toString().trim();
+      } else if (rawImageUrl is String) {
+        url = rawImageUrl.trim();
+      }
+      if (url != null &&
+          RegExp(r'^data:image/[a-zA-Z0-9.+-]+;base64,', caseSensitive: false)
+              .hasMatch(url)) {
+        uris.add(url);
+      }
+    }
+    return uris;
+  }
+
+  Future<String?> _saveDataUriToTempFile(String dataUri) async {
+    final match = RegExp(
+      r'^data:image/([a-zA-Z0-9.+-]+);base64,(.*)$',
+      caseSensitive: false,
+      dotAll: true,
+    ).firstMatch(dataUri.trim());
+    if (match == null) return null;
+    final rawExt = (match.group(1) ?? 'jpg').toLowerCase();
+    final sanitizedExt = rawExt.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final ext = switch (rawExt) {
+      'jpeg' || 'jpg' => 'jpg',
+      'png' => 'png',
+      'webp' => 'webp',
+      'gif' => 'gif',
+      _ => sanitizedExt.isEmpty ? 'jpg' : sanitizedExt,
+    };
+    final b64 = (match.group(2) ?? '').replaceAll(RegExp(r'\s+'), '');
+    if (b64.isEmpty) return null;
+    try {
+      final bytes = base64Decode(b64);
+      if (bytes.isEmpty) return null;
+      final dir = Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}paios_api_images',
+      );
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final file = File(
+        '${dir.path}${Platform.pathSeparator}img_${DateTime.now().microsecondsSinceEpoch}.$ext',
+      );
+      await file.writeAsBytes(bytes, flush: true);
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static List<Map<String, dynamic>> _parseOpenAiTools(dynamic rawTools) {
     if (rawTools is! List) return const <Map<String, dynamic>>[];
     final parsed = <Map<String, dynamic>>[];
@@ -1507,6 +1567,7 @@ class PaiosLocalAiServer {
   }) async {
     final body = await _readJsonBody(request);
     if (engine.isAppInBackground && !engine.isDemoMode) {
+      engine.onBackgroundInferenceBlocked?.call(clientLabel);
       await _sendJson(
         request.response,
         HttpStatus.serviceUnavailable,
@@ -1616,6 +1677,21 @@ class PaiosLocalAiServer {
     final priorTurns = nonSystemTurns.length > 1
         ? nonSystemTurns.sublist(0, nonSystemTurns.length - 1)
         : const <Map<String, String>>[];
+    final nonSystemRawMaps = rawMessageMaps
+        .where((m) {
+          final role = m['role']?.toString().trim().toLowerCase() ?? 'user';
+          return role != 'system' && role != 'developer';
+        })
+        .toList();
+    String? decodedImagePath;
+    if (nonSystemRawMaps.isNotEmpty) {
+      final imageDataUris = _extractImageDataUrisFromContent(
+        nonSystemRawMaps.last['content'],
+      );
+      if (imageDataUris.isNotEmpty) {
+        decodedImagePath = await _saveDataUriToTempFile(imageDataUris.first);
+      }
+    }
     final paiosClientHeader =
         request.headers.value('x-paios-client')?.toLowerCase() ?? '';
     final bool isWebUiClient = sessionId.startsWith('web_') ||
@@ -1640,6 +1716,7 @@ class PaiosLocalAiServer {
             chatKey: prepared.chatKey,
             isWebUiClient: isWebUiClient,
             isNewChat: prepared.isNewChat,
+            imagePath: decodedImagePath,
           );
         },
         endpoint: endpoint,
@@ -1744,6 +1821,7 @@ class PaiosLocalAiServer {
           chatKey: prepared.chatKey,
           isWebUiClient: isWebUiClient,
           isNewChat: prepared.isNewChat,
+          imagePath: decodedImagePath,
           onEvent: (PaiosEvalEvent event) {
             try {
               switch (event.type) {
@@ -1878,6 +1956,7 @@ class PaiosLocalAiServer {
   }) async {
     final body = await _readJsonBody(request);
     if (engine.isAppInBackground && !engine.isDemoMode) {
+      engine.onBackgroundInferenceBlocked?.call(clientLabel);
       await _sendJson(
         request.response,
         HttpStatus.serviceUnavailable,

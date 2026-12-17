@@ -911,24 +911,22 @@ class ChatPageState extends State<ChatPage> {
                                     engine.isContinuing,
                                 decoration: InputDecoration(
                                   isDense: true,
-                                  prefixIcon: supportsNativeSettingsPages
-                                      ? IconButton(
-                                          icon: const Icon(
-                                            Icons.add_photo_alternate_outlined,
-                                            size: 24,
-                                          ),
-                                          tooltip:
-                                              engine.dict.value("attach_image"),
-                                          onPressed: (aiCoreUnavailable ||
-                                                  engine.isLoading ||
-                                                  engine.isContinuing)
-                                              ? null
-                                              : () {
-                                                  HapticFeedback.lightImpact();
-                                                  engine.pickImageAttachment();
-                                                },
-                                        )
-                                      : null,
+                                  prefixIcon: IconButton(
+                                    icon: const Icon(
+                                      Icons.add_photo_alternate_outlined,
+                                      size: 24,
+                                    ),
+                                    tooltip:
+                                        engine.dict.value("attach_image"),
+                                    onPressed: (aiCoreUnavailable ||
+                                            engine.isLoading ||
+                                            engine.isContinuing)
+                                        ? null
+                                        : () {
+                                            HapticFeedback.lightImpact();
+                                            engine.pickImageAttachment();
+                                          },
+                                  ),
                                   suffixIcon: (engine.isLoading ||
                                           engine.isContinuing)
                                       ? IconButton(

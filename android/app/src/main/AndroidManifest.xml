@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Note on hardware gating: Do NOT use <uses-feature android:name="android.hardware.npu" android:required="true" />.
          Google Play Console's Device Catalog currently only maps `android.hardware.npu` to Android 17 (API 37) devices
          (excluding Pixel 8/9, Galaxy S24, and all Android 14/15/16 AICore hardware).

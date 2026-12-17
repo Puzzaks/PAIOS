@@ -1341,6 +1341,126 @@ void main() {
       );
     });
 
+    test('POST /v1/chat/completions ingests multimodal base64 image_url and serves persisted image via GET /paios/v1/chats/<id>', () async {
+      final port = engine.localServerPort;
+      const valid1x1PngBase64 =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      final expectedBytes = base64Decode(valid1x1PngBase64);
+
+      final res = await _httpPostJson(
+        Uri.parse('http://127.0.0.1:$port/v1/chat/completions'),
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': false,
+          'messages': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'role': 'user',
+              'content': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'type': 'text',
+                  'text': 'Describe this attached 1x1 PNG image.',
+                },
+                <String, dynamic>{
+                  'type': 'image_url',
+                  'image_url': <String, dynamic>{
+                    'url': 'data:image/png;base64,$valid1x1PngBase64',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      );
+
+      expect(res.statusCode, HttpStatus.ok);
+      final chatId = res.json['paios_chat_id']?.toString() ?? '';
+      expect(chatId.isNotEmpty, isTrue);
+
+      final detailRes = await _httpGetJson(
+        Uri.parse(
+          'http://127.0.0.1:$port/paios/v1/chats/${Uri.encodeComponent(chatId)}',
+        ),
+      );
+      expect(detailRes.statusCode, HttpStatus.ok);
+      final chat = detailRes.json['chat'] as Map<String, dynamic>;
+      final history = chat['history'] as List<dynamic>;
+      expect(history, isNotEmpty);
+
+      final userIdx = history.indexWhere((m) => (m as Map)['user'] == 'User');
+      expect(userIdx, greaterThanOrEqualTo(0));
+      final userMsg = history[userIdx] as Map<String, dynamic>;
+      expect(userMsg['message'], 'Describe this attached 1x1 PNG image.');
+      final imageUrl = userMsg['imageUrl']?.toString() ?? '';
+      expect(
+        imageUrl,
+        '/paios/v1/chats/${Uri.encodeComponent(chatId)}/image/$userIdx',
+      );
+
+      final imgRes = await _httpGetBytes(
+        Uri.parse('http://127.0.0.1:$port$imageUrl'),
+      );
+      expect(imgRes.statusCode, HttpStatus.ok);
+      expect(imgRes.bytes, expectedBytes);
+    });
+
+    test('Background 503 guard invokes onBackgroundInferenceBlocked with client label', () async {
+      final port = engine.localServerPort;
+      final blockedClients = <String>[];
+      engine.onBackgroundInferenceBlocked = (client) {
+        blockedClients.add(client);
+      };
+
+      await engine.setDemoMode(false, seedIfEmpty: false);
+      engine.setAppInBackground(true);
+
+      Future<int> postWithAgent(String path, Map<String, dynamic> body) async {
+        final client = HttpClient();
+        try {
+          final req = await client.postUrl(
+            Uri.parse('http://127.0.0.1:$port$path'),
+          );
+          req.headers.contentType =
+              ContentType('application', 'json', charset: 'utf-8');
+          req.headers.set('X-PAIOS-Client', 'PAIOS Web UI');
+          req.write(jsonEncode(body));
+          final res = await req.close();
+          await utf8.decoder.bind(res).join();
+          return res.statusCode;
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      try {
+        final chatStatus = await postWithAgent(
+          '/v1/chat/completions',
+          <String, dynamic>{
+            'model': 'paios-local',
+            'stream': false,
+            'messages': <Map<String, String>>[
+              <String, String>{'role': 'user', 'content': 'Wake test'},
+            ],
+          },
+        );
+        expect(chatStatus, HttpStatus.serviceUnavailable);
+
+        final compStatus = await postWithAgent(
+          '/v1/completions',
+          <String, dynamic>{
+            'model': 'paios-local',
+            'stream': false,
+            'prompt': 'Wake test',
+          },
+        );
+        expect(compStatus, HttpStatus.serviceUnavailable);
+
+        expect(blockedClients, <String>['PAIOS Web UI', 'PAIOS Web UI']);
+      } finally {
+        engine.setAppInBackground(false);
+        await engine.setDemoMode(true, seedIfEmpty: false);
+      }
+    });
+
     test('python -m py_compile scripts/paios_eval_runner.py passes with exit code 0', () async {
       final result = await Process.run(
         'python',

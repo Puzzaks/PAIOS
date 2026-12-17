@@ -70,6 +70,16 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
   void initState() {
     super.initState();
     AmbientServerDashboardPage.isOpen = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput
+        .invokeMethod<void>('TextInput.hide')
+        .catchError((_) {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      SystemChannels.textInput
+          .invokeMethod<void>('TextInput.hide')
+          .catchError((_) {});
+    });
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _pulseController = AnimationController(
       vsync: this,

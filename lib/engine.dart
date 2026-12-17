@@ -391,6 +391,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   String _lastBroadcastLocale = '';
   Map<String, dynamic>? _themeSnapshot;
   VoidCallback? onExternalClientConnected;
+  void Function(String clientLabel)? onBackgroundInferenceBlocked;
   DateTime? _lastPhoneInteractionAt;
   String _lastRawUntrimmedText = "";
   PaiosTurnTraceCollector? _activeTurnTraceCollector;
@@ -619,6 +620,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     required String chatKey,
     bool isWebUiClient = false,
     bool isNewChat = false,
+    String? imagePath,
     void Function(PaiosEvalEvent event)? onEvent,
   }) async {
     if (isLoading ||
@@ -655,6 +657,22 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _activeTurnTraceCollector = collector;
     _lastRawUntrimmedText = "";
     prompt.text = userPrompt;
+    bool loadedServerImage = false;
+    if (imagePath != null && imagePath.trim().isNotEmpty) {
+      try {
+        final imageFile = File(imagePath);
+        if (await imageFile.exists()) {
+          final bytes = await imageFile.readAsBytes();
+          if (bytes.isNotEmpty) {
+            pendingImageBytes = bytes;
+            pendingImageName = imageFile.uri.pathSegments.isNotEmpty
+                ? imageFile.uri.pathSegments.last
+                : 'image.jpg';
+            loadedServerImage = true;
+          }
+        }
+      } catch (_) {}
+    }
     try {
       await generateStream();
       final effectiveChatKey = currentChat != '0' ? currentChat : chatKey;
@@ -702,6 +720,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       }
       return trace;
     } finally {
+      if (loadedServerImage) {
+        pendingImageBytes = null;
+        pendingImageName = null;
+      }
       if (identical(_activeTurnTraceCollector, collector)) {
         _activeTurnTraceCollector = null;
       }

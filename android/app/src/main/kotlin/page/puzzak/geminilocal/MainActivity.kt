@@ -1,5 +1,8 @@
 package page.puzzak.geminilocal
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +13,8 @@ import android.os.Looper
 import android.view.WindowManager
 import androidx.annotation.NonNull
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -154,6 +159,11 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                 }
+                "showBackgroundWakeNotification" -> {
+                    val client = call.argument<String>("client")?.takeIf { it.isNotBlank() }
+                        ?: "An external client"
+                    result.success(showBackgroundWakeNotification(client))
+                }
                 else -> result.notImplemented()
             }
         }
@@ -296,6 +306,59 @@ class MainActivity : FlutterActivity() {
         speechEventSink = null
         PaiosSpeechBridge.destroy(mainSpeechListener)
         super.onDestroy()
+    }
+
+    private fun showBackgroundWakeNotification(client: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    return false
+                }
+            }
+
+            val notificationManager =
+                getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return false
+
+            val channelId = "paios_local_server"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Local AI Server",
+                    NotificationManager.IMPORTANCE_HIGH
+                )
+                notificationManager.createNotificationChannel(channel)
+            }
+
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                11435,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notif = NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("PAIOS Request Waiting")
+                .setContentText("$client requested Gemini Nano — tap to open PAIOS")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+
+            notificationManager.notify(11435, notif)
+            true
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "Failed to show background wake notification: ${e.message}")
+            false
+        }
     }
 
     private fun readBatteryStatus(): Map<String, Any> {

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -1843,6 +1844,57 @@ class MeshOverlayActivity : Activity() {
     }
 
     // =========================================================================
+    // OVERLAY GEOMETRY & LANDSCAPE INSET HELPERS
+    // =========================================================================
+    private fun getOverlayWindowWidthPx(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val width = windowManager.currentWindowMetrics.bounds.width()
+                if (width > 0) return width
+            } catch (_: Exception) {
+            }
+        }
+        return resources.displayMetrics.widthPixels
+    }
+
+    private fun getInitialHorizontalSafeInsetsPx(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val insets = windowManager.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                return Pair(insets.left, insets.right)
+            } catch (_: Exception) {
+            }
+        }
+        return Pair(0, 0)
+    }
+
+    private fun computeOverlayCardWidthPx(
+        totalWidthPx: Int,
+        leftInsetPx: Int,
+        rightInsetPx: Int,
+        minWidthDp: Int = 280
+    ): Int {
+        val outerHorizontalMarginPx = dp(OUTER_PADDING_HORIZONTAL_DP)
+        val availableWidth = (totalWidthPx - leftInsetPx - rightInsetPx - outerHorizontalMarginPx * 2)
+            .coerceAtLeast(0)
+        val isLandscapeOrWide =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                totalWidthPx > dp(600)
+        val cappedWidth = if (isLandscapeOrWide) {
+            minOf(availableWidth, dp(640))
+        } else {
+            availableWidth
+        }
+        return if (availableWidth >= dp(minWidthDp)) {
+            cappedWidth.coerceAtLeast(dp(minWidthDp))
+        } else {
+            availableWidth
+        }
+    }
+
+    // =========================================================================
     // MODE A: HEADLESS / ONE-SHOT RPC PILL
     // =========================================================================
     private fun setupHeadlessOneShotPill(
@@ -1852,8 +1904,14 @@ class MeshOverlayActivity : Activity() {
         imageUri: String?,
         downsample: Boolean
     ) {
-        val screenWidth = resources.displayMetrics.widthPixels
-        val targetCardWidth = (screenWidth - dp(OUTER_PADDING_HORIZONTAL_DP * 2)).coerceAtLeast(dp(280))
+        val windowWidth = getOverlayWindowWidthPx()
+        val (initialLeftInset, initialRightInset) = getInitialHorizontalSafeInsetsPx()
+        val targetCardWidth = computeOverlayCardWidthPx(
+            totalWidthPx = windowWidth,
+            leftInsetPx = initialLeftInset,
+            rightInsetPx = initialRightInset,
+            minWidthDp = 280
+        )
 
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -1866,11 +1924,10 @@ class MeshOverlayActivity : Activity() {
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            minimumWidth = screenWidth
             setPadding(
-                dp(OUTER_PADDING_HORIZONTAL_DP),
+                initialLeftInset + dp(OUTER_PADDING_HORIZONTAL_DP),
                 0,
-                dp(OUTER_PADDING_HORIZONTAL_DP),
+                initialRightInset + dp(OUTER_PADDING_HORIZONTAL_DP),
                 dp(OUTER_PADDING_BOTTOM_DP)
             )
             layoutParams = ViewGroup.LayoutParams(
@@ -1881,7 +1938,6 @@ class MeshOverlayActivity : Activity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            minimumWidth = targetCardWidth
             setPadding(
                 dp(CARD_PADDING_HORIZONTAL_DP),
                 dp(CARD_PADDING_VERTICAL_DP),
@@ -1901,6 +1957,32 @@ class MeshOverlayActivity : Activity() {
             ).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, insets ->
+            val safeInsets = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            rootLayout.setPadding(
+                safeInsets.left + dp(OUTER_PADDING_HORIZONTAL_DP),
+                0,
+                safeInsets.right + dp(OUTER_PADDING_HORIZONTAL_DP),
+                safeInsets.bottom + dp(OUTER_PADDING_BOTTOM_DP)
+            )
+            val containerWidth = if (view.width > 0) view.width else getOverlayWindowWidthPx()
+            val updatedCardWidth = computeOverlayCardWidthPx(
+                totalWidthPx = containerWidth,
+                leftInsetPx = safeInsets.left,
+                rightInsetPx = safeInsets.right,
+                minWidthDp = 280
+            )
+            val cardLp = card.layoutParams
+            if (cardLp != null && cardLp.width != updatedCardWidth && updatedCardWidth > 0) {
+                cardLp.width = updatedCardWidth
+                card.layoutParams = cardLp
+                card.requestLayout()
+            }
+            insets
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -1964,12 +2046,13 @@ class MeshOverlayActivity : Activity() {
 
         rootLayout.addView(card)
         setContentView(rootLayout)
+        ViewCompat.requestApplyInsets(rootLayout)
 
         window?.setLayout(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT
         )
-        window?.setGravity(Gravity.BOTTOM)
+        window?.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
 
         activityScope.launch(Dispatchers.IO) {
             try {
@@ -2124,9 +2207,15 @@ class MeshOverlayActivity : Activity() {
         initialImageBase64: String?,
         initialImageUri: String?
     ) {
-        val screenWidth = resources.displayMetrics.widthPixels
+        val windowWidth = getOverlayWindowWidthPx()
         val screenHeight = resources.displayMetrics.heightPixels
-        val targetCardWidth = (screenWidth - dp(OUTER_PADDING_HORIZONTAL_DP * 2)).coerceAtLeast(dp(300))
+        val (initialLeftInset, initialRightInset) = getInitialHorizontalSafeInsetsPx()
+        val targetCardWidth = computeOverlayCardWidthPx(
+            totalWidthPx = windowWidth,
+            leftInsetPx = initialLeftInset,
+            rightInsetPx = initialRightInset,
+            minWidthDp = 280
+        )
         val compactScrollHeightPx = dp(260)
         val expandedScrollHeightPx = (screenHeight * 0.60f).toInt().coerceAtLeast(dp(380))
         currentScrollMaxHeightPx = compactScrollHeightPx
@@ -2160,13 +2249,11 @@ class MeshOverlayActivity : Activity() {
         val rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            minimumWidth = screenWidth
-            minimumHeight = screenHeight
             background = ColorDrawable(Color.TRANSPARENT)
             setPadding(
-                dp(OUTER_PADDING_HORIZONTAL_DP),
+                initialLeftInset + dp(OUTER_PADDING_HORIZONTAL_DP),
                 dp(48),
-                dp(OUTER_PADDING_HORIZONTAL_DP),
+                initialRightInset + dp(OUTER_PADDING_HORIZONTAL_DP),
                 dp(OUTER_PADDING_BOTTOM_DP)
             )
             layoutParams = ViewGroup.LayoutParams(
@@ -2179,18 +2266,36 @@ class MeshOverlayActivity : Activity() {
             }
         }
 
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val sysInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val bottomInset = maxOf(imeBottom, sysInsets.bottom)
-            val topInset = sysInsets.top
+            val safeInsets = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val bottomInset = maxOf(imeBottom, safeInsets.bottom)
+            val topInset = safeInsets.top
 
             rootContainer.setPadding(
-                dp(OUTER_PADDING_HORIZONTAL_DP),
+                safeInsets.left + dp(OUTER_PADDING_HORIZONTAL_DP),
                 topInset + dp(8),
-                dp(OUTER_PADDING_HORIZONTAL_DP),
+                safeInsets.right + dp(OUTER_PADDING_HORIZONTAL_DP),
                 bottomInset + dp(OUTER_PADDING_BOTTOM_DP)
             )
+
+            sheetCardView?.let { card ->
+                val containerWidth = if (view.width > 0) view.width else getOverlayWindowWidthPx()
+                val updatedCardWidth = computeOverlayCardWidthPx(
+                    totalWidthPx = containerWidth,
+                    leftInsetPx = safeInsets.left,
+                    rightInsetPx = safeInsets.right,
+                    minWidthDp = 280
+                )
+                val lp = card.layoutParams
+                if (lp != null && lp.width != updatedCardWidth && updatedCardWidth > 0) {
+                    lp.width = updatedCardWidth
+                    card.layoutParams = lp
+                    card.requestLayout()
+                }
+            }
             insets
         }
 
@@ -2258,7 +2363,6 @@ class MeshOverlayActivity : Activity() {
             }
         }.apply {
             orientation = LinearLayout.VERTICAL
-            minimumWidth = targetCardWidth
             isClickable = true // Consume touches inside sheet so they don't trigger rootContainer dismiss
             isFocusable = true
             isFocusableInTouchMode = true
@@ -2814,13 +2918,14 @@ class MeshOverlayActivity : Activity() {
         sheetCard.addView(inputRow)
         rootContainer.addView(sheetCard)
         setContentView(rootContainer)
+        ViewCompat.requestApplyInsets(rootContainer)
 
         // Ensure full window layout
         window?.setLayout(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT
         )
-        window?.setGravity(Gravity.BOTTOM)
+        window?.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
 
         // Subtle entrance slide-up animation
         sheetCard.translationY = dp(40).toFloat()
@@ -2921,7 +3026,12 @@ class MeshOverlayActivity : Activity() {
         }
         val maxCompactH = (availableH * 0.60f).toInt().coerceIn(dp(240), dp(400))
 
-        val cardW = if (card.width > 0) card.width else (resources.displayMetrics.widthPixels - dp(OUTER_PADDING_HORIZONTAL_DP * 2))
+        val (leftInset, rightInset) = getInitialHorizontalSafeInsetsPx()
+        val cardW = if (card.width > 0) {
+            card.width
+        } else {
+            computeOverlayCardWidthPx(getOverlayWindowWidthPx(), leftInset, rightInset, minWidthDp = 280)
+        }
         val childWidth = (cardW - card.paddingLeft - card.paddingRight).coerceAtLeast(dp(200))
         val childWidthSpec = View.MeasureSpec.makeMeasureSpec(childWidth, View.MeasureSpec.EXACTLY)
 
