@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'web_stream_client_stub.dart'
+    if (dart.library.js_interop) 'web_stream_client_web.dart';
 
 /// Web-safe remote implementation of [PaiosChatController] that connects to a
 /// PAIOS host's embedded HTTP/SSE server (`PaiosLocalAiServer`).
@@ -79,8 +81,9 @@ class RemotePaiosController extends ChangeNotifier
 
   Timer? _heartbeatTimer;
   Timer? _sseReconnectTimer;
-  http.Client? _activeStreamClient;
-  http.Client? _sseClient;
+  StreamHttpResponse? _activeStreamResponse;
+  int _activeStreamGen = 0;
+  StreamHttpResponse? _sseResponse;
   StreamSubscription<String>? _sseSubscription;
 
   RemotePaiosController({String? baseUrlOverride}) {
@@ -849,46 +852,43 @@ class RemotePaiosController extends ChangeNotifier
     final int gen = ++_sseConnectionGen;
     unawaited(_sseSubscription?.cancel());
     _sseSubscription = null;
-    _sseClient?.close();
-    _sseClient = null;
+    _sseResponse?.abort();
+    _sseResponse = null;
     _sseConnected = false;
 
-    final client = http.Client();
-    _sseClient = client;
-
+    StreamHttpResponse? response;
     try {
-      final req = http.Request(
-        'GET',
-        Uri.parse('$_remoteBaseUrl/paios/v1/events'),
+      response = await openStreamingRequest(
+        method: 'GET',
+        url: '$_remoteBaseUrl/paios/v1/events',
+        headers: <String, String>{
+          ..._clientHeaders,
+          'Accept': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+        },
       );
-      req.headers.addAll(_clientHeaders);
-      req.headers['Accept'] = 'text/event-stream';
-      req.headers['Cache-Control'] = 'no-cache';
-
-      final streamedResponse = await client.send(req);
       if (_isDisposed || gen != _sseConnectionGen) {
-        client.close();
+        response.abort();
         return;
       }
 
-      if (streamedResponse.statusCode < 200 ||
-          streamedResponse.statusCode >= 300) {
-        client.close();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        response.abort();
         if (gen == _sseConnectionGen) {
-          _sseClient = null;
+          _sseResponse = null;
           _sseConnected = false;
           _scheduleSseReconnect();
         }
         return;
       }
 
+      _sseResponse = response;
       _sseConnected = true;
 
       String currentEvent = '';
       final List<String> dataLines = <String>[];
 
-      _sseSubscription = streamedResponse.stream
-          .transform(utf8.decoder)
+      _sseSubscription = response.textStream
           .transform(const LineSplitter())
           .listen(
             (String line) {
@@ -916,24 +916,25 @@ class RemotePaiosController extends ChangeNotifier
               if (gen != _sseConnectionGen) return;
               _sseConnected = false;
               _sseSubscription = null;
-              _sseClient?.close();
-              _sseClient = null;
+              _sseResponse?.abort();
+              _sseResponse = null;
               _scheduleSseReconnect();
             },
             onDone: () {
               if (gen != _sseConnectionGen) return;
               _sseConnected = false;
               _sseSubscription = null;
-              _sseClient?.close();
-              _sseClient = null;
+              _sseResponse?.abort();
+              _sseResponse = null;
               _scheduleSseReconnect();
             },
             cancelOnError: true,
           );
     } catch (_) {
-      client.close();
+      response?.abort();
       if (gen == _sseConnectionGen) {
-        _sseClient = null;
+        _sseResponse?.abort();
+        _sseResponse = null;
         _sseSubscription = null;
         _sseConnected = false;
         _scheduleSseReconnect();
@@ -1000,6 +1001,129 @@ class RemotePaiosController extends ChangeNotifier
     return trimmed.isEmpty ? null : trimmed;
   }
 
+  void _applySsePayload(
+    String jsonStr, {
+    required Stopwatch stopwatch,
+    required bool Function() isViewingRequestChat,
+    required void Function(String resolvedChatId) onResolvedChatId,
+    required int Function() incrementTokenChunks,
+  }) {
+    try {
+      final decoded = jsonDecode(jsonStr);
+      if (decoded is! Map) return;
+      if (decoded['error'] != null) {
+        final errObj = decoded['error'];
+        String errMsg = 'Request failed';
+        if (errObj is Map &&
+            errObj['message'] != null &&
+            errObj['message'].toString().trim().isNotEmpty) {
+          errMsg = errObj['message'].toString().trim();
+        } else if (errObj.toString().trim().isNotEmpty) {
+          errMsg = errObj.toString().trim();
+        }
+        throw _RemoteApiException(errMsg);
+      }
+
+      final id = _extractPaiosChatId(decoded);
+      if (id != null && id.isNotEmpty) {
+        onResolvedChatId(id);
+      }
+
+      final choices = decoded['choices'];
+      if (choices is! List || choices.isEmpty) return;
+      final first = choices.first;
+      if (first is! Map) return;
+
+      final delta = first['delta'];
+      final message = first['message'];
+      String contentChunk = '';
+      String reasoningChunk = '';
+      bool mutated = false;
+
+      if (delta is Map) {
+        final toolCallRaw = delta['paios_tool_call'];
+        if (toolCallRaw != null && isViewingRequestChat()) {
+          if (_isLoading) {
+            _isLoading = false;
+          }
+          final toolCallJson =
+              toolCallRaw is String ? toolCallRaw : jsonEncode(toolCallRaw);
+          _context = List<dynamic>.from(_context)
+            ..add(<String, dynamic>{
+              'user': 'Gemini',
+              'message': toolCallJson,
+              'time': DateTime.now().millisecondsSinceEpoch,
+              'author': _assistantAuthorLabel,
+            });
+          _contextSize = _context.length;
+          mutated = true;
+        }
+
+        final toolResultRaw = delta['paios_tool_result'];
+        if (toolResultRaw != null && isViewingRequestChat()) {
+          if (_isLoading) {
+            _isLoading = false;
+          }
+          final resultJson = toolResultRaw is String
+              ? toolResultRaw
+              : jsonEncode(toolResultRaw);
+          _context = List<dynamic>.from(_context)
+            ..add(<String, dynamic>{
+              'user': 'Gemini',
+              'message': '[TOOL RESULT: $resultJson]',
+              'time': DateTime.now().millisecondsSinceEpoch,
+            });
+          _contextSize = _context.length;
+          mutated = true;
+        }
+
+        if (delta['content'] != null) {
+          contentChunk = delta['content'].toString();
+        }
+        if (delta['reasoning_content'] != null) {
+          reasoningChunk = delta['reasoning_content'].toString();
+        } else if (delta['thought'] != null) {
+          reasoningChunk = delta['thought'].toString();
+        }
+      } else if (message is Map) {
+        if (message['content'] != null) {
+          contentChunk = message['content'].toString();
+        }
+        if (message['reasoning_content'] != null) {
+          reasoningChunk = message['reasoning_content'].toString();
+        } else if (message['thought'] != null) {
+          reasoningChunk = message['thought'].toString();
+        }
+      }
+
+      if ((contentChunk.isNotEmpty || reasoningChunk.isNotEmpty) &&
+          isViewingRequestChat()) {
+        if (_isLoading) {
+          _isLoading = false;
+        }
+        if (contentChunk.isNotEmpty) {
+          _responseText += contentChunk;
+          final chunks = incrementTokenChunks();
+          _responseTokenCount = chunks;
+        }
+        if (reasoningChunk.isNotEmpty) {
+          _currentThoughtChunk += reasoningChunk;
+        }
+        _responseGenerationTimeMs = stopwatch.elapsedMilliseconds;
+        mutated = true;
+      }
+
+      if (mutated) {
+        _safeNotify();
+        scrollChatlog(const Duration(milliseconds: 100));
+      }
+    } on _RemoteApiException {
+      rethrow;
+    } catch (_) {
+      // Ignore malformed/partial SSE keep-alive lines.
+    }
+  }
+
   @override
   Future<void> generateStream() async {
     final text = _prompt.text.trim();
@@ -1007,22 +1131,10 @@ class RemotePaiosController extends ChangeNotifier
 
     _prompt.clear();
     final now = DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
 
-    _isGenerating = true;
-    _isLoading = true;
-    _isError = false;
-    _lastPrompt = text;
-    _streamingUserMessageTime = now;
-    _streamingMessageTime = now;
-    _responseText = '';
-    _currentThoughtChunk = '';
-    _responseGenerationTimeMs = 0;
-    _responseTokenCount = 0;
-    _safeNotify();
-
-    scrollChatlog(const Duration(milliseconds: 120));
-
-    // Build OpenAI-compatible message history from current context + new prompt.
+    // Build OpenAI-compatible message history from current context + new prompt
+    // before appending the user message to _context.
     final payloadMessages = <Map<String, String>>[];
     for (final item in _context) {
       if (item is! Map) continue;
@@ -1041,36 +1153,108 @@ class RemotePaiosController extends ChangeNotifier
       'content': text,
     });
 
-    final sessionId = _currentChat == '0'
-        ? 'web_${DateTime.now().millisecondsSinceEpoch}'
-        : _currentChat;
+    // Immediately create a placeholder chat if starting from the empty state
+    // so the sidebar and ChatPage transition out of the mock empty view at once.
+    String? tempId;
+    if (_currentChat == '0') {
+      tempId = 'web_$nowMs';
+      _currentChat = tempId;
+      _chats[tempId] = <String, dynamic>{
+        'id': tempId,
+        'name': text,
+        'tokens': '0',
+        'messageCount': 1,
+        'pinned': false,
+        'isArchived': false,
+        'promptId': 'default',
+        'created': nowMs,
+        'updated': nowMs,
+        'history': '[]',
+      };
+    }
 
-    final client = http.Client();
-    _activeStreamClient = client;
+    // Append user message directly into _context and leave _lastPrompt empty
+    // to prevent duplicate user bubbles during streaming.
+    _context = List<dynamic>.from(_context)
+      ..add(<String, dynamic>{
+        'user': 'User',
+        'message': text,
+        'time': nowMs,
+      });
+    _contextSize = _context.length;
+
+    final String requestChatId = _currentChat;
+    String activeRequestChatId = requestChatId;
+    bool isViewingRequestChat() => _currentChat == activeRequestChatId;
+
+    _isGenerating = true;
+    _isLoading = true;
+    _isError = false;
+    _lastPrompt = '';
+    _streamingUserMessageTime = now;
+    _streamingMessageTime = now;
+    _responseText = '';
+    _currentThoughtChunk = '';
+    _responseGenerationTimeMs = 0;
+    _responseTokenCount = 0;
+    _safeNotify();
+
+    scrollChatlog(const Duration(milliseconds: 120));
+
+    final int streamGen = ++_activeStreamGen;
+    StreamHttpResponse? streamResp;
     final stopwatch = Stopwatch()..start();
     String? capturedChatId;
     int tokenChunks = 0;
 
-    try {
-      final req = http.Request(
-        'POST',
-        Uri.parse('$_remoteBaseUrl/v1/chat/completions'),
-      );
-      req.headers.addAll(_clientHeaders);
-      req.headers['Content-Type'] = 'application/json';
-      req.headers['Accept'] = 'text/event-stream, application/json';
-      req.body = jsonEncode(<String, dynamic>{
-        'model': 'paios-local',
-        'messages': payloadMessages,
-        'session_id': sessionId,
-        'stream': true,
-      });
+    void handleResolvedChatId(String resolvedChatId) {
+      capturedChatId = resolvedChatId;
+      if (resolvedChatId == activeRequestChatId) return;
+      final previousTempId = tempId;
+      if (previousTempId != null && resolvedChatId != previousTempId) {
+        final tempEntry = _chats.remove(previousTempId);
+        if (tempEntry != null && !_chats.containsKey(resolvedChatId)) {
+          _chats[resolvedChatId] = <String, dynamic>{
+            ...tempEntry,
+            'id': resolvedChatId,
+          };
+        }
+        tempId = null;
+      }
+      final viewing = isViewingRequestChat();
+      activeRequestChatId = resolvedChatId;
+      if (viewing) {
+        _currentChat = resolvedChatId;
+      }
+      _safeNotify();
+    }
 
-      final streamedResponse = await client.send(req);
-      if (streamedResponse.statusCode < 200 ||
-          streamedResponse.statusCode >= 300) {
-        final errBody = await streamedResponse.stream.bytesToString();
-        String errText = 'HTTP ${streamedResponse.statusCode}';
+    try {
+      streamResp = await openStreamingRequest(
+        method: 'POST',
+        url: '$_remoteBaseUrl/v1/chat/completions',
+        headers: <String, String>{
+          ..._clientHeaders,
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream, application/json',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'model': 'paios-local',
+          'messages': payloadMessages,
+          'session_id': requestChatId,
+          'stream': true,
+        }),
+      );
+
+      if (_isDisposed || streamGen != _activeStreamGen) {
+        streamResp.abort();
+        return;
+      }
+      _activeStreamResponse = streamResp;
+
+      if (streamResp.statusCode < 200 || streamResp.statusCode >= 300) {
+        final errBody = await streamResp.textStream.join();
+        String errText = 'HTTP ${streamResp.statusCode}';
         try {
           final errJson = jsonDecode(errBody);
           if (errJson is Map) {
@@ -1098,109 +1282,38 @@ class RemotePaiosController extends ChangeNotifier
         throw _RemoteApiException(errText);
       }
 
-      final contentType =
-          (streamedResponse.headers['content-type'] ?? '').toLowerCase();
+      final rawBuffer = StringBuffer();
+      bool sawSseData = false;
 
-      void handleChunkPayload(String jsonStr) {
-        try {
-          final decoded = jsonDecode(jsonStr);
-          if (decoded is! Map) return;
-          if (decoded['error'] != null) {
-            final errObj = decoded['error'];
-            String errMsg = 'Request failed';
-            if (errObj is Map &&
-                errObj['message'] != null &&
-                errObj['message'].toString().trim().isNotEmpty) {
-              errMsg = errObj['message'].toString().trim();
-            } else if (errObj.toString().trim().isNotEmpty) {
-              errMsg = errObj.toString().trim();
-            }
-            throw _RemoteApiException(errMsg);
-          }
-          final id = _extractPaiosChatId(decoded);
-          if (id != null && id.isNotEmpty) {
-            capturedChatId = id;
-          }
-          final choices = decoded['choices'];
-          if (choices is! List || choices.isEmpty) return;
-          final first = choices.first;
-          if (first is! Map) return;
+      await for (final line
+          in streamResp.textStream.transform(const LineSplitter())) {
+        if (_isDisposed || streamGen != _activeStreamGen) break;
+        rawBuffer.writeln(line);
+        final trimmed = line.trim();
+        if (trimmed.isEmpty || !trimmed.startsWith('data:')) continue;
 
-          final delta = first['delta'];
-          final message = first['message'];
-          String contentChunk = '';
-          String reasoningChunk = '';
-
-          if (delta is Map) {
-            if (delta['content'] != null) {
-              contentChunk = delta['content'].toString();
-            }
-            if (delta['reasoning_content'] != null) {
-              reasoningChunk = delta['reasoning_content'].toString();
-            } else if (delta['thought'] != null) {
-              reasoningChunk = delta['thought'].toString();
-            }
-          } else if (message is Map) {
-            if (message['content'] != null) {
-              contentChunk = message['content'].toString();
-            }
-            if (message['reasoning_content'] != null) {
-              reasoningChunk = message['reasoning_content'].toString();
-            } else if (message['thought'] != null) {
-              reasoningChunk = message['thought'].toString();
-            }
-          }
-
-          if (contentChunk.isNotEmpty || reasoningChunk.isNotEmpty) {
-            if (_isLoading) {
-              _isLoading = false;
-            }
-            if (contentChunk.isNotEmpty) {
-              _responseText += contentChunk;
-              tokenChunks += 1;
-            }
-            if (reasoningChunk.isNotEmpty) {
-              _currentThoughtChunk += reasoningChunk;
-            }
-            _responseGenerationTimeMs = stopwatch.elapsedMilliseconds;
-            _responseTokenCount = tokenChunks;
-            _safeNotify();
-            scrollChatlog(const Duration(milliseconds: 100));
-          }
-        } on _RemoteApiException {
-          rethrow;
-        } catch (_) {
-          // Ignore malformed/partial SSE keep-alive lines.
+        sawSseData = true;
+        final dataPayload = trimmed.substring(5).trim();
+        if (dataPayload == '[DONE]') {
+          break;
         }
+        _applySsePayload(
+          dataPayload,
+          stopwatch: stopwatch,
+          isViewingRequestChat: isViewingRequestChat,
+          onResolvedChatId: handleResolvedChatId,
+          incrementTokenChunks: () => ++tokenChunks,
+        );
       }
 
-      if (contentType.contains('application/json') &&
-          !contentType.contains('text/event-stream')) {
-        final bodyStr = await streamedResponse.stream.bytesToString();
-        handleChunkPayload(bodyStr);
-      } else {
-        final rawBuffer = StringBuffer();
-        bool sawSseData = false;
-
-        await for (final line in streamedResponse.stream
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())) {
-          if (_isDisposed || _activeStreamClient != client) break;
-          rawBuffer.writeln(line);
-          final trimmed = line.trim();
-          if (trimmed.isEmpty || !trimmed.startsWith('data:')) continue;
-
-          sawSseData = true;
-          final dataPayload = trimmed.substring(5).trim();
-          if (dataPayload == '[DONE]') {
-            break;
-          }
-          handleChunkPayload(dataPayload);
-        }
-
-        if (!sawSseData && rawBuffer.toString().trim().isNotEmpty) {
-          handleChunkPayload(rawBuffer.toString().trim());
-        }
+      if (!sawSseData && rawBuffer.toString().trim().isNotEmpty) {
+        _applySsePayload(
+          rawBuffer.toString().trim(),
+          stopwatch: stopwatch,
+          isViewingRequestChat: isViewingRequestChat,
+          onResolvedChatId: handleResolvedChatId,
+          incrementTokenChunks: () => ++tokenChunks,
+        );
       }
 
       stopwatch.stop();
@@ -1209,17 +1322,19 @@ class RemotePaiosController extends ChangeNotifier
 
       if (_isDisposed) return;
 
-      final wasCancelled = _activeStreamClient != client;
+      final wasCancelled = streamGen != _activeStreamGen;
       if (capturedChatId != null && capturedChatId!.isNotEmpty) {
-        _currentChat = capturedChatId!;
+        handleResolvedChatId(capturedChatId!);
       }
 
-      _isGenerating = false;
-      _isLoading = false;
-      _safeNotify();
+      if (!wasCancelled && isViewingRequestChat()) {
+        _isGenerating = false;
+        _isLoading = false;
+        _safeNotify();
+      }
 
       if (!wasCancelled) {
-        if (_currentChat != '0') {
+        if (isViewingRequestChat() && _currentChat != '0') {
           await _loadChatDetail(_currentChat, scrollToEnd: true);
         }
         unawaited(fetchChats());
@@ -1228,10 +1343,10 @@ class RemotePaiosController extends ChangeNotifier
     } catch (e) {
       stopwatch.stop();
       if (_isDisposed) return;
-      final wasCancelled = _activeStreamClient != client;
-      _isGenerating = false;
-      _isLoading = false;
-      if (!wasCancelled) {
+      final wasCancelled = streamGen != _activeStreamGen;
+      if (!wasCancelled && isViewingRequestChat()) {
+        _isGenerating = false;
+        _isLoading = false;
         final errorMessage = e is _RemoteApiException
             ? e.message
             : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
@@ -1242,31 +1357,32 @@ class RemotePaiosController extends ChangeNotifier
         _currentThoughtChunk = '';
         _streamingUserMessageTime = null;
         _streamingMessageTime = null;
-      }
-      _safeNotify();
-    } finally {
-      if (_activeStreamClient == client || _activeStreamClient == null) {
-        if (_activeStreamClient == client) {
-          _activeStreamClient = null;
-        }
-        _isGenerating = false;
-        _isLoading = false;
-        _lastPrompt = '';
-        _responseText = '';
-        _currentThoughtChunk = '';
-        _streamingUserMessageTime = null;
-        _streamingMessageTime = null;
         _safeNotify();
       }
-      client.close();
+    } finally {
+      if (streamGen == _activeStreamGen) {
+        _activeStreamResponse = null;
+        if (isViewingRequestChat()) {
+          _isGenerating = false;
+          _isLoading = false;
+          _lastPrompt = '';
+          _responseText = '';
+          _currentThoughtChunk = '';
+          _streamingUserMessageTime = null;
+          _streamingMessageTime = null;
+          _safeNotify();
+        }
+      }
+      streamResp?.abort();
     }
   }
 
   @override
   Future<void> cancelGeneration() async {
-    final client = _activeStreamClient;
-    _activeStreamClient = null;
-    client?.close();
+    _activeStreamGen++;
+    final resp = _activeStreamResponse;
+    _activeStreamResponse = null;
+    resp?.abort();
     _isGenerating = false;
     _isLoading = false;
     _lastPrompt = '';
@@ -1338,17 +1454,18 @@ class RemotePaiosController extends ChangeNotifier
   void dispose() {
     _isDisposed = true;
     _sseConnectionGen++;
+    _activeStreamGen++;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _sseReconnectTimer?.cancel();
     _sseReconnectTimer = null;
     unawaited(_sseSubscription?.cancel());
     _sseSubscription = null;
-    _sseClient?.close();
-    _sseClient = null;
+    _sseResponse?.abort();
+    _sseResponse = null;
     _sseConnected = false;
-    _activeStreamClient?.close();
-    _activeStreamClient = null;
+    _activeStreamResponse?.abort();
+    _activeStreamResponse = null;
     _prompt.dispose();
     _scroller.dispose();
     super.dispose();

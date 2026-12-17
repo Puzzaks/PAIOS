@@ -244,6 +244,10 @@ void main() {
         sseRes.headers.contentType?.mimeType,
         'text/event-stream',
       );
+      expect(
+        sseRes.headers.value(HttpHeaders.contentEncodingHeader),
+        'identity',
+      );
       expect(sseRes.rawText, contains('data: [DONE]'));
 
       final accumulated = StringBuffer();
@@ -273,6 +277,69 @@ void main() {
       expect(finalTrace!['committed_text'], accumulated.toString());
       expect(finalPaiosChatId, finalTrace['chat_key']);
       expect(finalPaiosChatId?.isNotEmpty, isTrue);
+    });
+
+    test('POST /v1/chat/completions (stream: true) emits live paios_tool_call and paios_tool_result SSE deltas in PAIOS Agent mode', () async {
+      final port = engine.localServerPort;
+      final endpoint = Uri.parse('http://127.0.0.1:$port/v1/chat/completions');
+
+      final sseRes = await _httpPostRaw(endpoint, <String, dynamic>{
+        'model': 'paios-local',
+        'stream': true,
+        'messages': <Map<String, String>>[
+          <String, String>{
+            'role': 'user',
+            'content': 'Check the weather forecast in Kyiv using a tool.',
+          },
+        ],
+      });
+      expect(sseRes.statusCode, HttpStatus.ok);
+      expect(sseRes.headers.contentType?.mimeType, 'text/event-stream');
+      expect(
+        sseRes.headers.value(HttpHeaders.contentEncodingHeader),
+        'identity',
+      );
+      expect(sseRes.rawText, contains('data: [DONE]'));
+
+      final toolCalls = <Map<String, dynamic>>[];
+      final toolResults = <Map<String, dynamic>>[];
+      final accumulated = StringBuffer();
+      for (final line in sseRes.rawText.split('\n')) {
+        final trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        final payload = trimmed.substring(5).trim();
+        if (payload == '[DONE]' || payload.isEmpty) continue;
+        final parsed = jsonDecode(payload) as Map<String, dynamic>;
+        final cList = parsed['choices'] as List<dynamic>?;
+        if (cList == null || cList.isEmpty) continue;
+        final choice = cList.first as Map<String, dynamic>;
+        final delta = choice['delta'] as Map<String, dynamic>?;
+        if (delta == null) continue;
+        if (delta['paios_tool_call'] is Map) {
+          expect(choice['finish_reason'], isNull);
+          toolCalls.add(Map<String, dynamic>.from(delta['paios_tool_call'] as Map));
+        }
+        if (delta['paios_tool_result'] is Map) {
+          expect(choice['finish_reason'], isNull);
+          toolResults.add(
+            Map<String, dynamic>.from(delta['paios_tool_result'] as Map),
+          );
+        }
+        final chunkText = delta['content']?.toString() ?? '';
+        accumulated.write(chunkText);
+      }
+
+      expect(toolCalls, isNotEmpty);
+      expect(toolCalls.first['app']?.toString().isNotEmpty, isTrue);
+      expect(toolCalls.first['tool']?.toString().isNotEmpty, isTrue);
+      expect(toolCalls.first['arguments'], isA<Map>());
+
+      expect(toolResults, isNotEmpty);
+      expect(toolResults.first['app']?.toString().isNotEmpty, isTrue);
+      expect(toolResults.first['tool']?.toString().isNotEmpty, isTrue);
+      expect(toolResults.first['result'], isNotNull);
+
+      expect(accumulated.toString().toLowerCase(), contains('kyiv'));
     });
 
     test('POST /v1/completions supports non-streaming, SSE streaming, stop sequences, and rejects missing/empty prompt', () async {
@@ -350,6 +417,10 @@ void main() {
       expect(
         sseRes.headers.contentType?.mimeType,
         'text/event-stream',
+      );
+      expect(
+        sseRes.headers.value(HttpHeaders.contentEncodingHeader),
+        'identity',
       );
       expect(sseRes.rawText, contains('data: [DONE]'));
 

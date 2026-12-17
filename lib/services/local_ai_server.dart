@@ -1399,6 +1399,7 @@ class PaiosLocalAiServer {
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
     response.headers.set('Cache-Control', 'no-cache');
     response.headers.set('Connection', 'keep-alive');
+    response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
     void writeSseChunk(Map<String, dynamic> delta, {String? finishReason}) {
       final chunkObj = <String, dynamic>{
@@ -1414,7 +1415,7 @@ class PaiosLocalAiServer {
           },
         ],
       };
-      response.write('data: ${jsonEncode(chunkObj)}\n\n');
+      response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
     writeSseChunk(<String, dynamic>{'role': 'assistant'});
@@ -1462,10 +1463,12 @@ class PaiosLocalAiServer {
 
     try {
       if (_isBackgroundBlockedError(res.error)) {
-        response.write(
-          'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+        response.add(
+          utf8.encode(
+            'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+          ),
         );
-        response.write('data: [DONE]\n\n');
+        response.add(utf8.encode('data: [DONE]\n\n'));
         await response.close();
         return;
       }
@@ -1492,7 +1495,7 @@ class PaiosLocalAiServer {
         }
         writeSseChunk(const <String, dynamic>{}, finishReason: 'stop');
       }
-      response.write('data: [DONE]\n\n');
+      response.add(utf8.encode('data: [DONE]\n\n'));
       await response.close();
     } catch (_) {}
   }
@@ -1702,6 +1705,7 @@ class PaiosLocalAiServer {
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
     response.headers.set('Cache-Control', 'no-cache');
     response.headers.set('Connection', 'keep-alive');
+    response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
     void writeSseChunk(Map<String, dynamic> delta, {String? finishReason}) {
       final chunkObj = <String, dynamic>{
@@ -1717,7 +1721,7 @@ class PaiosLocalAiServer {
           },
         ],
       };
-      response.write('data: ${jsonEncode(chunkObj)}\n\n');
+      response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
     writeSseChunk(<String, dynamic>{'role': 'assistant'});
@@ -1768,11 +1772,24 @@ class PaiosLocalAiServer {
                 case PaiosEvalEventType.toolCall:
                   emittedSseText = '';
                   writeSseChunk(<String, dynamic>{
-                    'tool_call': event.data,
+                    'paios_tool_call': <String, dynamic>{
+                      'app': event.data['app']?.toString() ?? '',
+                      'tool': event.data['tool']?.toString() ?? '',
+                      'arguments': event.data['arguments'] is Map
+                          ? event.data['arguments']
+                          : const <String, dynamic>{},
+                    },
                   });
                   break;
                 case PaiosEvalEventType.toolResult:
                   emittedSseText = '';
+                  writeSseChunk(<String, dynamic>{
+                    'paios_tool_result': <String, dynamic>{
+                      'app': event.data['app']?.toString() ?? '',
+                      'tool': event.data['tool']?.toString() ?? '',
+                      'result': event.data['result'],
+                    },
+                  });
                   break;
                 default:
                   break;
@@ -1794,10 +1811,12 @@ class PaiosLocalAiServer {
     try {
       if (_isBackgroundBlockedError(trace.error) ||
           (engine.isError && _isBackgroundBlockedError(trace.committedText))) {
-        response.write(
-          'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+        response.add(
+          utf8.encode(
+            'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+          ),
         );
-        response.write('data: [DONE]\n\n');
+        response.add(utf8.encode('data: [DONE]\n\n'));
         await response.close();
         return;
       }
@@ -1825,8 +1844,8 @@ class PaiosLocalAiServer {
         'paios_chat_id': resolvedChatKey,
         'paios_trace': trace.toJson(),
       };
-      response.write('data: ${jsonEncode(finalChunk)}\n\n');
-      response.write('data: [DONE]\n\n');
+      response.add(utf8.encode('data: ${jsonEncode(finalChunk)}\n\n'));
+      response.add(utf8.encode('data: [DONE]\n\n'));
       await response.close();
     } catch (_) {}
   }
@@ -2025,6 +2044,7 @@ class PaiosLocalAiServer {
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
     response.headers.set('Cache-Control', 'no-cache');
     response.headers.set('Connection', 'keep-alive');
+    response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
     void writeSseChunk(String textDelta, {String? finishReason}) {
       final chunkObj = <String, dynamic>{
@@ -2041,7 +2061,7 @@ class PaiosLocalAiServer {
           },
         ],
       };
-      response.write('data: ${jsonEncode(chunkObj)}\n\n');
+      response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
     final int holdback = stopSeqs.isEmpty
@@ -2148,10 +2168,12 @@ class PaiosLocalAiServer {
     try {
       if (_isBackgroundBlockedError(rawError) ||
           (engine.isError && _isBackgroundBlockedError(finalRawText))) {
-        response.write(
-          'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+        response.add(
+          utf8.encode(
+            'data: ${jsonEncode(_backgroundBlockedErrorPayload())}\n\n',
+          ),
         );
-        response.write('data: [DONE]\n\n');
+        response.add(utf8.encode('data: [DONE]\n\n'));
         await response.close();
         return;
       }
@@ -2180,7 +2202,7 @@ class PaiosLocalAiServer {
           ? 'length'
           : 'stop';
       writeSseChunk('', finishReason: finishReason);
-      response.write('data: [DONE]\n\n');
+      response.add(utf8.encode('data: [DONE]\n\n'));
       await response.close();
     } catch (_) {}
   }
@@ -2230,6 +2252,7 @@ class PaiosLocalAiServer {
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
     response.headers.set('Cache-Control', 'no-cache');
     response.headers.set('Connection', 'keep-alive');
+    response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
     final trace = await _enqueueGeneration(
       () async {
@@ -2243,8 +2266,10 @@ class PaiosLocalAiServer {
           chatKey: prepared.chatKey,
           onEvent: (PaiosEvalEvent event) {
             try {
-              response.write(
-                'event: ${event.sseEventName}\ndata: ${jsonEncode(event.data)}\n\n',
+              response.add(
+                utf8.encode(
+                  'event: ${event.sseEventName}\ndata: ${jsonEncode(event.data)}\n\n',
+                ),
               );
             } catch (_) {}
           },
@@ -2257,7 +2282,7 @@ class PaiosLocalAiServer {
     _emitStateChanged();
 
     try {
-      response.write('data: [DONE]\n\n');
+      response.add(utf8.encode('data: [DONE]\n\n'));
       await response.close();
     } catch (_) {}
   }
