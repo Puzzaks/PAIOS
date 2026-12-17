@@ -44,14 +44,14 @@ class ChatPageState extends State<ChatPage> {
     if (bottomInset > _lastBottomInset) {
       if (_lastBottomInset <= 0.0) {
         final scroller = engine.scroller;
-        _keepBottomOnKeyboardOpen = !scroller.hasClients ||
+        _keepBottomOnKeyboardOpen = scroller.positions.length != 1 ||
             (scroller.position.maxScrollExtent - scroller.offset) <= 180.0;
       }
       if (_keepBottomOnKeyboardOpen) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           final scroller = engine.scroller;
-          if (scroller.hasClients) {
+          if (scroller.positions.length == 1) {
             scroller.jumpTo(scroller.position.maxScrollExtent);
           }
         });
