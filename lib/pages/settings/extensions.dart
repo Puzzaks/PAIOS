@@ -8,7 +8,6 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
 import '../../services/internal_tools_service.dart';
-import '../../services/toast_service.dart';
 import '../support/elements.dart';
 
 class ExtensionsSettingsPage extends StatefulWidget {
@@ -31,6 +30,132 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
   Map<String, List<M3xTool>> _groupedTools = {};
   Map<String, String> _appLabels = {};
   List<Map<String, dynamic>> _allProposals = [];
+
+  String _t(AIEngine engine, String key, String fallback) {
+    return engine.dict.tryValue(key) ?? fallback;
+  }
+
+  Future<void> _refreshExtensions() async {
+    HapticFeedback.lightImpact();
+    final engine = Provider.of<AIEngine>(context, listen: false);
+    await engine.ensureMeshToolsDiscovered(forceRefresh: true);
+    if (!mounted) return;
+    await _loadData();
+  }
+
+  Widget _buildInternalModuleTile(
+    BuildContext context,
+    AIEngine engine,
+    ColorScheme scheme,
+    InternalExtensionModule mod,
+  ) {
+    final isEnabled = engine.isExtensionEnabled(mod.id);
+    final modTools = _toolsForInternalModule(engine, mod);
+    final toolNamesSummary = mod.toolNames.join(', ');
+    final iconData = _resolveInternalIcon(mod.id);
+
+    return InkWell(
+      onTap: () => _showExtensionDetails(
+        context,
+        mod.id,
+        modTools,
+        isEnabled,
+        customTitle: mod.localizedTitle(engine.dict),
+        customIcon: iconData,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: isEnabled
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(
+                iconData,
+                color: isEnabled
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          mod.localizedTitle(engine.dict),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (mod.requiresInternet) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.tertiaryContainer,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            engine.dict.value("online_badge"),
+                            style: TextStyle(
+                              color: scheme.onTertiaryContainer,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    mod.localizedDescription(engine.dict),
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    "${mod.tools.length} ${mod.tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $toolNamesSummary",
+                    style: TextStyle(
+                      color: scheme.outline,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Switch(
+              value: isEnabled,
+              onChanged: (val) async {
+                await engine.setExtensionEnabled(mod.id, val);
+                setState(() {});
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -572,6 +697,21 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                       ),
                     );
 
+              final offlineBuiltInModules = InternalToolsService.modules
+                  .where((m) => !m.requiresInternet)
+                  .toList(growable: false);
+              final onlineBuiltInModules = InternalToolsService.modules
+                  .where((m) => m.requiresInternet)
+                  .toList(growable: false);
+
+              final List<Widget> appBarActions = [
+                IconButton(
+                  onPressed: _isLoading ? null : _refreshExtensions,
+                  tooltip: _t(engine, "refresh", "Refresh"),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ];
+
               return Scaffold(
                 backgroundColor: widget.embedded ? Colors.transparent : null,
                 body: CustomScrollView(
@@ -589,6 +729,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                               .titleLarge
                               ?.copyWith(fontWeight: FontWeight.w600),
                         ),
+                        actions: appBarActions,
                         pinned: true,
                       )
                     else
@@ -597,6 +738,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                         automaticallyImplyLeading: false,
                         leading: leadingWidget,
                         title: Text(engine.dict.value("extensions")),
+                        actions: appBarActions,
                         pinned: true,
                       ),
                     SliverToBoxAdapter(
@@ -606,12 +748,33 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                            // Section 1: Master Switch
+                            // Section 1: Agentic Mesh
                             Category.settings(
-                              title: engine.dict.value("settings_app"),
+                              title: _t(
+                                engine,
+                                "settings_agentic_mesh",
+                                "Agentic Mesh",
+                              ),
                               context: context,
                             ),
                             cards.cardGroup([
+                              CardContents.turn(
+                                title: engine.dict.value("enable_mesh"),
+                                subtitle: engine.dict.value("enable_mesh_desc"),
+                                action: () {
+                                  setState(() {
+                                    engine.enableMesh = !engine.enableMesh;
+                                  });
+                                  engine.saveSettings();
+                                },
+                                switcher: (val) {
+                                  setState(() {
+                                    engine.enableMesh = val;
+                                  });
+                                  engine.saveSettings();
+                                },
+                                value: engine.enableMesh,
+                              ),
                               CardContents.turn(
                                 title: engine.dict.value("allow_all_extensions"),
                                 subtitle: engine.dict.value("allow_all_extensions_desc"),
@@ -628,95 +791,13 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                               ),
                             ]),
 
-                            // Section 1b: Local AI Server (OpenAI & QA API)
+                            // Section 2a: Built-in Offline Tools
                             Category.settings(
-                              title: engine.dict.value("local_server_category"),
-                              context: context,
-                            ),
-                            cards.cardGroup([
-                              CardContents.turn(
-                                title: engine.dict.value("local_server_enable"),
-                                subtitle: engine.dict.value("local_server_enable_desc"),
-                                action: () async {
-                                  final newVal = !engine.localServerEnabled;
-                                  await engine.setLocalServerEnabled(newVal);
-                                  setState(() {});
-                                },
-                                switcher: (val) async {
-                                  await engine.setLocalServerEnabled(val);
-                                  setState(() {});
-                                },
-                                value: engine.localServerEnabled,
+                              title: _t(
+                                engine,
+                                "extensions_builtin_offline",
+                                "Built-in Offline Tools",
                               ),
-                              if (engine.localServerEnabled) ...[
-                                CardContents.turn(
-                                  title: engine.dict.value("local_server_allow_lan"),
-                                  subtitle: engine.dict.value("local_server_allow_lan_desc"),
-                                  action: () async {
-                                    final newVal = !engine.localServerAllowLan;
-                                    await engine.setLocalServerAllowLan(newVal);
-                                    setState(() {});
-                                  },
-                                  switcher: (val) async {
-                                    await engine.setLocalServerAllowLan(val);
-                                    setState(() {});
-                                  },
-                                  value: engine.localServerAllowLan,
-                                ),
-                                CardContents.static(
-                                  title: engine.dict.value("local_server_status_title"),
-                                  subtitle: (engine.localServerLastError != null &&
-                                          engine.localServerLastError!.trim().isNotEmpty)
-                                      ? engine.localServerLastError!
-                                      : "${engine.localServerRunning ? engine.dict.value("local_server_running") : engine.dict.value("local_server_stopped")} • ${engine.localServerRequestsServed} ${engine.dict.value("local_server_requests")}",
-                                ),
-                                ...engine.localServerUrls.map(
-                                  (url) => CardContents.tap(
-                                    title: engine.dict.value("local_server_endpoint"),
-                                    subtitle: url,
-                                    trailing: Icon(
-                                      Icons.copy_rounded,
-                                      size: 20,
-                                      color: scheme.primary,
-                                    ),
-                                    action: () async {
-                                      HapticFeedback.lightImpact();
-                                      await Clipboard.setData(ClipboardData(text: url));
-                                      if (!context.mounted) return;
-                                      await showAppToast(
-                                        "${engine.dict.value("local_server_copied")}: $url",
-                                        context: context,
-                                      );
-                                    },
-                                  ),
-                                ),
-                                CardContents.tap(
-                                  title: engine.dict.value("local_server_copy_adb"),
-                                  subtitle:
-                                      "adb forward tcp:${engine.localServerPort} tcp:${engine.localServerPort}",
-                                  trailing: Icon(
-                                    Icons.terminal_rounded,
-                                    size: 20,
-                                    color: scheme.primary,
-                                  ),
-                                  action: () async {
-                                    final cmd =
-                                        "adb forward tcp:${engine.localServerPort} tcp:${engine.localServerPort}";
-                                    HapticFeedback.lightImpact();
-                                    await Clipboard.setData(ClipboardData(text: cmd));
-                                    if (!context.mounted) return;
-                                    await showAppToast(
-                                      "${engine.dict.value("local_server_copied")}: $cmd",
-                                      context: context,
-                                    );
-                                  },
-                                ),
-                              ],
-                            ]),
-
-                            // Section 2: PAIOS Built-in Extensions
-                            Category.settings(
-                              title: engine.dict.value("built_in_extensions"),
                               context: context,
                             ),
                             Padding(
@@ -731,131 +812,38 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                               ),
                             ),
                             cards.cardGroup(
-                              InternalToolsService.modules.map((mod) {
-                                final isEnabled = engine.isExtensionEnabled(mod.id);
-                                final modTools = _toolsForInternalModule(engine, mod);
-                                final toolNamesSummary = mod.toolNames.join(', ');
-                                final iconData = _resolveInternalIcon(mod.id);
+                              offlineBuiltInModules
+                                  .map(
+                                    (mod) => _buildInternalModuleTile(
+                                      context,
+                                      engine,
+                                      scheme,
+                                      mod,
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
 
-                                return InkWell(
-                                  onTap: () => _showExtensionDetails(
-                                    context,
-                                    mod.id,
-                                    modTools,
-                                    isEnabled,
-                                    customTitle: mod.localizedTitle(engine.dict),
-                                    customIcon: iconData,
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 20,
-                                      vertical: 12,
+                            // Section 2b: Online Lookup Tools
+                            Category.settings(
+                              title: _t(
+                                engine,
+                                "extensions_builtin_online",
+                                "Online Lookup Tools",
+                              ),
+                              context: context,
+                            ),
+                            cards.cardGroup(
+                              onlineBuiltInModules
+                                  .map(
+                                    (mod) => _buildInternalModuleTile(
+                                      context,
+                                      engine,
+                                      scheme,
+                                      mod,
                                     ),
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          width: 40,
-                                          height: 40,
-                                          decoration: BoxDecoration(
-                                            color: isEnabled
-                                                ? scheme.primaryContainer
-                                                : scheme.surfaceContainerHighest,
-                                            borderRadius: BorderRadius.circular(12),
-                                          ),
-                                          child: Icon(
-                                            iconData,
-                                            color: isEnabled
-                                                ? scheme.onPrimaryContainer
-                                                : scheme.onSurfaceVariant,
-                                            size: 22,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 14),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Row(
-                                                children: [
-                                                  Flexible(
-                                                    child: Text(
-                                                      mod.localizedTitle(engine.dict),
-                                                      style: const TextStyle(
-                                                        fontWeight: FontWeight.bold,
-                                                        fontSize: 16,
-                                                      ),
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                    ),
-                                                  ),
-                                                  if (mod.requiresInternet) ...[
-                                                    const SizedBox(width: 8),
-                                                    Container(
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                        horizontal: 8,
-                                                        vertical: 2,
-                                                      ),
-                                                      decoration: BoxDecoration(
-                                                        color: scheme
-                                                            .tertiaryContainer,
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                          8,
-                                                        ),
-                                                      ),
-                                                      child: Text(
-                                                        engine.dict.value(
-                                                          "online_badge",
-                                                        ),
-                                                        style: TextStyle(
-                                                          color: scheme
-                                                              .onTertiaryContainer,
-                                                          fontSize: 11,
-                                                          fontWeight:
-                                                              FontWeight.bold,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ],
-                                              ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                mod.localizedDescription(engine.dict),
-                                                style: TextStyle(
-                                                  color: scheme.onSurfaceVariant,
-                                                  fontSize: 13,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                "${mod.tools.length} ${mod.tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $toolNamesSummary",
-                                                style: TextStyle(
-                                                  color: scheme.outline,
-                                                  fontSize: 12,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Switch(
-                                          value: isEnabled,
-                                          onChanged: (val) async {
-                                            await engine.setExtensionEnabled(
-                                              mod.id,
-                                              val,
-                                            );
-                                            setState(() {});
-                                          },
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
+                                  )
+                                  .toList(),
                             ),
 
                             // Section 3: Connected Extensions
@@ -880,78 +868,81 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                 ),
                               ])
                             else
-                              cards.cardGroup(
-                                _connectedPackages.map((pkg) {
-                                  final tools = _groupedTools[pkg] ?? [];
-                                  final isEnabled = engine.isExtensionEnabled(pkg);
-                                  final title = _formatPackageTitle(pkg);
-                                  final iconData = _resolveIcon(
-                                    _findProposal(pkg)?['icon']?.toString(),
-                                  );
+                              Opacity(
+                                opacity: engine.enableMesh ? 1.0 : 0.48,
+                                child: cards.cardGroup(
+                                  _connectedPackages.map((pkg) {
+                                    final tools = _groupedTools[pkg] ?? [];
+                                    final isEnabled = engine.isExtensionEnabled(pkg);
+                                    final title = _formatPackageTitle(pkg);
+                                    final iconData = _resolveIcon(
+                                      _findProposal(pkg)?['icon']?.toString(),
+                                    );
 
-                                  return InkWell(
-                                    onTap: () => _showExtensionDetails(context, pkg, tools, isEnabled),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                                      child: Row(
-                                        children: [
-                                          Container(
-                                            width: 40,
-                                            height: 40,
-                                            decoration: BoxDecoration(
-                                              color: isEnabled ? scheme.primaryContainer : scheme.surfaceContainerHighest,
-                                              borderRadius: BorderRadius.circular(12),
+                                    return InkWell(
+                                      onTap: () => _showExtensionDetails(context, pkg, tools, isEnabled),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                        child: Row(
+                                          children: [
+                                            Container(
+                                              width: 40,
+                                              height: 40,
+                                              decoration: BoxDecoration(
+                                                color: isEnabled ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+                                                borderRadius: BorderRadius.circular(12),
+                                              ),
+                                              child: Icon(
+                                                iconData,
+                                                color: isEnabled ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                                                size: 22,
+                                              ),
                                             ),
-                                            child: Icon(
-                                              iconData,
-                                              color: isEnabled ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-                                              size: 22,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 14),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  title,
-                                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Text(
-                                                  "${tools.length} ${tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $pkg",
-                                                  style: TextStyle(
-                                                    color: scheme.onSurfaceVariant,
-                                                    fontSize: 13,
+                                            const SizedBox(width: 14),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    title,
+                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                                                   ),
-                                                ),
-                                              ],
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    "${tools.length} ${tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $pkg",
+                                                    style: TextStyle(
+                                                      color: scheme.onSurfaceVariant,
+                                                      fontSize: 13,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
                                             ),
-                                          ),
-                                          if (_isSpeechPackage(pkg) &&
-                                              (engine.isSpeechAvailable ||
-                                                  _connectedPackages.contains(AIEngine.canonicalExtensionId(pkg))))
-                                            IconButton(
-                                              key: const ValueKey<String>('open_speech_services_card_btn'),
-                                              icon: const Icon(Icons.open_in_new_rounded),
-                                              tooltip: engine.dict.value("voice_open_speech_services"),
-                                              onPressed: () {
-                                                HapticFeedback.lightImpact();
-                                                engine.openSpeechServicesApp();
+                                            if (_isSpeechPackage(pkg) &&
+                                                (engine.isSpeechAvailable ||
+                                                    _connectedPackages.contains(AIEngine.canonicalExtensionId(pkg))))
+                                              IconButton(
+                                                key: const ValueKey<String>('open_speech_services_card_btn'),
+                                                icon: const Icon(Icons.open_in_new_rounded),
+                                                tooltip: engine.dict.value("voice_open_speech_services"),
+                                                onPressed: () {
+                                                  HapticFeedback.lightImpact();
+                                                  engine.openSpeechServicesApp();
+                                                },
+                                              ),
+                                            Switch(
+                                              value: isEnabled,
+                                              onChanged: (val) async {
+                                                await engine.setExtensionEnabled(pkg, val);
+                                                setState(() {});
                                               },
                                             ),
-                                          Switch(
-                                            value: isEnabled,
-                                            onChanged: (val) async {
-                                              await engine.setExtensionEnabled(pkg, val);
-                                              setState(() {});
-                                            },
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                                  );
-                                }).toList(),
+                                    );
+                                  }).toList(),
+                                ),
                               ),
 
                             // Section 3: Works with PAIOS

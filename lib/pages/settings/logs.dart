@@ -1,7 +1,12 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:m3x_ui/m3x_ui.dart' show SliverPageScaffold;
 import '../../engine.dart';
+import '../../services/toast_service.dart';
 import '../support/elements.dart';
 
 class LogsPage extends StatefulWidget {
@@ -19,11 +24,38 @@ class LogsPage extends StatefulWidget {
 }
 
 class LogsPageState extends State<LogsPage> {
-  List recentTitles = [];
+  bool get _isAndroid {
+    if (kIsWeb) return false;
+    try {
+      return Platform.isAndroid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _dictOrFallback(AIEngine engine, String key, String fallback) {
+    final val = engine.dict.value(key);
+    if (val.isEmpty ||
+        val == 'Loading...' ||
+        val == key ||
+        val.startsWith('!!!')) {
+      return fallback;
+    }
+    return val;
+  }
+
+  String _formatLogLine(Map message) {
+    final ts = DateTime.fromMillisecondsSinceEpoch(message["time"] as int)
+        .toIso8601String()
+        .replaceAll("T", " ")
+        .split(".")[0];
+    return "$ts - ${message["thread"]} ${message["type"]}: ${message["message"]}";
+  }
 
   @override
   Widget build(BuildContext context) {
     final cards = Cards(context: context);
+    final colorScheme = Theme.of(context).colorScheme;
     return Consumer<AIEngine>(builder: (context, engine, child) {
       return SliverPageScaffold(
         title: engine.dict
@@ -33,6 +65,39 @@ class LogsPageState extends State<LogsPage> {
             widget.embedded ? false : (widget.onBack != null ? true : null),
         onBack: widget.onBack,
         bottomSpacing: 40,
+        actions: [
+          IconButton(
+            tooltip: _dictOrFallback(engine, "logs_copy_all", "Copy all logs"),
+            icon: const Icon(Icons.copy_all_rounded),
+            onPressed: engine.logs.isEmpty
+                ? null
+                : () async {
+                    HapticFeedback.lightImpact();
+                    final textLogs = engine.logs.map(_formatLogLine).join('\n');
+                    await Clipboard.setData(ClipboardData(text: textLogs));
+                    if (!context.mounted) return;
+                    await showAppToast(
+                      _dictOrFallback(engine, "logs_copied", "Logs copied"),
+                      context: context,
+                    );
+                  },
+          ),
+          IconButton(
+            tooltip: _dictOrFallback(engine, "logs_clear", "Clear logs"),
+            icon: const Icon(Icons.delete_outline_rounded),
+            onPressed: engine.logs.isEmpty
+                ? null
+                : () async {
+                    HapticFeedback.lightImpact();
+                    engine.clearLogs();
+                    if (!context.mounted) return;
+                    await showAppToast(
+                      _dictOrFallback(engine, "logs_cleared", "Logs cleared"),
+                      context: context,
+                    );
+                  },
+          ),
+        ],
         children: [
           Category.settings(
             title: engine.dict.value("analytics_title"),
@@ -43,27 +108,101 @@ class LogsPageState extends State<LogsPage> {
               title: engine.dict.value("analytics"),
               subtitle: engine.dict.value("analytics_desc"),
               action: () {
-                if (engine.analytics) {
-                  engine.stopAnalytics();
-                } else {
+                final nextValue = !engine.analytics;
+                if (nextValue) {
                   engine.startAnalytics();
+                } else {
+                  engine.stopAnalytics();
                 }
                 setState(() {
-                  engine.analytics = !engine.analytics;
+                  engine.analytics = nextValue;
                 });
               },
               switcher: (value) {
-                if (engine.analytics) {
-                  engine.stopAnalytics();
-                } else {
+                if (value) {
                   engine.startAnalytics();
+                } else {
+                  engine.stopAnalytics();
                 }
                 setState(() {
-                  engine.analytics = !engine.analytics;
+                  engine.analytics = value;
                 });
               },
               value: engine.analytics,
             ),
+          ]),
+          Category.settings(
+            title: _dictOrFallback(
+              engine,
+              "settings_dev_testing",
+              "Developer & Testing",
+            ),
+            context: context,
+          ),
+          cards.cardGroup([
+            if (!_isAndroid)
+              CardContents.static(
+                title: _dictOrFallback(
+                  engine,
+                  "desktop_demo_env_title",
+                  "Desktop Demo Environment",
+                ),
+                subtitle: _dictOrFallback(
+                  engine,
+                  "desktop_demo_env_desc",
+                  "Google AICore system settings are Android-only. Offline Nano v4 simulation is active on desktop.",
+                ),
+              ),
+            CardContents.turn(
+              title: _dictOrFallback(
+                engine,
+                "demo_mode_title",
+                "Demo Mode (Lorem Ipsum Simulator)",
+              ),
+              subtitle: _dictOrFallback(
+                engine,
+                "demo_mode_desc",
+                "Simulate streaming Gemini Nano v4 responses, thoughts, and tool calls offline without AICore.",
+              ),
+              value: engine.isDemoMode,
+              action: () async {
+                HapticFeedback.lightImpact();
+                await engine.setDemoMode(!engine.isDemoMode);
+              },
+              switcher: (val) async {
+                HapticFeedback.lightImpact();
+                await engine.setDemoMode(val);
+              },
+            ),
+            if (engine.isDemoMode || !_isAndroid || !engine.isAiCoreAvailable)
+              CardContents.tapIcon(
+                title: _dictOrFallback(
+                  engine,
+                  "demo_mode_reset",
+                  "Reset Demo Chats",
+                ),
+                subtitle: _dictOrFallback(
+                  engine,
+                  "demo_mode_reset_desc",
+                  "Restore pre-populated showcase conversations (pinned, tool call, markdown report, archived).",
+                ),
+                icon: Icons.restore_rounded,
+                colorBG: colorScheme.tertiaryContainer,
+                color: colorScheme.onTertiaryContainer,
+                action: () async {
+                  HapticFeedback.lightImpact();
+                  await engine.resetDemoChats();
+                  if (!context.mounted) return;
+                  await showAppToast(
+                    _dictOrFallback(
+                      engine,
+                      "demo_chats_restored",
+                      "Demo conversations restored",
+                    ),
+                    context: context,
+                  );
+                },
+              ),
           ]),
           Category.settings(
             title: engine.dict.value("logs_no_analytics"),
@@ -78,7 +217,7 @@ class LogsPageState extends State<LogsPage> {
                   horizontal: 16,
                 ),
                 child: SelectableText(
-                  "${DateTime.fromMillisecondsSinceEpoch(message["time"] as int).toIso8601String().replaceAll("T", " ").split(".")[0]} - ${message["thread"]} ${message["type"]}: ${message["message"]}",
+                  _formatLogLine(message),
                   style: TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 12.5,

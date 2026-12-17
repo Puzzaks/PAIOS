@@ -2,10 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:geminilocal/pages/settings/local_server.dart';
 import 'package:geminilocal/pages/settings/logs.dart';
 import 'package:geminilocal/pages/settings/prompts.dart';
 import 'package:geminilocal/pages/settings/resources.dart';
-import 'package:geminilocal/storage/file_access_service.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -31,6 +31,7 @@ enum SettingsSection {
   model,
   prompts,
   extensions,
+  localServer,
   logs,
   resources,
   github,
@@ -47,7 +48,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class SettingsPageState extends State<SettingsPage> {
-  String? _promptDirPath;
   bool _isDefaultAssistant = false;
   bool _hasRequestedReview = false;
   SettingsSection? _selectedSection;
@@ -61,11 +61,57 @@ class SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  String _t(AIEngine engine, String key, String fallback) {
+    return engine.dict.tryValue(key) ?? fallback;
+  }
+
+  String _currentLanguageLabel(AIEngine engine) {
+    for (final language in engine.dict.languages) {
+      if (language["id"] == engine.dict.locale) {
+        final origin = language["origin"]?.toString();
+        if (origin != null && origin.isNotEmpty) return origin;
+      }
+    }
+    return engine.dict.locale;
+  }
+
+  String _modelSubtitle(AIEngine engine) {
+    if (engine.isDemoMode) {
+      return 'Demo Mode • Simulated Nano v4';
+    }
+    final stageText = engine.activeReleaseStage.toLowerCase() == 'preview'
+        ? _t(engine, 'channel_preview', 'Preview')
+        : _t(engine, 'channel_stable', 'Stable');
+    final base = "${engine.activeModelName} • $stageText";
+    if (engine.isAICoreBeta) {
+      return "$base (${_t(engine, 'aicore_beta_badge', 'Beta')})";
+    }
+    return base;
+  }
+
+  String _extensionsSubtitle(AIEngine engine) {
+    final meshState = engine.enableMesh
+        ? _t(engine, 'mesh_status_on', 'Mesh ON')
+        : _t(engine, 'mesh_status_off', 'Mesh OFF');
+    final toolCount = engine.toolRegistry.tools.length;
+    final toolWord = toolCount == 1
+        ? _t(engine, 'tool_singular', 'tool')
+        : _t(engine, 'tool_plural', 'tools');
+    return "$meshState • $toolCount $toolWord";
+  }
+
+  String _localServerSubtitle(AIEngine engine) {
+    if (engine.localServerRunning) {
+      final mode = engine.localServerAllowLan ? 'LAN' : 'USB';
+      return "Running on :${engine.localServerPort} ($mode)";
+    }
+    return _t(engine, 'local_server_stopped', 'Stopped');
+  }
+
   @override
   void initState() {
     super.initState();
     _selectedSection = widget.initialSection;
-    _loadPromptDirPath();
     if (_isAndroid) {
       _checkAssistantStatus();
     }
@@ -129,13 +175,6 @@ class SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _loadPromptDirPath() async {
-    try {
-      final path = await FileAccessService.getDirectoryDisplayPath();
-      if (mounted) setState(() => _promptDirPath = path);
-    } catch (_) {}
-  }
-
   Widget _buildDetailSection(
     SettingsSection section, {
     required bool embedded,
@@ -148,6 +187,8 @@ class SettingsPageState extends State<SettingsPage> {
         return PromptsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.extensions:
         return ExtensionsSettingsPage(embedded: embedded, onBack: onBack);
+      case SettingsSection.localServer:
+        return LocalServerSettingsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.logs:
         return LogsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.resources:
@@ -210,15 +251,84 @@ class SettingsPageState extends State<SettingsPage> {
                     onVersionTap: () => _showChangelogDialog(context, engine),
                     onModulesTap: () => _showModulesDialog(context, engine),
                   ),
+                  // 1. AI & Behavior
                   Category.settings(
-                    title: engine.dict.value("settings_app"),
+                    title: _t(engine, "settings_cat_ai", "AI & Behavior"),
                     context: context,
                   ),
                   cards.cardGroup([
-                    CardContents.doubleTap(
+                    CardContents.tapIcon(
+                      title: engine.dict.value("settings_ai"),
+                      subtitle: _modelSubtitle(engine),
+                      icon: Icons.auto_awesome_rounded,
+                      colorBG: scheme.primaryContainer,
+                      color: scheme.onPrimaryContainer,
+                      selected:
+                          isSplit && activeSplitSection == SettingsSection.model,
+                      action: () => selectSection(SettingsSection.model),
+                    ),
+                    CardContents.tapIcon(
+                      title: engine.dict.value("prompt_manager_title"),
+                      subtitle: engine.promptData.getPromptDisplayName(
+                        engine.config.defaultPromptId,
+                        engine.dict,
+                      ),
+                      icon: Icons.edit_note_rounded,
+                      colorBG: scheme.primaryContainer,
+                      color: scheme.onPrimaryContainer,
+                      selected: isSplit &&
+                          activeSplitSection == SettingsSection.prompts,
+                      action: () => selectSection(SettingsSection.prompts),
+                    ),
+                  ]),
+                  // 2. Tools, Mesh & Local API
+                  Category.settings(
+                    title: _t(
+                      engine,
+                      "settings_cat_tools_api",
+                      "Tools, Mesh & Local API",
+                    ),
+                    context: context,
+                  ),
+                  cards.cardGroup([
+                    CardContents.tapIcon(
+                      title: engine.dict.value("extensions"),
+                      subtitle: _extensionsSubtitle(engine),
+                      icon: Icons.extension_rounded,
+                      colorBG: scheme.primaryContainer,
+                      color: scheme.onPrimaryContainer,
+                      selected: isSplit &&
+                          activeSplitSection == SettingsSection.extensions,
+                      action: () => selectSection(SettingsSection.extensions),
+                    ),
+                    CardContents.tapIcon(
+                      title: _t(
+                        engine,
+                        "local_server_title",
+                        _t(engine, "local_server_category", "Local AI Server"),
+                      ),
+                      subtitle: _localServerSubtitle(engine),
+                      icon: Icons.dns_rounded,
+                      colorBG: scheme.primaryContainer,
+                      color: scheme.onPrimaryContainer,
+                      selected: isSplit &&
+                          activeSplitSection == SettingsSection.localServer,
+                      action: () => selectSection(SettingsSection.localServer),
+                    ),
+                  ]),
+                  // 3. App & System
+                  Category.settings(
+                    title: _t(engine, "settings_cat_app_system", "App & System"),
+                    context: context,
+                  ),
+                  cards.cardGroup([
+                    CardContents.tap(
                       title: engine.dict.value("select_language"),
-                      subtitle: engine.dict.value("select_language_auto_long"),
-                      icon: Icons.app_settings_alt_rounded,
+                      subtitle: _currentLanguageLabel(engine),
+                      trailing: Icon(
+                        Icons.language_rounded,
+                        color: scheme.onSurfaceVariant,
+                      ),
                       action: () {
                         showDialog(
                           context: context,
@@ -234,64 +344,44 @@ class SettingsPageState extends State<SettingsPage> {
                             ),
                             title: Text(engine.dict.value("select_language")),
                             content: SingleChildScrollView(
-                              child: cards.cardGroup(
-                                engine.dict.languages
-                                    .map((language) {
-                                      return CardContents.halfTap(
-                                        title: language["origin"],
-                                        subtitle:
-                                            language["name"] == language["origin"]
-                                                ? ""
-                                                : language["name"],
-                                        action: () async {
-                                          await engine.dict
-                                              .saveLanguage(language["id"]);
-                                          if (!mounted) return;
-                                          setState(() {});
-                                          if (!dialogContext.mounted) return;
-                                          Navigator.of(dialogContext).pop();
-                                        },
-                                      );
-                                    })
-                                    .toList()
-                                    .cast<Widget>(),
-                              ),
+                              child: cards.cardGroup([
+                                CardContents.halfTap(
+                                  title: _t(
+                                    engine,
+                                    "language_system_default",
+                                    "System Default (Auto)",
+                                  ),
+                                  subtitle: "",
+                                  action: () async {
+                                    await engine.dict.setSystemLanguage();
+                                    if (!mounted) return;
+                                    setState(() {});
+                                    if (!dialogContext.mounted) return;
+                                    Navigator.of(dialogContext).pop();
+                                  },
+                                ),
+                                ...engine.dict.languages.map((language) {
+                                  return CardContents.halfTap(
+                                    title: language["origin"],
+                                    subtitle:
+                                        language["name"] == language["origin"]
+                                            ? ""
+                                            : language["name"],
+                                    action: () async {
+                                      await engine.dict
+                                          .saveLanguage(language["id"]);
+                                      if (!mounted) return;
+                                      setState(() {});
+                                      if (!dialogContext.mounted) return;
+                                      Navigator.of(dialogContext).pop();
+                                    },
+                                  );
+                                }),
+                              ]),
                             ),
                           ),
                         );
                       },
-                      secondAction: () async {
-                        await engine.dict.setSystemLanguage();
-                        if (!mounted) return;
-                        setState(() {});
-                      },
-                    ),
-                    CardContents.turn(
-                      title: engine.dict.value("error_retry"),
-                      subtitle: engine.dict.value("error_retry_desc"),
-                      action: () {
-                        setState(() {
-                          engine.errorRetry = !engine.errorRetry;
-                        });
-                        engine.saveSettings();
-                      },
-                      switcher: (value) {
-                        setState(() {
-                          engine.errorRetry = !engine.errorRetry;
-                        });
-                        engine.saveSettings();
-                      },
-                      value: engine.errorRetry,
-                    ),
-                    CardContents.tapIcon(
-                      title: engine.dict.value("extensions"),
-                      subtitle: engine.dict.value("extensions_desc"),
-                      icon: Icons.extension_rounded,
-                      colorBG: scheme.primaryContainer,
-                      color: scheme.onPrimaryContainer,
-                      selected:
-                          isSplit && activeSplitSection == SettingsSection.extensions,
-                      action: () => selectSection(SettingsSection.extensions),
                     ),
                     CardContents.turn(
                       title: engine.dict.value("auto_archive_assistant"),
@@ -326,13 +416,28 @@ class SettingsPageState extends State<SettingsPage> {
                           _checkAssistantStatus();
                         },
                       ),
+                  ]),
+                  // 4. Diagnostics & Resources
+                  Category.settings(
+                    title: _t(
+                      engine,
+                      "settings_cat_diagnostics",
+                      "Diagnostics & Resources",
+                    ),
+                    context: context,
+                  ),
+                  cards.cardGroup([
                     CardContents.tapIcon(
-                      title: engine.dict.value(
+                      title: _t(
+                        engine,
+                        "logs_privacy_demo",
+                        "Logs, Privacy & Demo",
+                      ),
+                      subtitle: engine.dict.value(
                         engine.analytics
                             ? "logs_with_analytics"
                             : "logs_no_analytics",
                       ),
-                      subtitle: "",
                       icon: Icons.checklist_rounded,
                       colorBG: scheme.primaryFixedDim,
                       color: scheme.onPrimaryFixed,
@@ -341,14 +446,14 @@ class SettingsPageState extends State<SettingsPage> {
                       action: () => selectSection(SettingsSection.logs),
                     ),
                     CardContents.tapIcon(
-                      title: engine.dict.value("settings_resources"),
-                      subtitle: engine.dict.value("settings_resources_desc"),
-                      icon: Icons.dataset_linked_rounded,
+                      title: engine.dict.value("doc_explorer_title"),
+                      subtitle: engine.dict.value("doc_explorer_desc"),
+                      icon: Icons.menu_book_rounded,
                       colorBG: scheme.primaryFixedDim,
                       color: scheme.onPrimaryFixed,
-                      selected: isSplit &&
-                          activeSplitSection == SettingsSection.resources,
-                      action: () => selectSection(SettingsSection.resources),
+                      selected:
+                          isSplit && activeSplitSection == SettingsSection.docs,
+                      action: () => selectSection(SettingsSection.docs),
                     ),
                     CardContents.tapIcon(
                       title: engine.dict.value("gh_repo"),
@@ -361,14 +466,14 @@ class SettingsPageState extends State<SettingsPage> {
                       action: () => selectSection(SettingsSection.github),
                     ),
                     CardContents.tapIcon(
-                      title: engine.dict.value("doc_explorer_title"),
-                      subtitle: engine.dict.value("doc_explorer_desc"),
-                      icon: Icons.menu_book_rounded,
+                      title: engine.dict.value("settings_resources"),
+                      subtitle: engine.dict.value("settings_resources_desc"),
+                      icon: Icons.dataset_linked_rounded,
                       colorBG: scheme.primaryFixedDim,
                       color: scheme.onPrimaryFixed,
-                      selected:
-                          isSplit && activeSplitSection == SettingsSection.docs,
-                      action: () => selectSection(SettingsSection.docs),
+                      selected: isSplit &&
+                          activeSplitSection == SettingsSection.resources,
+                      action: () => selectSection(SettingsSection.resources),
                     ),
                     if (_isAndroid && !_hasRequestedReview)
                       CardContents.tapIcon(
@@ -380,61 +485,7 @@ class SettingsPageState extends State<SettingsPage> {
                         action: _openPlayStoreReview,
                       ),
                   ]),
-                  Category.settings(
-                    title: engine.dict.value("settings_ai"),
-                    context: context,
-                  ),
-                  cards.cardGroup([
-                    CardContents.tapIcon(
-                      title: engine.dict.value("settings_ai"),
-                      subtitle: engine.isDemoMode
-                          ? 'Demo Mode • Simulated Nano v4'
-                          : (engine.isAICoreBeta
-                              ? "${engine.dict.value("settings_ai_desc")} (${engine.dict.value("aicore_beta_badge")})"
-                              : engine.dict.value("settings_ai_desc")),
-                      icon: Icons.auto_awesome_rounded,
-                      colorBG: scheme.primaryFixedDim,
-                      color: scheme.onPrimaryFixed,
-                      selected:
-                          isSplit && activeSplitSection == SettingsSection.model,
-                      action: () => selectSection(SettingsSection.model),
-                    ),
-                    CardContents.tapIcon(
-                      title: engine.dict.value("prompt_manager_title"),
-                      subtitle: engine.promptData.getPromptDisplayName(
-                        engine.config.defaultPromptId,
-                        engine.dict,
-                      ),
-                      icon: Icons.edit_note_rounded,
-                      colorBG: scheme.primaryFixedDim,
-                      color: scheme.onPrimaryFixed,
-                      selected: isSplit &&
-                          activeSplitSection == SettingsSection.prompts,
-                      action: () => selectSection(SettingsSection.prompts),
-                    ),
-                    CardContents.tapIcon(
-                      title: engine.dict.value("prompt_dir_title"),
-                      subtitle:
-                          _promptDirPath ?? engine.dict.value("prompt_dir_none"),
-                      icon: Icons.folder_open_rounded,
-                      colorBG: scheme.primaryFixedDim,
-                      color: scheme.onPrimaryFixed,
-                      action: () async {
-                        final picked = await FileAccessService.pickDirectory();
-                        if (picked != null) {
-                          setState(() => _promptDirPath = picked);
-                          await engine.promptData.importFromDirectory();
-                          engine.notify();
-                        }
-                      },
-                    ),
-                  ]),
-                  text.info(
-                    title: engine.dict.value("prompt_dir_desc"),
-                    context: context,
-                    subtitle: "",
-                    action: () {},
-                  ),
+                  const SizedBox(height: 32),
                 ],
               ),
             ),

@@ -112,3 +112,21 @@ PAIOS features a modular extension architecture managed in **Settings > Extensio
   - `paios.search` (`duckduckgo_search`): Queries DuckDuckGo Instant Answer API for quick web definitions and references.
   - `paios.weather` (`weather_forecast`): Retrieves current conditions and 3-day forecasts via Open-Meteo.
 - **Dynamic Inter-App M3x Mesh (`*.mesh`)**: Discovers external sibling apps installed on the device via Android `ContentProvider` (`*.mesh` authority), such as **Puzzak ToolKit (`PTK`)** and **Alerts**, allowing PAIOS to orchestrate cross-app tools locally with user permission.
+
+---
+
+## Local AI Server & Connecting IDEs (Android Studio & OpenAI Clients)
+
+PAIOS includes a built-in OpenAI-compatible HTTP server so desktop IDEs and developer tools can run local Gemini Nano inference directly on your Android device:
+
+- **Enabling & Network Access**: Open **Settings → Local AI Server** to toggle the server and configure its port (default `11435`).
+  - **USB Loopback (Recommended)**: Keep LAN access off (`127.0.0.1`), connect over USB, and forward the port with `adb forward tcp:11435 tcp:11435`. Clients connect to `http://127.0.0.1:11435/v1`.
+  - **Local Network (LAN)**: Enable LAN access to bind `0.0.0.0` (unauthenticated — use only on trusted private Wi-Fi) and connect to `http://<phone-ip>:11435/v1`.
+- **Supported Endpoints & Model IDs**:
+  - Endpoints: `/v1/models`, `/v1/chat/completions`, and `/v1/completions`.
+  - Model IDs: Use the active Gemini Nano variant reported by `/v1/models` (such as `gemini-nano-v3` or `gemini-nano-v4-full`) for pure IDE pass-through without PAIOS personas or tools, or select `paios-local` to route requests through PAIOS's Mesh Agent and enabled extensions.
+- **Connecting Android Studio or Any OpenAI Client**:
+  1. Set the **Base URL** to `http://127.0.0.1:11435/v1` (USB) or `http://<phone-ip>:11435/v1` (LAN).
+  2. Enter any non-empty placeholder string as the **API Key** (e.g., `paios-local`).
+  3. Pick a **Model ID** returned by `/v1/models`.
+  4. **Foreground Requirement**: Android AICore blocks background inference (`BACKGROUND_USE_BLOCKED`), so keep PAIOS open in the foreground while serving external API requests.

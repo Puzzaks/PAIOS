@@ -523,9 +523,7 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                           setState(() {
                             engine.chats[activeChatId] ??= {};
                             engine.chats[activeChatId]!["addCurrentTime"] =
-                                !(engine.chats[activeChatId]
-                                        ?["addCurrentTime"] ??
-                                    engine.addCurrentTimeToRequests);
+                                value;
                           });
                           engine.saveChats();
                         },
@@ -547,9 +545,7 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                         switcher: (value) {
                           setState(() {
                             engine.chats[activeChatId] ??= {};
-                            engine.chats[activeChatId]!["shareLocale"] =
-                                !(engine.chats[activeChatId]?["shareLocale"] ??
-                                    engine.shareLocale);
+                            engine.chats[activeChatId]!["shareLocale"] = value;
                           });
                           engine.saveChats();
                         },
@@ -561,8 +557,11 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                       title: engine.dict.value("chat_settings_desc"),
                       subtitle: engine.dict.value("chat_settings_subtitle"),
                       action: () {
-                        Navigator.push(
-                          context,
+                        final navigator = Navigator.of(context);
+                        if (!widget.embedded && navigator.canPop()) {
+                          navigator.pop();
+                        }
+                        navigator.push(
                           MaterialPageRoute(
                             builder: (context) => const SettingsPage(),
                             settings: const RouteSettings(name: 'SettingsPage'),

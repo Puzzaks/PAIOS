@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:m3x_ui/m3x_ui.dart' show SliverPageScaffold;
 import '../../engine.dart';
-import '../../services/toast_service.dart';
 import '../support/elements.dart';
 import '../support/model_selector_dialog.dart';
 
@@ -240,8 +239,6 @@ class ModelSettingsState extends State<ModelSettings> {
     final cards = Cards(context: context);
 
     return Consumer<AIEngine>(builder: (context, engine, child) {
-      final bool thinkingLockedOn =
-          engine.isNanoV4Active || engine.isThinkingModeAvailable;
       final String activeStageText =
           _stageLabel(engine, engine.activeReleaseStage);
       final String activePrefText =
@@ -618,7 +615,8 @@ class ModelSettingsState extends State<ModelSettings> {
             ),
             if (_isAndroid) ...[
               CardContents.tapIcon(
-                title: engine.dict.value("open_aicore_settings"),
+                title: engine.dict.tryValue("open_aicore_play_store") ??
+                    "Google AICore on Play Store",
                 subtitle: engine.dict.value("in_play_store"),
                 icon: Icons.android_rounded,
                 colorBG: colorScheme.primaryFixedDim,
@@ -651,51 +649,8 @@ class ModelSettingsState extends State<ModelSettings> {
             ],
           ]),
           Category.settings(
-            title: 'Demo Mode',
-            context: context,
-          ),
-          cards.cardGroup([
-            if (!_isAndroid)
-              CardContents.static(
-                title: 'Desktop Demo Environment',
-                subtitle:
-                    'Google AICore system settings are Android-only. Offline Nano v4 simulation is active on desktop.',
-              ),
-            CardContents.turn(
-              title: 'Demo Mode (Lorem Ipsum Simulator)',
-              subtitle:
-                  'Simulate streaming Gemini Nano v4 responses, thoughts, and tool calls offline without AICore.',
-              value: engine.isDemoMode,
-              action: () async {
-                HapticFeedback.lightImpact();
-                await engine.setDemoMode(!engine.isDemoMode);
-              },
-              switcher: (val) async {
-                HapticFeedback.lightImpact();
-                await engine.setDemoMode(val);
-              },
-            ),
-            if (engine.isDemoMode || !_isAndroid || !engine.isAiCoreAvailable)
-              CardContents.tapIcon(
-                title: 'Reset Demo Chats',
-                subtitle:
-                    'Restore pre-populated showcase conversations (pinned, tool call, markdown report, archived).',
-                icon: Icons.restore_rounded,
-                colorBG: colorScheme.tertiaryContainer,
-                color: colorScheme.onTertiaryContainer,
-                action: () async {
-                  HapticFeedback.lightImpact();
-                  await engine.resetDemoChats();
-                  if (!context.mounted) return;
-                  await showAppToast(
-                    'Demo conversations restored',
-                    context: context,
-                  );
-                },
-              ),
-          ]),
-          Category.settings(
-            title: engine.dict.value("settings_ai"),
+            title: engine.dict.tryValue("settings_generation_defaults") ??
+                "Generation defaults",
             context: context,
           ),
           cards.cardGroup([
@@ -722,25 +677,6 @@ class ModelSettingsState extends State<ModelSettings> {
               },
             ),
             CardContents.turn(
-              title: engine.dict.value("thinking_mode"),
-              subtitle: thinkingLockedOn
-                  ? engine.dict.value("thinking_mode_v4_locked")
-                  : engine.dict.value("thinking_mode_desc"),
-              action: thinkingLockedOn
-                  ? null
-                  : () {
-                      HapticFeedback.lightImpact();
-                      engine.setEnableThinking(!engine.enableThinking);
-                    },
-              switcher: thinkingLockedOn
-                  ? null
-                  : (value) {
-                      HapticFeedback.lightImpact();
-                      engine.setEnableThinking(value);
-                    },
-              value: thinkingLockedOn ? true : engine.enableThinking,
-            ),
-            CardContents.turn(
               title: engine.dict.value("add_time"),
               subtitle: engine.dict.value("add_time_desc"),
               action: () {
@@ -752,8 +688,7 @@ class ModelSettingsState extends State<ModelSettings> {
               },
               switcher: (value) {
                 setState(() {
-                  engine.addCurrentTimeToRequests =
-                      !engine.addCurrentTimeToRequests;
+                  engine.addCurrentTimeToRequests = value;
                 });
                 engine.saveSettings();
               },
@@ -770,7 +705,7 @@ class ModelSettingsState extends State<ModelSettings> {
               },
               switcher: (value) {
                 setState(() {
-                  engine.shareLocale = !engine.shareLocale;
+                  engine.shareLocale = value;
                 });
                 engine.saveSettings();
               },
@@ -792,23 +727,6 @@ class ModelSettingsState extends State<ModelSettings> {
                 engine.saveSettings();
               },
               value: engine.downsampleImages,
-            ),
-            CardContents.turn(
-              title: engine.dict.value("enable_mesh"),
-              subtitle: engine.dict.value("enable_mesh_desc"),
-              action: () {
-                setState(() {
-                  engine.enableMesh = !engine.enableMesh;
-                });
-                engine.saveSettings();
-              },
-              switcher: (value) {
-                setState(() {
-                  engine.enableMesh = value;
-                });
-                engine.saveSettings();
-              },
-              value: engine.enableMesh,
             ),
           ]),
           text.info(

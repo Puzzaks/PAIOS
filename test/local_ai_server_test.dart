@@ -435,6 +435,151 @@ void main() {
       expect(missingBrace.first['function']['name'], 'read_project_file');
     });
 
+    test('recentClients parses User-Agent labels, tracks request counts, ignores OPTIONS, and fires onStateChanged', () async {
+      // Static User-Agent label parsing coverage
+      expect(
+        PaiosLocalAiServer.parseClientLabel('Android Studio/2024.3'),
+        'Android Studio',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel('JetBrains-IntelliJ/2024.2'),
+        'JetBrains',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel('Continue-VSCode/1.0'),
+        'VS Code / Continue',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel('curl/8.7.1'),
+        'curl',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel('python-httpx/0.27.0'),
+        'Python',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel('Open-WebUI/0.5'),
+        'Open WebUI',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel('Mozilla/5.0 Chrome/131.0'),
+        'Browser',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel('CustomAgent/1.0'),
+        'HTTP Client',
+      );
+      expect(
+        PaiosLocalAiServer.parseClientLabel(''),
+        'HTTP Client',
+      );
+
+      final server = PaiosLocalAiServer(engine: engine, port: 0);
+      int stateChangeCount = 0;
+      server.onStateChanged = () => stateChangeCount++;
+
+      final started = await server.start(portOverride: 0, allowLanOverride: false);
+      expect(started, isTrue);
+
+      Future<int> sendReq(
+        String method,
+        String path, {
+        String? userAgent,
+        Map<String, dynamic>? jsonBody,
+      }) async {
+        final client = HttpClient();
+        try {
+          final uri = Uri.parse('http://127.0.0.1:${server.port}$path');
+          final req = await client.openUrl(method, uri);
+          if (userAgent != null) {
+            req.headers.set(HttpHeaders.userAgentHeader, userAgent);
+          }
+          if (jsonBody != null) {
+            req.headers.contentType =
+                ContentType('application', 'json', charset: 'utf-8');
+            req.write(jsonEncode(jsonBody));
+          }
+          final res = await req.close();
+          await utf8.decoder.bind(res).join();
+          return res.statusCode;
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      try {
+        // OPTIONS preflight should not record a client or increment requestsServed
+        final optStatus = await sendReq(
+          'OPTIONS',
+          '/v1/models',
+          userAgent: 'curl/8.7.1',
+        );
+        expect(optStatus, HttpStatus.noContent);
+        expect(server.requestsServed, 0);
+        expect(server.recentClients, isEmpty);
+
+        // Two requests from curl
+        expect(
+          await sendReq('GET', '/health', userAgent: 'curl/8.7.1'),
+          HttpStatus.ok,
+        );
+        expect(
+          await sendReq('GET', '/health', userAgent: 'curl/8.7.1'),
+          HttpStatus.ok,
+        );
+        expect(stateChangeCount, greaterThanOrEqualTo(2));
+        expect(server.recentClients, hasLength(1));
+        expect(server.recentClients.first.label, 'curl');
+        expect(server.recentClients.first.userAgent, 'curl/8.7.1');
+        expect(server.recentClients.first.requestCount, 2);
+        expect(server.recentClients.first.ip, isNotEmpty);
+
+        // Slight delay to guarantee distinct lastSeen ordering
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+
+        // Request from Android Studio should move to index 0 (most-recently-seen first)
+        expect(
+          await sendReq(
+            'GET',
+            '/v1/models',
+            userAgent: 'Android Studio/2024.3',
+          ),
+          HttpStatus.ok,
+        );
+        expect(server.recentClients, hasLength(2));
+        expect(server.recentClients[0].label, 'Android Studio');
+        expect(server.recentClients[0].requestCount, 1);
+        expect(server.recentClients[1].label, 'curl');
+        expect(server.recentClients[1].requestCount, 2);
+
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+
+        // Generation request from Python client updates telemetry & resets active state
+        final countBeforeGen = stateChangeCount;
+        final chatStatus = await sendReq(
+          'POST',
+          '/v1/chat/completions',
+          userAgent: 'python-httpx/0.27.0',
+          jsonBody: <String, dynamic>{
+            'model': 'paios-local',
+            'stream': false,
+            'messages': <Map<String, String>>[
+              <String, String>{'role': 'user', 'content': 'Hello telemetry'},
+            ],
+          },
+        );
+        expect(chatStatus, HttpStatus.ok);
+        expect(stateChangeCount, greaterThan(countBeforeGen));
+        expect(server.isHandlingRequest, isFalse);
+        expect(server.activeRequestEndpoint, isNull);
+        expect(server.activeRequestClient, isNull);
+        expect(server.recentClients.first.label, 'Python');
+        expect(server.recentClients.first.requestCount, 1);
+      } finally {
+        await server.stop();
+      }
+    });
+
     test('python -m py_compile scripts/paios_eval_runner.py passes with exit code 0', () async {
       final result = await Process.run(
         'python',

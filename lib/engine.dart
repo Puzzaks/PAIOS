@@ -390,6 +390,7 @@ class AIEngine with md.ChangeNotifier {
   /// Compatibility alias for [prompt] text controller.
   md.TextEditingController get inputController => prompt;
 
+  PaiosLocalAiServer get localAiServer => _localAiServer;
   bool get localServerEnabled => _localServerEnabled;
   bool get localServerRunning => _localAiServer.isRunning;
   int get localServerPort => _localAiServer.port;
@@ -444,6 +445,7 @@ class AIEngine with md.ChangeNotifier {
         allowLanOverride: savedAllowLan,
       );
     }
+    notifyListeners();
   }
 
   Future<void> setLocalServerEnabled(bool enabled) async {
@@ -696,8 +698,11 @@ class AIEngine with md.ChangeNotifier {
   set addCurrentTimeToRequests(bool value) => config.addCurrentTimeToRequests = value;
   bool get shareLocale => config.shareLocale;
   set shareLocale(bool value) => config.shareLocale = value;
-  bool get errorRetry => config.errorRetry;
-  set errorRetry(bool value) => config.errorRetry = value;
+  bool get errorRetry => true;
+  set errorRetry(bool value) => config.errorRetry = true;
+  void setErrorRetry(bool value) {
+    config.errorRetry = true;
+  }
   bool get ignoreInstructions => config.ignoreInstructions;
   set ignoreInstructions(bool value) => config.ignoreInstructions = value;
   bool get downsampleImages => config.downsampleImages;
@@ -2267,6 +2272,11 @@ class AIEngine with md.ChangeNotifier {
   bool get analyticsDone => logger.analyticsDone;
   List<Map> get logs => logger.logs;
   bool get isLoadingTitle => chatData.isLoadingTitle;
+
+  void clearLogs() {
+    logger.logs.clear();
+    notifyListeners();
+  }
   
   List<Map<String, dynamic>> get logsList => logs.cast<Map<String, dynamic>>();
 

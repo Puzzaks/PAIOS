@@ -182,15 +182,22 @@ void main() {
               matching: find.byType(Scrollable),
             )
             .first;
-        await tester.drag(masterScrollable, const Offset(0, -350));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-
         final logsTitle = engine.dict.value(
           engine.analytics ? 'logs_with_analytics' : 'logs_no_analytics',
         );
-        final logsFinder = find.text(logsTitle).first;
-        await tester.tap(logsFinder);
+        final logsFinder = find.descendant(
+          of: find.byKey(const ValueKey<String>('settings_master_scaffold')),
+          matching: find.text(logsTitle),
+        );
+        await tester.scrollUntilVisible(
+          logsFinder,
+          200,
+          scrollable: masterScrollable,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        await tester.tap(logsFinder.first);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
@@ -199,6 +206,8 @@ void main() {
           find.byKey(const ValueKey<String>('settings_master_scaffold')),
           findsOneWidget,
         );
+        expect(find.text('Demo Mode (Lorem Ipsum Simulator)'), findsOneWidget);
+        expect(find.text('Reset Demo Chats'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         // 4. Resize back to Phone (400x800): LogsPage remains active cleanly in compact single-pane

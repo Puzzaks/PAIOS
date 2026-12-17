@@ -273,12 +273,15 @@ class ChatsPageState extends State<ChatsPage> {
                 showModalBottomSheet<void>(
                   context: context,
                   barrierLabel: chat["name"],
-                  isScrollControlled: false,
+                  isScrollControlled: true,
                   enableDrag: true,
                   useSafeArea: true,
                   showDragHandle: true,
                   builder: (BuildContext topContext) {
-                    return const ChatSettingsPage();
+                    return const FractionallySizedBox(
+                      heightFactor: 0.85,
+                      child: ChatSettingsPage(),
+                    );
                   },
                 );
               },

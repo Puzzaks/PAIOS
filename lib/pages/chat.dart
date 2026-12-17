@@ -362,12 +362,15 @@ class ChatPageState extends State<ChatPage> {
                         context: context,
                         barrierLabel:
                             engine.chats[engine.currentChat]?["name"],
-                        isScrollControlled: false,
+                        isScrollControlled: true,
                         enableDrag: true,
                         useSafeArea: true,
                         showDragHandle: true,
                         builder: (BuildContext topContext) {
-                          return const ChatSettingsPage();
+                          return const FractionallySizedBox(
+                            heightFactor: 0.85,
+                            child: ChatSettingsPage(),
+                          );
                         },
                       );
                     },
