@@ -29,7 +29,7 @@ try {
         Get-ChildItem -Path $FullOutputPath -Recurse -Filter "*.symbols" | Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem -Path (Join-Path $FullOutputPath "canvaskit") -Filter "skwasm*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem -Path (Join-Path $FullOutputPath "canvaskit") -Filter "wimp*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-        foreach ($rel in @("canvaskit\webparagraph", "assets\assets", "assets\NOTICES", "assets\pubspec.yaml", "assets\CHANGELOG.md", "assets\packages\fluttertoast")) {
+        foreach ($rel in @("canvaskit\webparagraph", "assets\assets\web_ui", "assets\assets\docs", "assets\assets\images", "assets\assets\prompts", "assets\assets\data", "assets\assets\additional_resources.json", "assets\NOTICES", "assets\pubspec.yaml", "assets\CHANGELOG.md", "assets\packages\fluttertoast")) {
             $target = Join-Path $FullOutputPath $rel
             if (Test-Path $target) { Remove-Item -Recurse -Force $target }
         }

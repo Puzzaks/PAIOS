@@ -1,13 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:m3x_chat/m3x_chat.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
-import 'package:provider/provider.dart';
-import 'package:geminilocal/engine.dart';
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'platform_bridge_stub.dart'
+    if (dart.library.io) 'platform_bridge_io.dart';
 
 
 class Cards {
@@ -877,7 +877,7 @@ class text {
     }
     bool exists = false;
     try {
-      exists = File(path).existsSync();
+      exists = localFileExistsSync(path);
     } catch (_) {
       exists = false;
     }
@@ -996,6 +996,72 @@ class text {
     );
   }
 
+  static Widget _buildRemoteImageThumbnail(
+    BuildContext context,
+    String imageUrl,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: () {
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => Dialog(
+            backgroundColor: Colors.black87,
+            insetPadding: const EdgeInsets.all(16),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 4.0,
+                  child: Image.network(
+                    imageUrl,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => Icon(
+                      Icons.broken_image_outlined,
+                      color: scheme.onSurfaceVariant,
+                      size: 48,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: IconButton.filledTonal(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 200),
+          child: Image.network(
+            imageUrl,
+            fit: BoxFit.cover,
+            height: 200,
+            errorBuilder: (_, __, ___) => Container(
+              height: 120,
+              width: 160,
+              color: scheme.surfaceContainerHighest,
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.broken_image_outlined,
+                color: scheme.onSurfaceVariant,
+                size: 32,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   List<Widget> chatlog({
     required String aiChunk,
     String aiThoughtChunk = "",
@@ -1016,43 +1082,41 @@ class text {
     void Function(String rawText, int messageIndex)? onSpeakMessage,
     VoidCallback? onStopSpeaking,
   }) {
-    AIEngine? engine;
-    try {
-      engine = Provider.of<AIEngine>(context, listen: false);
-    } catch (_) {}
+    final PaiosChatController? controller = maybeReadChatController(context);
 
     final bool effectiveSpeechAvailable =
-        isSpeechAvailable ?? (engine?.isSpeechAvailable ?? false);
+        isSpeechAvailable ?? (controller?.isSpeechAvailable ?? false);
     final bool effectiveIsVoiceSpeaking =
-        isVoiceSpeaking ?? (engine?.isVoiceSpeaking ?? false);
+        isVoiceSpeaking ?? (controller?.isVoiceSpeaking ?? false);
     final int? effectiveSpeakingIndex =
-        speakingMessageIndex ?? engine?.speakingMessageIndex;
+        speakingMessageIndex ?? controller?.speakingMessageIndex;
     final void Function(String rawText, int messageIndex)? effectiveOnSpeak =
         onSpeakMessage ??
-            (engine != null
+            (controller != null
                 ? (String rawText, int idx) =>
-                    engine!.speakMessage(rawText, messageIndex: idx)
+                    controller.speakMessage(rawText, messageIndex: idx)
                 : null);
-    final VoidCallback? effectiveOnStopSpeaking =
-        onStopSpeaking ?? (engine != null ? () => engine!.stopSpeaking() : null);
+    final VoidCallback? effectiveOnStopSpeaking = onStopSpeaking ??
+        (controller != null ? () => controller.stopSpeaking() : null);
 
-    final Dictionary? effectiveDict = dict ?? engine?.dict;
+    final Dictionary? effectiveDict = dict ?? controller?.dict;
     final String effectiveThoughtChunk = aiThoughtChunk.isNotEmpty
         ? aiThoughtChunk
-        : (engine?.currentThoughtChunk ?? "");
-    final bool effectiveIsLoading = isLoading ?? (engine?.isLoading ?? false);
+        : (controller?.currentThoughtChunk ?? "");
+    final bool effectiveIsLoading =
+        isLoading ?? (controller?.isLoading ?? false);
     final String resolvedAssistantAuthor =
         (assistantAuthor != null && assistantAuthor.trim().isNotEmpty)
             ? assistantAuthor.trim()
-            : (engine?.assistantAuthorLabel ?? 'Gemini Nano');
+            : (controller?.assistantAuthorLabel ?? 'Gemini Nano');
     final String resolvedUserAuthor =
         (userAuthor != null && userAuthor.trim().isNotEmpty)
             ? userAuthor.trim()
             : _dictOrDefault(effectiveDict, 'chat_author_you', 'You');
     final DateTime? effectiveAiTime =
-        streamingMessageTime ?? engine?.streamingMessageTime;
+        streamingMessageTime ?? controller?.streamingMessageTime;
     final DateTime? effectiveUserTime =
-        streamingUserMessageTime ?? engine?.streamingUserMessageTime;
+        streamingUserMessageTime ?? controller?.streamingUserMessageTime;
 
     final String thinkingInProgressLabel = _dictOrDefault(
       effectiveDict,
@@ -1096,13 +1160,26 @@ class text {
               : (isUser ? resolvedUserAuthor : resolvedAssistantAuthor);
 
       if (isUser) {
-        bool hasValidImage =
+        bool hasLocalImage =
             parsed.imageBytes != null && parsed.imageBytes!.isNotEmpty;
-        if (!hasValidImage &&
+        if (!hasLocalImage &&
             parsed.imagePath != null &&
             parsed.imagePath!.isNotEmpty) {
-          hasValidImage = _imagePathExists(parsed.imagePath);
+          hasLocalImage = _imagePathExists(parsed.imagePath);
         }
+        final String? rawImageUrl = rawLine['imageUrl']?.toString().trim();
+        final String? remoteBaseUrl = controller?.remoteBaseUrl;
+        final String? resolvedImageUrl = (!hasLocalImage &&
+                rawImageUrl != null &&
+                rawImageUrl.isNotEmpty &&
+                remoteBaseUrl != null &&
+                remoteBaseUrl.isNotEmpty)
+            ? (rawImageUrl.startsWith('http://') ||
+                    rawImageUrl.startsWith('https://')
+                ? rawImageUrl
+                : '$remoteBaseUrl$rawImageUrl')
+            : null;
+        final bool hasValidImage = hasLocalImage || resolvedImageUrl != null;
         if (rawMsg.isNotEmpty || hasValidImage) {
           splits.add(
             Padding(
@@ -1114,6 +1191,9 @@ class text {
                   isUser: true,
                   author: effectiveAuthor,
                 ),
+                customContent: resolvedImageUrl != null
+                    ? _buildRemoteImageThumbnail(context, resolvedImageUrl)
+                    : null,
               ),
             ),
           );

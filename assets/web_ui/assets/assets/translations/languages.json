@@ -1,0 +1,32 @@
+[
+  {
+    "origin": "English",
+    "name": "English",
+    "id": "en"
+  },
+  {
+    "origin": "Українська",
+    "name": "Ukrainian",
+    "id": "uk"
+  },
+  {
+    "origin": "繁體中文",
+    "name": "Traditional Chinese",
+    "id": "zh"
+  },
+  {
+    "origin": "简体中文",
+    "name": "Simplified Chinese",
+    "id": "zh-Hans"
+  },
+  {
+    "origin": "Deutsch",
+    "name": "German",
+    "id": "de"
+  },
+  {
+    "origin": "Türkçe",
+    "name": "Turkish",
+    "id": "tr"
+  }
+]

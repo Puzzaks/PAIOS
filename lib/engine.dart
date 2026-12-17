@@ -1,3 +1,4 @@
+// ignore_for_file: annotate_overrides
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -10,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' as md;
 import 'package:flutter/services.dart';
 import 'package:m3x/m3x.dart' hide Dictionary, AnalyticsService, Cards;
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/parts/prompt.dart';
 import 'package:geminilocal/parts/translator.dart';
@@ -221,7 +223,7 @@ class PaiosVariantDownloadState {
   }
 }
 
-class AIEngine with md.ChangeNotifier {
+class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   final gemini = GeminiNano();
   static const MethodChannel _localAiChannel = MethodChannel('flutter_local_ai');
   final toolRegistry = M3xToolRegistry();
@@ -409,6 +411,24 @@ class AIEngine with md.ChangeNotifier {
 
   /// Compatibility alias for [prompt] text controller.
   md.TextEditingController get inputController => prompt;
+
+  @override
+  String? get lastImagePath => chatData.lastImagePath;
+
+  @override
+  int? get responseGenerationTimeMs => response.generationTimeMs;
+
+  @override
+  int? get responseTokenCount => response.tokenCount;
+
+  @override
+  bool get isRemoteDisconnected => false;
+
+  @override
+  String? get remoteBaseUrl => null;
+
+  @override
+  Future<void> reconnectRemote() async {}
 
   PaiosLocalAiServer get localAiServer => _localAiServer;
   bool get localServerEnabled => _localServerEnabled;

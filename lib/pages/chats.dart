@@ -1,16 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/pages/chat.dart';
-import 'package:geminilocal/pages/archived_chats.dart';
-import 'package:geminilocal/pages/settings.dart';
-import 'package:geminilocal/pages/settings/chat.dart';
-import 'package:provider/provider.dart';
+import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
+    if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
 import 'package:m3x_ui/m3x_ui.dart'
     show M3xAdaptiveMasterDetail, MotionBlurContainer;
-import '../engine.dart';
 import 'support/elements.dart';
-import 'support/model_selector_dialog.dart';
 
 class ChatsPage extends StatefulWidget {
   const ChatsPage({super.key});
@@ -24,12 +21,12 @@ class ChatsPageState extends State<ChatsPage> {
   bool _sidebarCollapsed = false;
   String? _settingsForChatKey;
 
-  bool _isDemoBadgeActive(AIEngine engine) {
+  bool _isDemoBadgeActive(PaiosChatController engine) {
     if (!engine.isDemoMode) return false;
     return engine.modelInfo.isEmpty || engine.modelInfo["isDemoMode"] == true;
   }
 
-  String _modelVersionChipLabel(AIEngine engine) {
+  String _modelVersionChipLabel(PaiosChatController engine) {
     if (_isDemoBadgeActive(engine)) {
       return 'Demo • Nano Sim';
     }
@@ -68,7 +65,57 @@ class ChatsPageState extends State<ChatsPage> {
     return 0;
   }
 
-  Widget _buildEmptyDetailPane(BuildContext context, AIEngine engine) {
+  Widget _buildDisconnectedBanner(
+    BuildContext context,
+    PaiosChatController engine,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Material(
+      color: scheme.errorContainer,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                Icons.cloud_off_rounded,
+                size: 18,
+                color: scheme.onErrorContainer,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Disconnected from PAIOS — reopen PAIOS on your phone',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onErrorContainer,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  backgroundColor: scheme.error,
+                  foregroundColor: scheme.onError,
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => engine.reconnectRemote(),
+                child: const Text('Reconnect'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyDetailPane(
+    BuildContext context,
+    PaiosChatController engine,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -194,7 +241,7 @@ class ChatsPageState extends State<ChatsPage> {
 
   Widget _buildMasterPane(
     BuildContext context,
-    AIEngine engine, {
+    PaiosChatController engine, {
     required bool isSplit,
     required bool hasActiveChat,
     required VoidCallback openDetail,
@@ -211,42 +258,54 @@ class ChatsPageState extends State<ChatsPage> {
               : rawName);
       final bool isSelectedCard =
           isSplit && hasActiveChat && engine.currentChat == key;
+      final String cardSubtitle = (engine.isLoading && engine.currentChat == key)
+          ? engine.dict
+              .value("generating_hint")
+              .replaceAll(
+                "%seconds%",
+                ((engine.responseGenerationTimeMs ?? 10) / 1000)
+                    .toStringAsFixed(2),
+              )
+              .replaceAll(
+                "%tokens%",
+                (engine.responseTokenCount ?? 0).toString(),
+              )
+              .replaceAll(
+                "%tokenspersec%",
+                ((engine.responseTokenCount ?? 0) /
+                        ((engine.responseGenerationTimeMs ?? 10) / 1000))
+                    .toStringAsFixed(2),
+              )
+          : "${engine.dict.value("updated")} ${formatTimeAgo(chat["updated"], engine.dict)}, ${engine.dict.value("messages")}: ${_chatMessageCount(chat)}";
+      final VoidCallback cardAction =
+          (engine.isLoading && engine.currentChat != key)
+              ? () {}
+              : () async {
+                  if (engine.currentChat != key) {
+                    await engine.selectChat(key);
+                  }
+                  if (!mounted) return;
+                  setState(() {
+                    _isChatOpen = true;
+                    _settingsForChatKey = null;
+                  });
+                  openDetail();
+                };
+
+      if (!supportsNativeSettingsPages) {
+        return CardContents.tap(
+          title: displayTitle,
+          subtitle: cardSubtitle,
+          selected: isSelectedCard,
+          action: cardAction,
+        );
+      }
 
       return CardContents.doubleTap(
         title: displayTitle,
-        subtitle: (engine.isLoading && engine.currentChat == key)
-            ? engine.dict
-                .value("generating_hint")
-                .replaceAll(
-                  "%seconds%",
-                  ((engine.response.generationTimeMs ?? 10) / 1000)
-                      .toStringAsFixed(2),
-                )
-                .replaceAll(
-                  "%tokens%",
-                  (engine.response.tokenCount ?? 0).toString(),
-                )
-                .replaceAll(
-                  "%tokenspersec%",
-                  ((engine.response.tokenCount?.toInt() ?? 0) /
-                          ((engine.response.generationTimeMs ?? 10) / 1000))
-                      .toStringAsFixed(2),
-                )
-            : "${engine.dict.value("updated")} ${formatTimeAgo(chat["updated"], engine.dict)}, ${engine.dict.value("messages")}: ${_chatMessageCount(chat)}",
+        subtitle: cardSubtitle,
         selected: isSelectedCard,
-        action: (engine.isLoading && engine.currentChat != key)
-            ? () {}
-            : () async {
-                if (engine.currentChat != key) {
-                  await engine.selectChat(key);
-                }
-                if (!mounted) return;
-                setState(() {
-                  _isChatOpen = true;
-                  _settingsForChatKey = null;
-                });
-                openDetail();
-              },
+        action: cardAction,
         icon: Icons.tune_rounded,
         secondAction: (engine.isLoading && engine.currentChat != key)
             ? () {}
@@ -270,20 +329,7 @@ class ChatsPageState extends State<ChatsPage> {
                 engine.contextSize = 0;
                 engine.context = jsonDecode(chat["history"]);
                 engine.currentChat = key;
-                showModalBottomSheet<void>(
-                  context: context,
-                  barrierLabel: chat["name"],
-                  isScrollControlled: true,
-                  enableDrag: true,
-                  useSafeArea: true,
-                  showDragHandle: true,
-                  builder: (BuildContext topContext) {
-                    return const FractionallySizedBox(
-                      heightFactor: 0.85,
-                      child: ChatSettingsPage(),
-                    );
-                  },
-                );
+                await showChatSettingsSheet(context);
               },
       );
     }
@@ -359,21 +405,96 @@ class ChatsPageState extends State<ChatsPage> {
                 Flexible(
                   child: Padding(
                     padding: const EdgeInsets.only(left: 10),
-                    child: ActionChip(
-                      tooltip: engine.dict.value("model_selector_title"),
-                      onPressed: engine.isSwitchingModelConfig
-                          ? null
-                          : () {
-                              showModelSelectorDialog(
-                                context,
-                                engine,
-                                showModelSettingsLink: true,
-                              );
-                            },
-                      label: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
+                    child: supportsNativeSettingsPages
+                        ? ActionChip(
+                            tooltip: engine.dict.value("model_selector_title"),
+                            onPressed: engine.isSwitchingModelConfig
+                                ? null
+                                : () {
+                                    openModelSelectorModal(context, engine);
+                                  },
+                            label: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        if (_isDemoBadgeActive(engine))
+                                          WidgetSpan(
+                                            alignment:
+                                                PlaceholderAlignment.middle,
+                                            child: Padding(
+                                              padding: const EdgeInsets.only(
+                                                  right: 4),
+                                              child: Icon(
+                                                Icons.science_rounded,
+                                                size: 14,
+                                                color:
+                                                    scheme.onTertiaryContainer,
+                                              ),
+                                            ),
+                                          ),
+                                        TextSpan(
+                                          text: _modelVersionChipLabel(engine),
+                                        ),
+                                      ],
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: _isDemoBadgeActive(engine)
+                                        ? TextStyle(
+                                            color: scheme.onTertiaryContainer,
+                                            fontWeight: FontWeight.w600,
+                                          )
+                                        : null,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                if (engine.isSwitchingModelConfig)
+                                  const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                else
+                                  Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 16,
+                                    color: _isDemoBadgeActive(engine)
+                                        ? scheme.onTertiaryContainer
+                                        : null,
+                                  ),
+                              ],
+                            ),
+                            labelPadding:
+                                const EdgeInsets.symmetric(horizontal: 5),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: _isDemoBadgeActive(engine)
+                                ? scheme.tertiaryContainer
+                                : scheme.onPrimaryFixed,
+                            surfaceTintColor: Colors.transparent,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: const BorderSide(color: Colors.transparent),
+                            ),
+                          )
+                        : Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _isDemoBadgeActive(engine)
+                                  ? scheme.tertiaryContainer
+                                  : scheme.onPrimaryFixed,
+                              borderRadius: BorderRadius.circular(20),
+                            ),
                             child: Text.rich(
                               TextSpan(
                                 children: [
@@ -397,81 +518,40 @@ class ChatsPageState extends State<ChatsPage> {
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: _isDemoBadgeActive(engine)
-                                  ? TextStyle(
-                                      color: scheme.onTertiaryContainer,
-                                      fontWeight: FontWeight.w600,
-                                    )
-                                  : null,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelMedium
+                                  ?.copyWith(
+                                    color: _isDemoBadgeActive(engine)
+                                        ? scheme.onTertiaryContainer
+                                        : null,
+                                    fontWeight: _isDemoBadgeActive(engine)
+                                        ? FontWeight.w600
+                                        : null,
+                                  ),
                             ),
                           ),
-                          const SizedBox(width: 2),
-                          if (engine.isSwitchingModelConfig)
-                            const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                              ),
-                            )
-                          else
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 16,
-                              color: _isDemoBadgeActive(engine)
-                                  ? scheme.onTertiaryContainer
-                                  : null,
-                            ),
-                        ],
-                      ),
-                      labelPadding: const EdgeInsets.symmetric(horizontal: 5),
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      backgroundColor: _isDemoBadgeActive(engine)
-                          ? scheme.tertiaryContainer
-                          : scheme.onPrimaryFixed,
-                      surfaceTintColor: Colors.transparent,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                        side: const BorderSide(color: Colors.transparent),
-                      ),
-                    ),
                   ),
                 ),
               ],
             ),
             actions: [
-              IconButton(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const ArchivedChatsPage(),
-                      settings: const RouteSettings(name: 'ArchivedChatsPage'),
-                    ),
-                  );
-                },
-                tooltip: engine.dict.value("archived_chats"),
-                icon: Badge(
-                  isLabelVisible: archivedChatKeys.isNotEmpty,
-                  label: Text(archivedChatKeys.length.toString()),
-                  child: const Icon(Icons.archive_outlined),
+              if (supportsNativeSettingsPages) ...[
+                IconButton(
+                  onPressed: () => openArchivedChatsPage(context),
+                  tooltip: engine.dict.value("archived_chats"),
+                  icon: Badge(
+                    isLabelVisible: archivedChatKeys.isNotEmpty,
+                    label: Text(archivedChatKeys.length.toString()),
+                    child: const Icon(Icons.archive_outlined),
+                  ),
                 ),
-              ),
-              IconButton(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const SettingsPage(),
-                      settings: const RouteSettings(name: 'SettingsPage'),
-                    ),
-                  );
-                },
-                tooltip: engine.dict.value("settings"),
-                icon: const Icon(Icons.settings_rounded),
-              ),
+                IconButton(
+                  onPressed: () => openSettingsPage(context),
+                  tooltip: engine.dict.value("settings"),
+                  icon: const Icon(Icons.settings_rounded),
+                ),
+              ],
             ],
             pinned: true,
           ),
@@ -505,17 +585,17 @@ class ChatsPageState extends State<ChatsPage> {
                             .value("generating_hint")
                             .replaceAll(
                               "%seconds%",
-                              ((engine.response.generationTimeMs ?? 10) / 1000)
+                              ((engine.responseGenerationTimeMs ?? 10) / 1000)
                                   .toStringAsFixed(2),
                             )
                             .replaceAll(
                               "%tokens%",
-                              (engine.response.tokenCount ?? 0).toString(),
+                              (engine.responseTokenCount ?? 0).toString(),
                             )
                             .replaceAll(
                               "%tokenspersec%",
-                              ((engine.response.tokenCount?.toInt() ?? 0) /
-                                      ((engine.response.generationTimeMs ??
+                              ((engine.responseTokenCount ?? 0) /
+                                      ((engine.responseGenerationTimeMs ??
                                               10) /
                                           1000))
                                   .toStringAsFixed(2),
@@ -654,108 +734,116 @@ class ChatsPageState extends State<ChatsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Consumer<AIEngine>(
-      builder: (context, engine, child) {
-        final bool hasEngineChat =
-            engine.currentChat != "0" && engine.chats.containsKey(engine.currentChat);
-        final bool hasValidSettingsChat = _settingsForChatKey != null &&
-            (_settingsForChatKey == "0" ||
-                engine.chats.containsKey(_settingsForChatKey));
-        final String? activeSettingsKey =
-            hasValidSettingsChat ? _settingsForChatKey : null;
-        final bool hasActiveChat =
-            _isChatOpen || hasEngineChat || activeSettingsKey != null;
-        final Object detailKey = activeSettingsKey != null
-            ? ValueKey<String>('chat_settings_$activeSettingsKey')
-            : ValueKey<String>(
-                engine.currentChat != "0" ? engine.currentChat : '__new_chat__',
-              );
+    final engine = watchChatController(context);
+    final bool hasEngineChat =
+        engine.currentChat != "0" && engine.chats.containsKey(engine.currentChat);
+    final bool hasValidSettingsChat = supportsNativeSettingsPages &&
+        _settingsForChatKey != null &&
+        (_settingsForChatKey == "0" ||
+            engine.chats.containsKey(_settingsForChatKey));
+    final String? activeSettingsKey =
+        hasValidSettingsChat ? _settingsForChatKey : null;
+    final bool hasActiveChat =
+        _isChatOpen || hasEngineChat || activeSettingsKey != null;
+    final Object detailKey = activeSettingsKey != null
+        ? ValueKey<String>('chat_settings_$activeSettingsKey')
+        : ValueKey<String>(
+            engine.currentChat != "0" ? engine.currentChat : '__new_chat__',
+          );
 
-        return Material(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          child: M3xAdaptiveMasterDetail(
-            hasSelection: hasActiveChat,
-            detailKey: detailKey,
-            masterCollapsed: _sidebarCollapsed,
-            onDetailClosed: () {
-              if (!mounted) return;
-              setState(() {
-                _isChatOpen = false;
-                _settingsForChatKey = null;
-              });
-              if (!engine.isLoading &&
-                  !engine.isGenerating &&
-                  !engine.isContinuing) {
-                engine.currentChat = "0";
-                engine.context.clear();
-                engine.contextSize = 0;
-              }
-            },
-            masterBuilder: (context, isSplit, openDetail) => _buildMasterPane(
-              context,
-              engine,
-              isSplit: isSplit,
-              hasActiveChat: hasActiveChat,
-              openDetail: openDetail,
-            ),
-            detailBuilder: (context, isSplit, closeDetail) {
-              if (isSplit && activeSettingsKey != null) {
-                return ChatSettingsPage(
-                  chatId: activeSettingsKey,
-                  embedded: true,
+    return Material(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Column(
+        children: [
+          if (engine.isRemoteDisconnected)
+            _buildDisconnectedBanner(context, engine),
+          Expanded(
+            child: M3xAdaptiveMasterDetail(
+              hasSelection: hasActiveChat,
+              detailKey: detailKey,
+              masterCollapsed: _sidebarCollapsed,
+              onDetailClosed: () {
+                if (!mounted) return;
+                setState(() {
+                  _isChatOpen = false;
+                  _settingsForChatKey = null;
+                });
+                if (!engine.isLoading &&
+                    !engine.isGenerating &&
+                    !engine.isContinuing) {
+                  engine.currentChat = "0";
+                  engine.context.clear();
+                  engine.contextSize = 0;
+                }
+              },
+              masterBuilder: (context, isSplit, openDetail) => _buildMasterPane(
+                context,
+                engine,
+                isSplit: isSplit,
+                hasActiveChat: hasActiveChat,
+                openDetail: openDetail,
+              ),
+              detailBuilder: (context, isSplit, closeDetail) {
+                if (isSplit &&
+                    activeSettingsKey != null &&
+                    supportsNativeSettingsPages) {
+                  return buildChatSettingsView(
+                    embedded: true,
+                    onClose: () {
+                      if (!mounted) return;
+                      setState(() {
+                        _settingsForChatKey = null;
+                        if (engine.currentChat != "0" &&
+                            !engine.chats.containsKey(engine.currentChat)) {
+                          _isChatOpen = false;
+                          engine.currentChat = "0";
+                          engine.context.clear();
+                          engine.contextSize = 0;
+                        }
+                      });
+                    },
+                  );
+                }
+                return ChatPage(
+                  embedded: isSplit,
                   onClose: () {
-                    if (!mounted) return;
                     setState(() {
+                      _isChatOpen = false;
                       _settingsForChatKey = null;
-                      if (engine.currentChat != "0" &&
-                          !engine.chats.containsKey(engine.currentChat)) {
-                        _isChatOpen = false;
-                        engine.currentChat = "0";
-                        engine.context.clear();
-                        engine.contextSize = 0;
-                      }
                     });
+                    if (!engine.isLoading &&
+                        !engine.isGenerating &&
+                        !engine.isContinuing) {
+                      engine.currentChat = "0";
+                      engine.context.clear();
+                      engine.contextSize = 0;
+                    }
+                    closeDetail();
                   },
+                  isSidebarCollapsed: _sidebarCollapsed,
+                  onToggleSidebar: isSplit
+                      ? () =>
+                          setState(() => _sidebarCollapsed = !_sidebarCollapsed)
+                      : null,
+                  onOpenChatSettings: (isSplit && supportsNativeSettingsPages)
+                      ? () {
+                          final targetKey = engine.currentChat;
+                          engine.chats[targetKey] =
+                              engine.chats[targetKey] ?? {};
+                          setState(() {
+                            _isChatOpen = true;
+                            _settingsForChatKey = targetKey;
+                          });
+                        }
+                      : null,
                 );
-              }
-              return ChatPage(
-                embedded: isSplit,
-                onClose: () {
-                  setState(() {
-                    _isChatOpen = false;
-                    _settingsForChatKey = null;
-                  });
-                  if (!engine.isLoading &&
-                      !engine.isGenerating &&
-                      !engine.isContinuing) {
-                    engine.currentChat = "0";
-                    engine.context.clear();
-                    engine.contextSize = 0;
-                  }
-                  closeDetail();
-                },
-                isSidebarCollapsed: _sidebarCollapsed,
-                onToggleSidebar: isSplit
-                    ? () =>
-                        setState(() => _sidebarCollapsed = !_sidebarCollapsed)
-                    : null,
-                onOpenChatSettings: isSplit
-                    ? () {
-                        final targetKey = engine.currentChat;
-                        engine.chats[targetKey] = engine.chats[targetKey] ?? {};
-                        setState(() {
-                          _isChatOpen = true;
-                          _settingsForChatKey = targetKey;
-                        });
-                      }
-                    : null,
-              );
-            },
-            emptyDetailBuilder: (context) =>
-                _buildEmptyDetailPane(context, engine),
+              },
+              emptyDetailBuilder: (context) =>
+                  _buildEmptyDetailPane(context, engine),
+            ),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 }

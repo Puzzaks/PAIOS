@@ -2,7 +2,7 @@ name: geminilocal
 description: "Local AI, on-device client"
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.9.0+26121706
+version: 1.9.0+26121707
 
 environment:
   sdk: ^3.9.2
@@ -74,6 +74,7 @@ flutter:
     - assets/docs/docs_manifest.json
     - assets/web_ui/
     - assets/web_ui/assets/
+    - assets/web_ui/assets/assets/translations/
     - assets/web_ui/assets/fonts/
     - assets/web_ui/assets/fonts/fallback/
     - assets/web_ui/assets/shaders/

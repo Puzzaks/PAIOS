@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
@@ -263,7 +263,10 @@ class Dictionary {
     }
     String rawLocale = "en";
     try {
-      rawLocale = overridePlatformLocale ?? Platform.localeName;
+      rawLocale = overridePlatformLocale ??
+          ui.PlatformDispatcher.instance.locale
+              .toLanguageTag()
+              .replaceAll('-', '_');
     } catch (_) {}
     final Iterable<String> supportedIds = languages.isNotEmpty
         ? languages

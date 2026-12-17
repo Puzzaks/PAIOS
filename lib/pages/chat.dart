@@ -1,15 +1,11 @@
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:geminilocal/pages/settings.dart';
-import 'package:geminilocal/pages/settings/chat.dart';
-import 'package:geminilocal/pages/settings/logs.dart';
-import 'package:provider/provider.dart';
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
+import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
+    if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
 import 'package:m3x_ui/m3x_ui.dart'
     show M3xAdaptiveContentFrame, MotionBlurContainer;
-import '../engine.dart';
 import 'support/elements.dart';
 
 class ChatPage extends StatefulWidget {
@@ -37,7 +33,9 @@ class ChatPageState extends State<ChatPage> {
   late final FocusNode _promptFocusNode;
 
   bool get _isDesktopPlatform =>
-      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
 
   @override
   void initState() {
@@ -61,7 +59,7 @@ class ChatPageState extends State<ChatPage> {
     if (HardwareKeyboard.instance.isShiftPressed) {
       return KeyEventResult.ignored;
     }
-    final engine = Provider.of<AIEngine>(context, listen: false);
+    final engine = readChatController(context);
     final bool busy = engine.isLoading || engine.isContinuing;
     final bool unavailable = !engine.isAiCoreAvailable && !engine.isDemoMode;
     if (busy || unavailable) {
@@ -75,7 +73,7 @@ class ChatPageState extends State<ChatPage> {
     return KeyEventResult.handled;
   }
 
-  void _cleanupDraftOnExit(AIEngine engine) {
+  void _cleanupDraftOnExit(PaiosChatController engine) {
     if (!engine.isLoading && !engine.isGenerating && !engine.isContinuing) {
       engine.prompt.clear();
       engine.pendingImageBytes = null;
@@ -85,7 +83,7 @@ class ChatPageState extends State<ChatPage> {
 
   Widget _buildVoiceStatusPill(
     BuildContext context,
-    AIEngine engine,
+    PaiosChatController engine,
     ColorScheme scheme,
     TextTheme textTheme,
     bool isCompactHeight,
@@ -218,7 +216,10 @@ class ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget? _buildAppBarLeading(BuildContext context, AIEngine engine) {
+  Widget? _buildAppBarLeading(
+    BuildContext context,
+    PaiosChatController engine,
+  ) {
     if (widget.embedded) {
       if (widget.onToggleSidebar == null) return null;
       return Padding(
@@ -266,23 +267,23 @@ class ChatPageState extends State<ChatPage> {
     final Widget pageContent = LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool isCompactHeight = constraints.maxHeight < 540;
-        return Consumer<AIEngine>(builder: (context, engine, child) {
-          final scheme = Theme.of(context).colorScheme;
-          final textTheme = Theme.of(context).textTheme;
-          final statusStr = engine.modelInfo["status"]?.toString().toLowerCase();
-          final availableVal = engine.modelInfo["available"];
-          final statusCodeVal = engine.modelInfo["statusCode"];
-          final bool modelReportedUnavailable = engine.modelInfo.isNotEmpty &&
-              (statusStr == "unavailable" ||
-                  availableVal == false ||
-                  availableVal?.toString().toLowerCase() == "false" ||
-                  statusCodeVal == 0 ||
-                  statusCodeVal?.toString() == "0");
-          final bool aiCoreUnavailable =
-              !engine.isAiCoreAvailable || modelReportedUnavailable;
-          final bool showStatusBanner = aiCoreUnavailable || engine.isError;
+        final engine = watchChatController(context);
+        final scheme = Theme.of(context).colorScheme;
+        final textTheme = Theme.of(context).textTheme;
+        final statusStr = engine.modelInfo["status"]?.toString().toLowerCase();
+        final availableVal = engine.modelInfo["available"];
+        final statusCodeVal = engine.modelInfo["statusCode"];
+        final bool modelReportedUnavailable = engine.modelInfo.isNotEmpty &&
+            (statusStr == "unavailable" ||
+                availableVal == false ||
+                availableVal?.toString().toLowerCase() == "false" ||
+                statusCodeVal == 0 ||
+                statusCodeVal?.toString() == "0");
+        final bool aiCoreUnavailable =
+            !engine.isAiCoreAvailable || modelReportedUnavailable;
+        final bool showStatusBanner = aiCoreUnavailable || engine.isError;
 
-          return Scaffold(
+        return Scaffold(
             backgroundColor: widget.embedded ? Colors.transparent : null,
             appBar: AppBar(
               scrolledUnderElevation: 0,
@@ -346,7 +347,8 @@ class ChatPageState extends State<ChatPage> {
                 ],
               ),
               actions: [
-                if (engine.currentChat != "testing")
+                if (supportsNativeSettingsPages &&
+                    engine.currentChat != "testing")
                   IconButton(
                     key: const ValueKey<String>('chat_settings_btn'),
                     icon: const Icon(Icons.tune_rounded),
@@ -358,21 +360,7 @@ class ChatPageState extends State<ChatPage> {
                         widget.onOpenChatSettings!();
                         return;
                       }
-                      showModalBottomSheet<void>(
-                        context: context,
-                        barrierLabel:
-                            engine.chats[engine.currentChat]?["name"],
-                        isScrollControlled: true,
-                        enableDrag: true,
-                        useSafeArea: true,
-                        showDragHandle: true,
-                        builder: (BuildContext topContext) {
-                          return const FractionallySizedBox(
-                            heightFactor: 0.85,
-                            child: ChatSettingsPage(),
-                          );
-                        },
-                      );
+                      showChatSettingsSheet(context);
                     },
                   ),
               ],
@@ -515,8 +503,7 @@ class ChatPageState extends State<ChatPage> {
                                                         lastUser:
                                                             engine.lastPrompt,
                                                         pendingUserImagePath:
-                                                            engine.chatData
-                                                                .lastImagePath,
+                                                            engine.lastImagePath,
                                                         dict: engine.dict,
                                                         isLoading:
                                                             engine.isLoading,
@@ -823,70 +810,51 @@ class ChatPageState extends State<ChatPage> {
                                                   engine.checkEngine();
                                                 },
                                               ),
-                                              TextButton.icon(
-                                                style: TextButton.styleFrom(
-                                                  foregroundColor:
-                                                      scheme.onErrorContainer,
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  tapTargetSize:
-                                                      MaterialTapTargetSize
-                                                          .shrinkWrap,
-                                                ),
-                                                icon: const Icon(
-                                                  Icons.bug_report_outlined,
-                                                  size: 18,
-                                                ),
-                                                label: Text(
-                                                  engine.dict.value(
-                                                    "btn_open_diagnostics",
+                                              if (supportsNativeSettingsPages) ...[
+                                                TextButton.icon(
+                                                  style: TextButton.styleFrom(
+                                                    foregroundColor:
+                                                        scheme.onErrorContainer,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
                                                   ),
-                                                ),
-                                                onPressed: () {
-                                                  Navigator.push(
-                                                    context,
-                                                    MaterialPageRoute(
-                                                      builder: (context) =>
-                                                          const LogsPage(),
-                                                      settings:
-                                                          const RouteSettings(
-                                                        name: 'LogsPage',
-                                                      ),
+                                                  icon: const Icon(
+                                                    Icons.bug_report_outlined,
+                                                    size: 18,
+                                                  ),
+                                                  label: Text(
+                                                    engine.dict.value(
+                                                      "btn_open_diagnostics",
                                                     ),
-                                                  );
-                                                },
-                                              ),
-                                              TextButton.icon(
-                                                style: TextButton.styleFrom(
-                                                  foregroundColor:
-                                                      scheme.onErrorContainer,
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  tapTargetSize:
-                                                      MaterialTapTargetSize
-                                                          .shrinkWrap,
+                                                  ),
+                                                  onPressed: () =>
+                                                      openLogsPage(context),
                                                 ),
-                                                icon: const Icon(
-                                                  Icons.settings_outlined,
-                                                  size: 18,
+                                                TextButton.icon(
+                                                  style: TextButton.styleFrom(
+                                                    foregroundColor:
+                                                        scheme.onErrorContainer,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                  icon: const Icon(
+                                                    Icons.settings_outlined,
+                                                    size: 18,
+                                                  ),
+                                                  label: Text(
+                                                    engine.dict
+                                                        .value("settings"),
+                                                  ),
+                                                  onPressed: () =>
+                                                      openSettingsPage(context),
                                                 ),
-                                                label: Text(
-                                                  engine.dict.value("settings"),
-                                                ),
-                                                onPressed: () {
-                                                  Navigator.push(
-                                                    context,
-                                                    MaterialPageRoute(
-                                                      builder: (context) =>
-                                                          const SettingsPage(),
-                                                      settings:
-                                                          const RouteSettings(
-                                                        name: 'SettingsPage',
-                                                      ),
-                                                    ),
-                                                  );
-                                                },
-                                              ),
+                                              ],
                                             ],
                                           ),
                                         ],
@@ -940,21 +908,24 @@ class ChatPageState extends State<ChatPage> {
                                     engine.isContinuing,
                                 decoration: InputDecoration(
                                   isDense: true,
-                                  prefixIcon: IconButton(
-                                    icon: const Icon(
-                                      Icons.add_photo_alternate_outlined,
-                                      size: 24,
-                                    ),
-                                    tooltip: engine.dict.value("attach_image"),
-                                    onPressed: (aiCoreUnavailable ||
-                                            engine.isLoading ||
-                                            engine.isContinuing)
-                                        ? null
-                                        : () {
-                                            HapticFeedback.lightImpact();
-                                            engine.pickImageAttachment();
-                                          },
-                                  ),
+                                  prefixIcon: supportsNativeSettingsPages
+                                      ? IconButton(
+                                          icon: const Icon(
+                                            Icons.add_photo_alternate_outlined,
+                                            size: 24,
+                                          ),
+                                          tooltip:
+                                              engine.dict.value("attach_image"),
+                                          onPressed: (aiCoreUnavailable ||
+                                                  engine.isLoading ||
+                                                  engine.isContinuing)
+                                              ? null
+                                              : () {
+                                                  HapticFeedback.lightImpact();
+                                                  engine.pickImageAttachment();
+                                                },
+                                        )
+                                      : null,
                                   suffixIcon: (engine.isLoading ||
                                           engine.isContinuing)
                                       ? IconButton(
@@ -1060,8 +1031,8 @@ class ChatPageState extends State<ChatPage> {
                                           .replaceAll(
                                             "%seconds%",
                                             ((engine.cumulativeGenerationMs +
-                                                        (engine.response
-                                                                .generationTimeMs ??
+                                                        (engine
+                                                                .responseGenerationTimeMs ??
                                                             0)) /
                                                     1000)
                                                 .toStringAsFixed(2),
@@ -1069,26 +1040,25 @@ class ChatPageState extends State<ChatPage> {
                                           .replaceAll(
                                             "%tokens%",
                                             (engine.cumulativeTokenCount +
-                                                    (engine.response.tokenCount
-                                                            ?.toInt() ??
+                                                    (engine
+                                                            .responseTokenCount ??
                                                         0))
                                                 .toString(),
                                           )
                                           .replaceAll(
                                             "%tokenspersec%",
                                             engine.cumulativeGenerationMs +
-                                                        (engine.response
-                                                                .generationTimeMs ??
+                                                        (engine
+                                                                .responseGenerationTimeMs ??
                                                             0) >
                                                     0
                                                 ? ((engine.cumulativeTokenCount +
-                                                            (engine.response
-                                                                    .tokenCount
-                                                                    ?.toInt() ??
+                                                            (engine
+                                                                    .responseTokenCount ??
                                                                 0)) /
                                                         ((engine.cumulativeGenerationMs +
-                                                                (engine.response
-                                                                        .generationTimeMs ??
+                                                                (engine
+                                                                        .responseGenerationTimeMs ??
                                                                     0)) /
                                                             1000))
                                                     .toStringAsFixed(2)
@@ -1101,8 +1071,8 @@ class ChatPageState extends State<ChatPage> {
                                               .replaceAll(
                                                 "%seconds%",
                                                 ((engine.cumulativeGenerationMs +
-                                                            (engine.response
-                                                                    .generationTimeMs ??
+                                                            (engine
+                                                                    .responseGenerationTimeMs ??
                                                                 0)) /
                                                         1000)
                                                     .toStringAsFixed(2),
@@ -1110,28 +1080,25 @@ class ChatPageState extends State<ChatPage> {
                                               .replaceAll(
                                                 "%tokens%",
                                                 (engine.cumulativeTokenCount +
-                                                        (engine.response
-                                                                .tokenCount
-                                                                ?.toInt() ??
+                                                        (engine
+                                                                .responseTokenCount ??
                                                             0))
                                                     .toString(),
                                               )
                                               .replaceAll(
                                                 "%tokenspersec%",
                                                 engine.cumulativeGenerationMs +
-                                                            (engine.response
-                                                                    .generationTimeMs ??
+                                                            (engine
+                                                                    .responseGenerationTimeMs ??
                                                                 0) >
                                                         0
                                                     ? ((engine.cumulativeTokenCount +
-                                                                (engine.response
-                                                                        .tokenCount
-                                                                        ?.toInt() ??
+                                                                (engine
+                                                                        .responseTokenCount ??
                                                                     0)) /
                                                             ((engine.cumulativeGenerationMs +
                                                                     (engine
-                                                                            .response
-                                                                            .generationTimeMs ??
+                                                                            .responseGenerationTimeMs ??
                                                                         0)) /
                                                                 1000))
                                                         .toStringAsFixed(2)
@@ -1151,7 +1118,6 @@ class ChatPageState extends State<ChatPage> {
               },
             ),
           );
-        });
       },
     );
 
@@ -1163,7 +1129,7 @@ class ChatPageState extends State<ChatPage> {
       canPop: true,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop || !mounted) return;
-        final engine = Provider.of<AIEngine>(context, listen: false);
+        final engine = readChatController(context);
         _cleanupDraftOnExit(engine);
       },
       child: pageContent,

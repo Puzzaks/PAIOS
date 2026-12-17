@@ -1,0 +1,119 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
+import 'package:geminilocal/engine.dart';
+import 'package:geminilocal/pages/archived_chats.dart';
+import 'package:geminilocal/pages/settings.dart';
+import 'package:geminilocal/pages/settings/chat.dart';
+import 'package:geminilocal/pages/settings/logs.dart';
+import 'package:geminilocal/pages/support/model_selector_dialog.dart';
+
+bool get supportsNativeSettingsPages => true;
+
+bool localFileExistsSync(String path) {
+  try {
+    return File(path).existsSync();
+  } catch (_) {
+    return false;
+  }
+}
+
+PaiosChatController watchChatController(BuildContext context) {
+  try {
+    return Provider.of<PaiosChatController>(context, listen: true);
+  } on ProviderNotFoundException {
+    return Provider.of<AIEngine>(context, listen: true);
+  }
+}
+
+PaiosChatController readChatController(BuildContext context) {
+  try {
+    return Provider.of<PaiosChatController>(context, listen: false);
+  } on ProviderNotFoundException {
+    return Provider.of<AIEngine>(context, listen: false);
+  }
+}
+
+PaiosChatController? maybeReadChatController(BuildContext context) {
+  try {
+    return Provider.of<PaiosChatController>(context, listen: false);
+  } on ProviderNotFoundException {
+    try {
+      return Provider.of<AIEngine>(context, listen: false);
+    } catch (_) {
+      return null;
+    }
+  } catch (_) {
+    return null;
+  }
+}
+
+Widget buildChatSettingsView({
+  required bool embedded,
+  VoidCallback? onClose,
+}) {
+  return ChatSettingsPage(
+    embedded: embedded,
+    onClose: onClose,
+  );
+}
+
+Future<void> showChatSettingsSheet(BuildContext context) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (BuildContext _) {
+      return const FractionallySizedBox(
+        heightFactor: 0.85,
+        child: ChatSettingsPage(),
+      );
+    },
+  );
+}
+
+void openSettingsPage(BuildContext context) {
+  Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (BuildContext _) => const SettingsPage(),
+      settings: const RouteSettings(name: 'SettingsPage'),
+    ),
+  );
+}
+
+void openArchivedChatsPage(BuildContext context) {
+  Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (BuildContext _) => const ArchivedChatsPage(),
+      settings: const RouteSettings(name: 'ArchivedChatsPage'),
+    ),
+  );
+}
+
+void openLogsPage(BuildContext context) {
+  Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (BuildContext _) => const LogsPage(),
+      settings: const RouteSettings(name: 'LogsPage'),
+    ),
+  );
+}
+
+Future<void> openModelSelectorModal(
+  BuildContext context,
+  PaiosChatController controller,
+) async {
+  if (controller is AIEngine) {
+    await showModelSelectorDialog(
+      context,
+      controller,
+      showModelSettingsLink: true,
+    );
+  }
+}
