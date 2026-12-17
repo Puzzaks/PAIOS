@@ -1437,4 +1437,68 @@ class PaiosModelHelperTest {
             PaiosModelHelper.stitchOverlayContinuation("1. PAIOS\n", "Assistant: 2. Alerts")
         )
     }
+
+    @Test
+    fun splitSystemInstructionForNativePrompt_keepsShortPlainPersonaInFirst() {
+        val shortInstruction = "You are PAIOS, a helpful on-device assistant developed by Puzzak."
+        val (nativeSystem, promptContext) = PaiosModelHelper.splitSystemInstructionForNativePrompt(shortInstruction)
+
+        assertEquals(shortInstruction, nativeSystem)
+        assertTrue(nativeSystem.split(Regex("""\s+""")).size <= PaiosModelHelper.MAX_SYSTEM_INSTRUCTION_WORDS)
+        assertEquals("", promptContext)
+    }
+
+    @Test
+    fun splitSystemInstructionForNativePrompt_separatesFullPaiosPromptIntoPersonaAndDynamicContext() {
+        val fullPaiosInstructions = """
+            ## [SYSTEM INSTRUCTIONS]
+            You are PAIOS, a private on-device AI assistant developed by Puzzak. Be accurate and concise.
+
+            ## [GUIDELINES]
+            - Always answer in the user's language.
+            - Prefer calling tools when live data is requested.
+
+            ### [AVAILABLE TOOLS]
+            - weather_forecast (app: "paios"): Fetch current weather
+              args: {location: string}
+
+            ### [CHAT HISTORY]
+            User: Hello
+            Assistant: Hi! How can I help you today?
+        """.trimIndent()
+
+        val (nativeSystem, promptContext) = PaiosModelHelper.splitSystemInstructionForNativePrompt(fullPaiosInstructions)
+
+        assertEquals(
+            "You are PAIOS, a private on-device AI assistant developed by Puzzak. Be accurate and concise.",
+            nativeSystem
+        )
+        assertTrue(nativeSystem.split(Regex("""\s+""")).size <= PaiosModelHelper.MAX_SYSTEM_INSTRUCTION_WORDS)
+        assertFalse(nativeSystem.contains("SYSTEM INSTRUCTIONS"))
+        assertFalse(nativeSystem.contains("GUIDELINES"))
+        assertFalse(nativeSystem.contains("AVAILABLE TOOLS"))
+        assertFalse(nativeSystem.contains("CHAT HISTORY"))
+
+        assertTrue(promptContext.startsWith("## [GUIDELINES]"))
+        assertTrue(promptContext.contains("### [AVAILABLE TOOLS]"))
+        assertTrue(promptContext.contains("weather_forecast"))
+        assertTrue(promptContext.contains("### [CHAT HISTORY]"))
+    }
+
+    @Test
+    fun splitSystemInstructionForNativePrompt_capsLongPersonaTo140WordsAndPreservesOverflow() {
+        val words = (1..200).map { "word$it" }
+        val longPersona = words.joinToString(" ")
+
+        val (nativeSystem, promptContext) = PaiosModelHelper.splitSystemInstructionForNativePrompt(longPersona)
+
+        val firstWords = nativeSystem.split(Regex("""\s+"""))
+        val secondWords = promptContext.split(Regex("""\s+"""))
+        assertEquals(140, firstWords.size)
+        assertEquals("word1", firstWords.first())
+        assertEquals("word140", firstWords.last())
+        assertEquals(60, secondWords.size)
+        assertEquals("word141", secondWords.first())
+        assertEquals("word200", secondWords.last())
+    }
 }
