@@ -313,6 +313,7 @@ void main() {
     });
 
     tearDown(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockStreamHandler(eventsChannel, null);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -367,6 +368,11 @@ void main() {
 
       final engine = AIEngine();
       addTearDown(engine.dispose);
+      engine.chats['test_chat'] = <String, dynamic>{
+        'name': 'Existing Test Chat',
+        'history': '[]',
+      };
+      engine.currentChat = 'test_chat';
       engine.isAvailable = true;
       engine.isInitialized = true;
       engine.modelInfo = {'version': 'nano-v4', 'isNanoV4': true};
@@ -466,6 +472,326 @@ void main() {
         expect(chunk.startsWith('Assistant'), isFalse);
       }
       expect(emitted.first, 'Hello');
+    });
+  });
+
+  group('Nano v4 1.9.1 stability regressions', () {
+    late Directory tempDir;
+    const localAiChannel = MethodChannel('flutter_local_ai');
+    const eventsChannel = EventChannel('flutter_local_ai_events');
+
+    bool? readEnableThinking(Object? arguments) {
+      if (arguments is Map) {
+        final payload = arguments['payload'];
+        if (payload is Map) {
+          final config = payload['config'];
+          if (config is Map && config['enableThinking'] is bool) {
+            return config['enableThinking'] as bool;
+          }
+        }
+      }
+      return null;
+    }
+
+    bool isTitleGenerationCall(Object? arguments) {
+      if (arguments is Map) {
+        final payload = arguments['payload'];
+        if (payload is Map) {
+          final prompt = payload['prompt'];
+          if (prompt is String &&
+              (prompt.contains('Create a short, 3-5 word title') ||
+                  prompt.contains('Generate a short'))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      tempDir = await Directory.systemTemp.createTemp('paios_nano_v4_191_');
+      Hive.init(tempDir.path);
+      await Hive.openBox('paios_storage');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(localAiChannel, (call) async {
+        if (call.method == 'initAiCore' ||
+            call.method == 'init' ||
+            call.method == 'getModelInfo') {
+          return {
+            'status': 'available',
+            'available': true,
+            'statusCode': 3,
+            'version': 'gemini-nano-v4-fast',
+            'isNanoV4': true,
+            'isThinkingModeAvailable': true,
+          };
+        }
+        return null;
+      });
+    });
+
+    tearDown(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockStreamHandler(eventsChannel, null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(localAiChannel, null);
+      if (Hive.isBoxOpen('paios_storage')) {
+        await Hive.box('paios_storage').close();
+      }
+      await Hive.deleteFromDisk();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('Thought-only empty turn retries with enableThinking: false', () async {
+      int round = 0;
+      final capturedEnableThinking = <bool?>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (arguments, events) {
+            if (isTitleGenerationCall(arguments)) {
+              scheduleMicrotask(() {
+                events.success({
+                  'status': 'Done',
+                  'reason': 'STOP',
+                  'response': {'text': 'Test Title', 'reason': 'STOP'},
+                });
+              });
+              return;
+            }
+            final r = round++;
+            capturedEnableThinking.add(readEnableThinking(arguments));
+            scheduleMicrotask(() {
+              if (r == 0) {
+                events.success({
+                  'status': 'Streaming',
+                  'thought': 'thinking...',
+                  'response': {'text': '', 'thought': 'thinking...'},
+                });
+                events.success({
+                  'status': 'Done',
+                  'reason': 'MAX_TOKENS',
+                  'thought': 'thinking...',
+                  'response': {'text': '', 'reason': 'MAX_TOKENS'},
+                });
+              } else {
+                events.success({
+                  'status': 'Streaming',
+                  'response': {'text': 'Hello there!', 'reason': 'STOP'},
+                });
+                events.success({
+                  'status': 'Done',
+                  'reason': 'STOP',
+                  'response': {'text': 'Hello there!', 'reason': 'STOP'},
+                });
+              }
+            });
+          },
+        ),
+      );
+
+      final engine = AIEngine();
+      addTearDown(engine.dispose);
+      engine.chats['test_chat'] = <String, dynamic>{
+        'name': 'Existing Test Chat',
+        'history': '[]',
+      };
+      engine.currentChat = 'test_chat';
+      engine.isAvailable = true;
+      engine.isInitialized = true;
+      engine.modelInfo = {
+        'version': 'gemini-nano-v4-fast',
+        'isNanoV4': true,
+        'isThinkingModeAvailable': true,
+      };
+      engine.prompt.text = 'hello';
+
+      await engine.generateStream();
+      for (int i = 0;
+          i < 160 &&
+              (engine.isLoading ||
+                  engine.isGenerating ||
+                  engine.isContinuing ||
+                  engine.context.length < 2);
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(round, 2);
+      expect(capturedEnableThinking, [true, false]);
+      expect(engine.isError, isFalse);
+      expect(engine.context.last['message'], 'Hello there!');
+    });
+
+    test('Tool synthesis ErrorCode 5 COMPUTE_ERROR retries with enableThinking: false and succeeds', () async {
+      int round = 0;
+      final capturedEnableThinking = <bool?>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (arguments, events) {
+            if (isTitleGenerationCall(arguments)) {
+              scheduleMicrotask(() {
+                events.success({
+                  'status': 'Done',
+                  'reason': 'STOP',
+                  'response': {'text': 'Test Title', 'reason': 'STOP'},
+                });
+              });
+              return;
+            }
+            final r = round++;
+            capturedEnableThinking.add(readEnableThinking(arguments));
+            scheduleMicrotask(() {
+              if (r == 0) {
+                const toolCallJson =
+                    '{"tool": "get_battery_status", "app": "paios", "args": {}}';
+                events.success({
+                  'status': 'Streaming',
+                  'response': {'text': toolCallJson, 'reason': 'STOP'},
+                });
+                events.success({
+                  'status': 'Done',
+                  'reason': 'STOP',
+                  'response': {'text': toolCallJson, 'reason': 'STOP'},
+                });
+              } else if (r == 1) {
+                events.success({
+                  'status': 'Error',
+                  'error':
+                      '[ErrorCode 5] AICore failed with error type 2-INFERENCE_ERROR and error code 5-COMPUTE_ERROR: Inference failed.',
+                });
+              } else {
+                const answer = 'Your battery is at 84% and charging.';
+                events.success({
+                  'status': 'Streaming',
+                  'response': {'text': answer, 'reason': 'STOP'},
+                });
+                events.success({
+                  'status': 'Done',
+                  'reason': 'STOP',
+                  'response': {'text': answer, 'reason': 'STOP'},
+                });
+              }
+            });
+          },
+        ),
+      );
+
+      final engine = AIEngine();
+      addTearDown(engine.dispose);
+      engine.chats['test_chat'] = <String, dynamic>{
+        'name': 'Existing Test Chat',
+        'history': '[]',
+      };
+      engine.currentChat = 'test_chat';
+      engine.isAvailable = true;
+      engine.isInitialized = true;
+      engine.modelInfo = {
+        'version': 'gemini-nano-v4-fast',
+        'isNanoV4': true,
+        'isThinkingModeAvailable': true,
+      };
+      await engine.setExtensionEnabled('paios.device', true);
+      engine.toolRegistry.register(
+        M3xTool(
+          name: 'get_battery_status',
+          app: 'paios',
+          description: 'Checks device battery status',
+          parameters: const {'type': 'object', 'properties': {}},
+          handler: (_) async => {
+            'level': 84,
+            'battery_level': '84%',
+            'charging': true,
+            'is_charging': true,
+            'status': 'Charging',
+          },
+        ),
+      );
+      engine.prompt.text = 'what battery level';
+
+      await engine.generateStream();
+      for (int i = 0;
+          i < 200 &&
+              (engine.isLoading ||
+                  engine.isGenerating ||
+                  engine.isContinuing ||
+                  !engine.context.any(
+                    (m) =>
+                        m['user'] == 'Gemini' &&
+                        (m['message']?.toString().contains('84%') ?? false),
+                  ));
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(round, 3);
+      expect(capturedEnableThinking.length, 3);
+      expect(capturedEnableThinking[1], isFalse);
+      expect(capturedEnableThinking[2], isFalse);
+      expect(engine.isError, isFalse);
+      expect(
+        engine.context.last['message'],
+        'Your battery is at 84% and charging.',
+      );
+    });
+
+    test('Terminal AICore error completes runLocalServerTurn immediately (no 3-minute hang)', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockStreamHandler(
+        eventsChannel,
+        MockStreamHandler.inline(
+          onListen: (arguments, events) {
+            scheduleMicrotask(() {
+              events.success({
+                'status': 'Error',
+                'error':
+                    '[ErrorCode 5] AICore failed with error type 2-INFERENCE_ERROR and error code 5-COMPUTE_ERROR: Inference failed.',
+              });
+            });
+          },
+        ),
+      );
+
+      final engine = AIEngine();
+      addTearDown(engine.dispose);
+      engine.chats['test_chat'] = <String, dynamic>{
+        'name': 'Existing Test Chat',
+        'history': '[]',
+      };
+      engine.currentChat = 'test_chat';
+      engine.isAvailable = true;
+      engine.isInitialized = true;
+      engine.modelInfo = {
+        'version': 'gemini-nano-v4-fast',
+        'isNanoV4': true,
+        'isThinkingModeAvailable': true,
+      };
+
+      final stopwatch = Stopwatch()..start();
+      final trace = await engine
+          .runLocalServerTurn(
+            userPrompt: 'hello',
+            sessionId: 'eval_terminal_error_test',
+            chatKey: '0',
+          )
+          .timeout(const Duration(seconds: 5));
+      stopwatch.stop();
+
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(trace.error, isNotNull);
+      expect(trace.error, isNotEmpty);
     });
   });
 }

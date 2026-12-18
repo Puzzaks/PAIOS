@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-PAIOS Local AI Server & Agent QA Terminal — 3-Run x 24-Scenario Benchmark Runner.
+PAIOS Local AI Server & Agent QA Terminal — 3-Run x 28-Scenario Benchmark Runner.
 
 Pure Python 3 stdlib evaluation suite for PAIOS (`http://127.0.0.1:11435`).
-Runs 24 comprehensive scenarios across 3 slightly varied prompt runs (72 runs by default)
-and deterministically grades:
+Runs 28 comprehensive scenarios (including Nano v4 pain-point regressions #25–#28)
+across 3 prompt runs and deterministically grades:
+  - Immediate AICore error surfacing (`event: error`, `paios_trace.error`, HTTP JSON errors)
   - Deleted second phrases / silent tail truncation (`deleted_tail_chars <= 15`)
   - Thread-loss identity resets (`"PAIOS: I am PAIOS"` inside non-identity answers)
   - Bare trailing list numbers (`\\n2.\\s*$`)
@@ -15,8 +16,10 @@ and deterministically grades:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -386,7 +389,149 @@ SCENARIOS: List[Dict[str, Any]] = [
         "allow_identity": True,
         "strict_prompt_hygiene": True,
     },
+    # 9. Nano v4 Pain-Point Regressions
+    {
+        "id": 25,
+        "category": "nano_v4_pain_points",
+        "name": "nano_v4_simple_hello",
+        "turns": [
+            ["hello"],
+            ["hello"],
+            ["hello"],
+        ],
+        "min_chars": 2,
+        "expect_zero_tools": True,
+        "allow_identity": True,
+    },
+    {
+        "id": 26,
+        "category": "nano_v4_pain_points",
+        "name": "nano_v4_cyrillic_ping",
+        "turns": [
+            ["вася связь"],
+            ["вася связь"],
+            ["вася связь"],
+        ],
+        "min_chars": 2,
+        "expect_zero_tools": True,
+        "allow_identity": True,
+    },
+    {
+        "id": 27,
+        "category": "nano_v4_pain_points",
+        "name": "nano_v4_battery_tool_synthesis",
+        "turns": [
+            ["what battery level"],
+            ["what battery level"],
+            ["what battery level"],
+        ],
+        "min_chars": 5,
+        "require_tool_name": "get_battery_status",
+        "expected_any_substrings_live": ["%", "battery", "charge", "charging", "level", "percent"],
+    },
+    {
+        "id": 28,
+        "category": "nano_v4_pain_points",
+        "name": "nano_v4_device_info_tool_synthesis",
+        "turns": [
+            ["what device am I using?"],
+            ["what device am I using?"],
+            ["what device am I using?"],
+        ],
+        "min_chars": 5,
+        "require_tool_name": "get_device_info",
+    },
 ]
+
+
+def _extract_error_message(obj: Any) -> Optional[str]:
+    """Extracts a human-readable error message from a trace, SSE payload, or HTTP error JSON."""
+    if obj is None:
+        return None
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        return stripped or None
+    if isinstance(obj, dict):
+        if "error" in obj and obj["error"]:
+            err = obj["error"]
+            if isinstance(err, str):
+                return err.strip() or None
+            if isinstance(err, dict):
+                code = str(err.get("code") or "").strip()
+                msg = str(err.get("message") or err.get("error") or "").strip()
+                if code and msg:
+                    return f"{code}: {msg}"
+                if msg:
+                    return msg
+                if code:
+                    return code
+                return json.dumps(err, ensure_ascii=False)
+        paios_trace = obj.get("paios_trace")
+        if isinstance(paios_trace, dict):
+            nested = _extract_error_message(paios_trace)
+            if nested:
+                return nested
+        msg = obj.get("message")
+        if isinstance(msg, str) and msg.strip():
+            return msg.strip()
+    return None
+
+
+def _classify_exception(exc: BaseException) -> Tuple[str, str]:
+    """Classifies network/HTTP exceptions into socket_timeout, connection_reset, or aicore_error."""
+    if isinstance(exc, urllib.error.HTTPError):
+        body_text = ""
+        try:
+            body_text = exc.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        if body_text:
+            try:
+                parsed = json.loads(body_text)
+                extracted = _extract_error_message(parsed)
+                if extracted:
+                    return "aicore_error", f"HTTP {exc.code} {extracted}"
+            except Exception:
+                pass
+            return "aicore_error", f"HTTP {exc.code}: {body_text[:200]}"
+        return "aicore_error", f"HTTP {exc.code}: {exc.reason}"
+
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "socket_timeout", str(exc) or "socket timed out"
+
+    if isinstance(
+        exc,
+        (
+            ConnectionResetError,
+            ConnectionAbortedError,
+            ConnectionRefusedError,
+            BrokenPipeError,
+            http.client.RemoteDisconnected,
+            http.client.IncompleteRead,
+        ),
+    ):
+        return "connection_reset", str(exc) or exc.__class__.__name__
+
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, BaseException):
+            kind, msg = _classify_exception(reason)
+            return kind, msg
+        reason_str = str(reason or exc)
+        lower = reason_str.lower()
+        if "timed out" in lower or "timeout" in lower:
+            return "socket_timeout", reason_str
+        if any(tok in lower for tok in ("reset", "refused", "aborted", "closed", "broken pipe")):
+            return "connection_reset", reason_str
+        return "connection_reset", reason_str
+
+    text = str(exc) or exc.__class__.__name__
+    lower = text.lower()
+    if "timed out" in lower or "timeout" in lower:
+        return "socket_timeout", text
+    if any(tok in lower for tok in ("reset", "refused", "aborted", "disconnected", "broken pipe")):
+        return "connection_reset", text
+    return "aicore_error", text
 
 
 def http_get_json(base_url: str, path: str, timeout: float = 15.0) -> Dict[str, Any]:
@@ -413,7 +558,176 @@ def http_post_json(
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
-        return json.loads(raw) if raw.strip() else {}
+        parsed = json.loads(raw) if raw.strip() else {}
+        if isinstance(parsed, dict):
+            nested_trace = parsed.get("paios_trace")
+            if isinstance(nested_trace, dict) and "committed_text" not in parsed:
+                merged = dict(nested_trace)
+                top_err = _extract_error_message(parsed)
+                if top_err and not merged.get("error"):
+                    merged["error"] = top_err
+                parsed = merged
+            err_msg = _extract_error_message(parsed)
+            if err_msg:
+                parsed["error"] = err_msg
+                parsed.setdefault("error_kind", "aicore_error")
+        return parsed
+
+
+def http_post_eval(
+    base_url: str,
+    payload: Dict[str, Any],
+    timeout: float = 180.0,
+) -> Dict[str, Any]:
+    """Posts to /paios/v1/eval and reads SSE frames (or JSON), stopping immediately on error."""
+    if not payload.get("stream_events"):
+        return http_post_json(base_url, "/paios/v1/eval", payload, timeout=timeout)
+
+    url = f"{base_url.rstrip('/')}/paios/v1/eval"
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "text/event-stream, application/json",
+        },
+        method="POST",
+    )
+
+    fallback_trace: Dict[str, Any] = {
+        "prompt": payload.get("prompt", ""),
+        "session_id": payload.get("session_id", ""),
+        "committed_text": "",
+        "raw_untrimmed_text": "",
+        "deleted_tail_chars": 0,
+        "deleted_tail_text": "",
+        "thought_process": "",
+        "tool_calls": [],
+        "error": None,
+    }
+    final_trace: Optional[Dict[str, Any]] = None
+
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        content_type = (resp.headers.get("Content-Type") or "").lower()
+        if "text/event-stream" not in content_type:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+            if isinstance(parsed, dict):
+                err_msg = _extract_error_message(parsed)
+                if err_msg:
+                    parsed["error"] = err_msg
+                    parsed.setdefault("error_kind", "aicore_error")
+                return parsed
+            return fallback_trace
+
+        current_event = "message"
+        data_lines: List[str] = []
+
+        def _dispatch_frame(ev_name: str, raw_data: str) -> bool:
+            """Processes one SSE frame. Returns True if caller should stop reading immediately."""
+            nonlocal final_trace
+            data_str = raw_data.strip()
+            if not data_str:
+                return False
+            if data_str == "[DONE]":
+                return True
+
+            try:
+                parsed = json.loads(data_str)
+            except Exception:
+                if ev_name == "error":
+                    target = final_trace if final_trace is not None else fallback_trace
+                    target["error"] = data_str
+                    target["error_kind"] = "aicore_error"
+                    final_trace = target
+                    return True
+                return False
+
+            if ev_name == "error":
+                err_msg = _extract_error_message(parsed) or data_str
+                target = final_trace if final_trace is not None else fallback_trace
+                target["error"] = err_msg
+                target["error_kind"] = "aicore_error"
+                final_trace = target
+                return True
+
+            if isinstance(parsed, dict):
+                if ev_name in ("result", "done"):
+                    candidate = (
+                        dict(parsed["paios_trace"])
+                        if isinstance(parsed.get("paios_trace"), dict)
+                        else dict(parsed)
+                    )
+                    err_msg = _extract_error_message(parsed) or _extract_error_message(candidate)
+                    if err_msg:
+                        candidate["error"] = err_msg
+                        candidate["error_kind"] = "aicore_error"
+                        final_trace = candidate
+                        return True
+                    final_trace = candidate
+                    return False
+
+                if ev_name == "chunk":
+                    text = parsed.get("text")
+                    if isinstance(text, str):
+                        fallback_trace["committed_text"] = text
+                        fallback_trace["raw_untrimmed_text"] = text
+                elif ev_name == "thought":
+                    thought = parsed.get("thought")
+                    if isinstance(thought, str):
+                        fallback_trace["thought_process"] = thought
+                elif ev_name == "tool_result":
+                    fallback_trace["tool_calls"].append(parsed)
+                else:
+                    # Handle unnamed data frames carrying paios_trace or error
+                    if isinstance(parsed.get("paios_trace"), dict):
+                        candidate = dict(parsed["paios_trace"])
+                        err_msg = _extract_error_message(parsed) or _extract_error_message(candidate)
+                        if err_msg:
+                            candidate["error"] = err_msg
+                            candidate["error_kind"] = "aicore_error"
+                            final_trace = candidate
+                            return True
+                        final_trace = candidate
+                    elif parsed.get("error"):
+                        err_msg = _extract_error_message(parsed)
+                        if err_msg:
+                            target = final_trace if final_trace is not None else fallback_trace
+                            target["error"] = err_msg
+                            target["error_kind"] = "aicore_error"
+                            final_trace = target
+                            return True
+            return False
+
+        while True:
+            raw_line = resp.readline()
+            if not raw_line:
+                if data_lines:
+                    _dispatch_frame(current_event, "\n".join(data_lines))
+                break
+            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line == "":
+                if data_lines:
+                    should_stop = _dispatch_frame(current_event, "\n".join(data_lines))
+                    data_lines = []
+                    current_event = "message"
+                    if should_stop:
+                        break
+                else:
+                    current_event = "message"
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                current_event = line[6:].strip() or "message"
+            elif line.startswith("data:"):
+                payload_piece = line[5:].lstrip()
+                data_lines.append(payload_piece)
+                if payload_piece.strip() == "[DONE]":
+                    break
+
+    return final_trace if final_trace is not None else fallback_trace
 
 
 def grade_scenario_run(
@@ -429,11 +743,17 @@ def grade_scenario_run(
     deleted_tail = trace.get("deleted_tail_text") or ""
     is_demo = bool(trace.get("is_demo_mode"))
     error = trace.get("error")
+    error_kind = trace.get("error_kind")
     tool_calls = trace.get("tool_calls") or []
 
-    # 1. Non-empty response & no unhandled error
+    # 1. Non-empty response & no AICore / transport error
     if error:
-        reasons.append(f"unhandled_error: {error}")
+        if error_kind == "socket_timeout":
+            reasons.append(f"socket_timeout: {error}")
+        elif error_kind == "connection_reset":
+            reasons.append(f"connection_reset: {error}")
+        else:
+            reasons.append(f"aicore_error: {error}")
     if not committed:
         reasons.append("empty_committed_text")
         return False, reasons
@@ -518,6 +838,22 @@ def grade_scenario_run(
             if sub.lower() not in committed.lower():
                 reasons.append(f"missing_memory_recall ('{sub}')")
 
+        req_tool = scenario.get("require_tool_name")
+        if req_tool:
+            called_names = [
+                str(tc.get("tool") or "").strip().lower()
+                for tc in tool_calls
+                if isinstance(tc, dict)
+            ]
+            if req_tool.lower() not in called_names:
+                reasons.append(f"missing_required_tool ('{req_tool}', called={called_names})")
+
+        any_subs = scenario.get("expected_any_substrings_live")
+        if any_subs:
+            committed_lower = committed.lower()
+            if not any(sub.lower() in committed_lower for sub in any_subs):
+                reasons.append(f"missing_expected_any_keyword ({any_subs})")
+
     return len(reasons) == 0, reasons
 
 
@@ -550,6 +886,12 @@ def build_markdown_report(report: Dict[str, Any]) -> str:
         f"- **Overall Pass Rate**: **{summary.get('passed_runs')}/{summary.get('total_runs')}** "
         f"(`{summary.get('pass_rate_pct')}%`) across **{summary.get('scenarios_count')}** scenarios"
     )
+    lines.append(
+        f"- **Error Breakdown**: `aicore_error={summary.get('aicore_errors', 0)}`, "
+        f"`socket_timeout={summary.get('socket_timeouts', 0)}`, "
+        f"`connection_reset={summary.get('connection_resets', 0)}`, "
+        f"`other_failures={summary.get('other_failures', 0)}`"
+    )
     lines.append("")
     lines.append("## Scenario Summary Matrix")
     lines.append("")
@@ -573,14 +915,24 @@ def build_markdown_report(report: Dict[str, Any]) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="PAIOS Local AI Server & Agent QA Terminal — 3-Run x 24-Scenario Benchmark Runner"
+        description="PAIOS Local AI Server & Agent QA Terminal — 3-Run x 28-Scenario Benchmark Runner"
     )
     parser.add_argument("--url", default=DEFAULT_URL, help=f"Base server URL (default: {DEFAULT_URL})")
     parser.add_argument("--adb", action="store_true", help="Run `adb forward tcp:11435 tcp:11435` before starting")
     parser.add_argument("--runs", type=int, default=3, help="Number of prompt-variation runs per scenario (default: 3)")
     parser.add_argument("--category", type=str, default=None, help="Filter scenarios by category name")
-    parser.add_argument("--ids", type=str, default=None, help="Comma-separated scenario IDs to run (e.g. 1,2,14)")
+    parser.add_argument(
+        "--ids",
+        "--scenarios",
+        "--scenario",
+        dest="ids",
+        type=str,
+        default=None,
+        help="Comma-separated scenario numbers to run (e.g. 25,26,27,28)",
+    )
     parser.add_argument("--quick", action="store_true", help="Run a fast 4-scenario smoke subset (#1, #8, #13, #14)")
+    parser.add_argument("--timeout", type=float, default=180.0, help="Per-turn request timeout in seconds (default: 180)")
+    parser.add_argument("--no-stream", action="store_true", help="Disable SSE streaming and wait for full JSON response")
     parser.add_argument("--out", type=str, default=None, help="Write full JSON evaluation report to path")
     parser.add_argument("--md", type=str, default=None, help="Write Markdown evaluation summary to path")
     args = parser.parse_args(argv)
@@ -627,6 +979,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     scenario_reports: List[Dict[str, Any]] = []
     total_runs = 0
     passed_runs = 0
+    aicore_errors = 0
+    socket_timeouts = 0
+    connection_resets = 0
+    other_failures = 0
 
     for scenario in selected:
         sid = scenario["id"]
@@ -640,23 +996,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             session_id = f"eval_s{sid}_r{run_idx + 1}_{int(time.time() * 1000)}"
             turn_traces: List[Dict[str, Any]] = []
             start_ms = int(time.time() * 1000)
-            error_msg: Optional[str] = None
 
             for t_idx, prompt_text in enumerate(turn_prompts):
                 try:
-                    trace = http_post_json(
+                    trace = http_post_eval(
                         base_url,
-                        "/paios/v1/eval",
                         {
                             "prompt": prompt_text,
                             "session_id": session_id,
                             "reset_session": t_idx == 0,
-                            "stream_events": False,
+                            "stream_events": not args.no_stream,
                         },
+                        timeout=args.timeout,
                     )
                     turn_traces.append(trace)
+                    if trace.get("error"):
+                        break
                 except Exception as exc:
-                    error_msg = str(exc)
+                    error_kind, error_msg = _classify_exception(exc)
                     turn_traces.append(
                         {
                             "prompt": prompt_text,
@@ -667,6 +1024,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             "deleted_tail_text": "",
                             "tool_calls": [],
                             "error": error_msg,
+                            "error_kind": error_kind,
                         }
                     )
                     break
@@ -677,6 +1035,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             total_runs += 1
             if ok:
                 passed_runs += 1
+            else:
+                if any(r.startswith("aicore_error:") for r in fail_reasons):
+                    aicore_errors += 1
+                elif any(r.startswith("socket_timeout:") for r in fail_reasons):
+                    socket_timeouts += 1
+                elif any(r.startswith("connection_reset:") for r in fail_reasons):
+                    connection_resets += 1
+                else:
+                    other_failures += 1
 
             status_badge = "PASS" if ok else "FAIL"
             del_chars = final_trace.get("deleted_tail_chars", 0)
@@ -734,6 +1101,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             "passed_runs": passed_runs,
             "failed_runs": total_runs - passed_runs,
             "pass_rate_pct": pass_rate,
+            "aicore_errors": aicore_errors,
+            "socket_timeouts": socket_timeouts,
+            "connection_resets": connection_resets,
+            "other_failures": other_failures,
         },
         "scenarios": scenario_reports,
     }
@@ -741,7 +1112,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     print("-" * 78)
     print(
         f"SUMMARY: {passed_runs}/{total_runs} runs passed ({pass_rate}%) "
-        f"across {len(scenario_reports)} scenarios."
+        f"across {len(scenario_reports)} scenarios. "
+        f"[aicore_error={aicore_errors}, socket_timeout={socket_timeouts}, "
+        f"connection_reset={connection_resets}, other={other_failures}]"
     )
 
     if args.out:

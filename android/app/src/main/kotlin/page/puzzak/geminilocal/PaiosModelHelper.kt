@@ -193,6 +193,14 @@ object PaiosModelHelper {
     private val NANO_V2_REGEX = Regex("""(?:^|[^a-z0-9])(v2|nano[\s\-_]?2)(?:[^a-z0-9]|$)""", RegexOption.IGNORE_CASE)
     private val GENERAL_NANO_VERSION_REGEX = Regex("""v?(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
     private val WORD_TOKEN_REGEX = Regex("""\S+""")
+    private val DYNAMIC_SYSTEM_SECTION_MARKER_REGEX = Regex(
+        """^#{2,3}\s*\[(?:GUIDELINES|AVAILABLE TOOLS|CHAT HISTORY|CONTEXTUAL DATA|CURRENT CONTEXT|TOOL|MEMORY)""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+    )
+    private val LEADING_SYSTEM_INSTRUCTIONS_HEADER_REGEX = Regex(
+        """^\s*#{2,3}\s*\[SYSTEM INSTRUCTIONS\]\s*(?:\r?\n|$)""",
+        RegexOption.IGNORE_CASE
+    )
     private val POLICY_ERROR_CODE_REGEX = Regex("""(?:\[\s*|\b)(?:ErrorCode|Error)\s*[:=]?\s*4\b""", RegexOption.IGNORE_CASE)
     private val EDGE_NON_ALNUM_REGEX = Regex("""^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
@@ -643,11 +651,23 @@ object PaiosModelHelper {
         promptPrefix: PromptPrefix? = null
     ): GenerateContentRequest {
         val cleanInstructions = instructions?.trim()?.takeIf { it.isNotEmpty() }
-        val sysInstruction = if (useNativeSystemInstruction) cleanInstructions else null
-        val effectivePrompt = if (sysInstruction == null && cleanInstructions != null) {
-            "$cleanInstructions\n\n$prompt"
+        val nativeSystemText: String?
+        val finalPromptText: String
+        if (useNativeSystemInstruction && cleanInstructions != null) {
+            val (splitSystem, promptContextPrefix) = splitSystemInstructionForNativePrompt(cleanInstructions)
+            nativeSystemText = splitSystem.takeIf { it.isNotEmpty() }
+            finalPromptText = if (promptContextPrefix.isNotEmpty()) {
+                "$promptContextPrefix\n\n$prompt"
+            } else {
+                prompt
+            }
         } else {
-            prompt
+            nativeSystemText = null
+            finalPromptText = if (cleanInstructions != null) {
+                "$cleanInstructions\n\n$prompt"
+            } else {
+                prompt
+            }
         }
         val shouldThink = enableThinking && useThinkingCapability
         val allBitmaps = buildList {
@@ -686,22 +706,22 @@ object PaiosModelHelper {
                 for (bmp in allBitmaps) {
                     addPart(ImagePart(bmp))
                 }
-                addPart(TextPart(effectivePrompt))
+                addPart(TextPart(finalPromptText))
             }
-            if (sysInstruction != null) {
-                generateContentRequest(SystemInstruction(sysInstruction), userContent, configure)
+            if (nativeSystemText != null) {
+                generateContentRequest(SystemInstruction(nativeSystemText), userContent, configure)
             } else {
                 generateContentRequest(userContent, configure)
             }
-        } else if (sysInstruction != null) {
+        } else if (nativeSystemText != null) {
             generateContentRequest(
-                SystemInstruction(sysInstruction),
-                TextPart(effectivePrompt),
+                SystemInstruction(nativeSystemText),
+                TextPart(finalPromptText),
                 configure
             )
         } else {
             generateContentRequest(
-                TextPart(effectivePrompt),
+                TextPart(finalPromptText),
                 configure
             )
         }
@@ -945,6 +965,62 @@ object PaiosModelHelper {
         val matches = WORD_TOKEN_REGEX.findAll(trimmed).take(maxWords + 1).toList()
         if (matches.size <= maxWords) return trimmed
         return trimmed.substring(0, matches[maxWords - 1].range.last + 1).trimEnd()
+    }
+
+    fun splitSystemInstructionForNativePrompt(
+        rawInstructions: String,
+        maxWords: Int = MAX_SYSTEM_INSTRUCTION_WORDS
+    ): Pair<String, String> {
+        val trimmedRaw = rawInstructions.trim()
+        if (trimmedRaw.isEmpty()) return Pair("", "")
+
+        val markerMatch = DYNAMIC_SYSTEM_SECTION_MARKER_REGEX.find(trimmedRaw)
+        val personaPart: String
+        var dynamicPart: String
+        if (markerMatch != null) {
+            personaPart = trimmedRaw
+                .substring(0, markerMatch.range.first)
+                .replaceFirst(LEADING_SYSTEM_INSTRUCTIONS_HEADER_REGEX, "")
+                .trim()
+            dynamicPart = trimmedRaw.substring(markerMatch.range.first).trim()
+        } else {
+            personaPart = trimmedRaw
+                .replaceFirst(LEADING_SYSTEM_INSTRUCTIONS_HEADER_REGEX, "")
+                .trim()
+            dynamicPart = ""
+        }
+
+        if (personaPart.isEmpty()) {
+            return Pair("", dynamicPart)
+        }
+
+        if (maxWords <= 0) {
+            val combinedDynamic = if (dynamicPart.isNotEmpty()) {
+                "$personaPart\n\n$dynamicPart"
+            } else {
+                personaPart
+            }
+            return Pair("", combinedDynamic.trim())
+        }
+
+        val matches = WORD_TOKEN_REGEX.findAll(personaPart).take(maxWords + 1).toList()
+        val nativeSystem: String
+        if (matches.size <= maxWords) {
+            nativeSystem = personaPart
+        } else {
+            nativeSystem = trimSystemInstructionToWordLimit(personaPart, maxWords) ?: ""
+            val cutEnd = matches[maxWords - 1].range.last + 1
+            val overflow = personaPart.substring(cutEnd).trim()
+            if (overflow.isNotEmpty()) {
+                dynamicPart = if (dynamicPart.isNotEmpty()) {
+                    "$overflow\n\n$dynamicPart"
+                } else {
+                    overflow
+                }
+            }
+        }
+
+        return Pair(nativeSystem.trim(), dynamicPart.trim())
     }
 
     fun isPureGreetingOrSmallTalk(prompt: String): Boolean {

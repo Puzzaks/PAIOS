@@ -34,6 +34,33 @@ class ChatPageState extends State<ChatPage> {
   late final FocusNode _promptFocusNode;
   WebImageDropHandle? _webImageDropHandle;
   bool _isDraggingImage = false;
+  double _lastBottomInset = 0.0;
+  bool _keepBottomOnKeyboardOpen = true;
+
+  void _syncScrollWithKeyboard(
+    PaiosChatController engine,
+    double bottomInset,
+  ) {
+    if (bottomInset > _lastBottomInset) {
+      if (_lastBottomInset <= 0.0) {
+        final scroller = engine.scroller;
+        _keepBottomOnKeyboardOpen = scroller.positions.length != 1 ||
+            (scroller.position.maxScrollExtent - scroller.offset) <= 180.0;
+      }
+      if (_keepBottomOnKeyboardOpen) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final scroller = engine.scroller;
+          if (scroller.positions.length == 1) {
+            scroller.jumpTo(scroller.position.maxScrollExtent);
+          }
+        });
+      }
+    } else if (bottomInset <= 0.0 && _lastBottomInset > 0.0) {
+      _keepBottomOnKeyboardOpen = true;
+    }
+    _lastBottomInset = bottomInset;
+  }
 
   bool get _isDesktopPlatform =>
       defaultTargetPlatform == TargetPlatform.windows ||
@@ -294,6 +321,7 @@ class ChatPageState extends State<ChatPage> {
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool isCompactHeight = constraints.maxHeight < 540;
         final engine = watchChatController(context);
+        _syncScrollWithKeyboard(engine, MediaQuery.viewInsetsOf(context).bottom);
         final scheme = Theme.of(context).colorScheme;
         final textTheme = Theme.of(context).textTheme;
         final statusStr = engine.modelInfo["status"]?.toString().toLowerCase();
