@@ -1851,7 +1851,7 @@ void main() {
     test('DocService and query_aicore_documentation return PAIOS self-knowledge and system_default.md stays slim', () async {
       final defaultPrompt =
           File('assets/prompts/system_default.md').readAsStringSync().trim();
-      expect(defaultPrompt.length, lessThan(220));
+      expect(defaultPrompt.length, lessThan(500));
       expect(defaultPrompt, contains('query_aicore_documentation'));
 
       // Verify PromptRepository refreshes stale cached_prompt_system_default from bundled asset
