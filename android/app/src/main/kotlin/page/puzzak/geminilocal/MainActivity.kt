@@ -71,10 +71,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun provideFlutterEngine(context: Context): FlutterEngine =
+        PaiosFlutterEngineHolder.getOrCreateEngine(context)
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleAssistantOpenIntent(intent)
         registerHeadlessMeshHandler(applicationContext)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        FlutterLocalAiPlugin.deliverBubbleMode(isBubble = false, chatId = null)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -99,21 +109,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-
         registerHeadlessMeshHandler(applicationContext)
-
-        try {
-            flutterEngine.plugins.add(FlutterLocalAiPlugin(this))
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "Error registering plugin flutter_local_ai", e)
-        }
-
-        try {
-            flutterEngine.plugins.add(FileAccessPlugin())
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "Error registering FileAccessPlugin", e)
-        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -183,6 +179,59 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.success(true)
                     }
+                }
+                "handoffToGemini" -> {
+                    val text = call.argument<String>("text")?.trim().orEmpty()
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        sendIntent.setPackage("com.google.android.apps.bard")
+                        if (packageManager.resolveActivity(sendIntent, 0) != null) {
+                            startActivity(sendIntent)
+                            result.success("gemini")
+                        } else {
+                            sendIntent.setPackage(null)
+                            val chooser = Intent.createChooser(sendIntent, "Ask Google Gemini").apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(chooser)
+                            result.success("chooser")
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("MainActivity", "handoffToGemini failed: ${e.message}")
+                        result.success("failed")
+                    }
+                }
+                "popOutChatBubble" -> {
+                    val chatId = call.argument<String>("chatId").orEmpty()
+                    val chatTitle = call.argument<String>("chatTitle").orEmpty()
+                    val messagesJson = call.argument<String>("messagesJson").orEmpty()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            android.Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                                1043
+                            )
+                            result.success(mapOf("ok" to false, "reason" to "permission_denied"))
+                            return@setMethodCallHandler
+                        }
+                    }
+                    result.success(
+                        PaiosBubbleManager.popOutChatBubble(
+                            context = this,
+                            chatId = chatId,
+                            chatTitle = chatTitle,
+                            messagesJson = messagesJson
+                        )
+                    )
                 }
                 else -> result.notImplemented()
             }

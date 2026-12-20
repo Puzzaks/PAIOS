@@ -6,6 +6,7 @@ import 'package:m3x_chat/m3x_chat.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'package:geminilocal/services/cloud_handoff_service.dart';
 import 'platform_bridge_stub.dart'
     if (dart.library.io) 'platform_bridge_io.dart';
 
@@ -945,24 +946,148 @@ class text {
     );
   }
 
-  static Widget _buildSpeechActionButton({
+  static ({String userPrompt, List<Map<String, dynamic>> priorTurns})
+      _extractTurnContextForHandoff(
+    List conversation,
+    int messageIndex,
+    String lastUser,
+  ) {
+    String userPrompt = '';
+    int priorLimit = -1;
+
+    if (messageIndex >= conversation.length && lastUser.trim().isNotEmpty) {
+      userPrompt = lastUser.trim();
+      priorLimit = conversation.length;
+      for (int idx = conversation.length - 1; idx >= 0; idx--) {
+        final entry = conversation[idx];
+        if (entry is! Map) continue;
+        final sender = _senderOf(entry);
+        if (sender == 'User') {
+          final msg = entry['message']?.toString().trim() ?? '';
+          if (msg == userPrompt) {
+            priorLimit = idx;
+          }
+          break;
+        }
+      }
+    } else {
+      final int startIdx = messageIndex < conversation.length
+          ? messageIndex - 1
+          : conversation.length - 1;
+      for (int idx = startIdx; idx >= 0; idx--) {
+        final entry = conversation[idx];
+        if (entry is! Map) continue;
+        if (_senderOf(entry) == 'User') {
+          final msg = entry['message']?.toString().trim() ?? '';
+          if (msg.isNotEmpty) {
+            userPrompt = msg;
+            priorLimit = idx;
+            break;
+          }
+        }
+      }
+    }
+
+    if (userPrompt.isEmpty) {
+      return (userPrompt: '', priorTurns: const <Map<String, dynamic>>[]);
+    }
+
+    final List<Map<String, dynamic>> reversedPrior = <Map<String, dynamic>>[];
+    for (int idx = priorLimit - 1;
+        idx >= 0 && reversedPrior.length < 4;
+        idx--) {
+      final entry = conversation[idx];
+      if (entry is! Map) continue;
+      final sender = _senderOf(entry);
+      if (sender != 'User' && sender != 'Gemini') continue;
+      final msg = entry['message']?.toString().trim() ?? '';
+      if (msg.isEmpty) continue;
+      if (sender == 'Gemini' && _extractToolCall(msg) != null) continue;
+      reversedPrior.add(<String, dynamic>{
+        'user': sender,
+        'message': msg,
+      });
+    }
+
+    return (
+      userPrompt: userPrompt,
+      priorTurns: reversedPrior.reversed.toList(),
+    );
+  }
+
+  static Future<void> _triggerGeminiHandoff({
     required BuildContext context,
-    required String rawText,
+    required Dictionary? dict,
+    required String userPrompt,
+    required List<Map<String, dynamic>> priorTurns,
+    String? aiFailureText,
+  }) async {
+    final String payload = CloudHandoffService.buildHandoffPayload(
+      userPrompt: userPrompt,
+      priorTurns: priorTurns,
+      aiFailureText: aiFailureText,
+    );
+    final String outcome = await CloudHandoffService.handoffToGemini(
+      payload: payload,
+    );
+    if (!context.mounted) return;
+    if (outcome == 'web') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _dictOrDefault(
+              dict,
+              'handoff_web_copied',
+              'Prompt copied — paste it into Google Gemini',
+            ),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } else if (outcome == 'failed') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _dictOrDefault(
+              dict,
+              'handoff_failed',
+              'Could not open Google Gemini',
+            ),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  static Widget _buildAiMessageActions({
+    required BuildContext context,
+    required String aiText,
     required int messageIndex,
     required Dictionary? dict,
+    required bool showReadAloud,
     required bool isSpeakingThis,
     required void Function(String rawText, int messageIndex)? onSpeakMessage,
     required VoidCallback? onStopSpeaking,
+    required String userPrompt,
+    required List<Map<String, dynamic>> priorTurns,
+    bool isError = false,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final String tooltip = isSpeakingThis
-        ? _dictOrDefault(dict, 'voice_stop_speaking', 'Stop speaking')
-        : _dictOrDefault(dict, 'voice_read_aloud', 'Read aloud');
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: const EdgeInsets.only(left: 6, top: 2, bottom: 2),
-        child: IconButton(
+    final bool hasHandoffPrompt = userPrompt.trim().isNotEmpty;
+    final bool showProactivePill = hasHandoffPrompt &&
+        CloudHandoffService.shouldSuggestCloudHandoff(
+          aiText: aiText,
+          isError: isError,
+        );
+
+    final List<Widget> rowButtons = <Widget>[];
+    if (showReadAloud) {
+      final String tooltip = isSpeakingThis
+          ? _dictOrDefault(dict, 'voice_stop_speaking', 'Stop speaking')
+          : _dictOrDefault(dict, 'voice_read_aloud', 'Read aloud');
+      rowButtons.add(
+        IconButton(
           key: ValueKey<String>('read_aloud_btn_$messageIndex'),
           icon: Icon(
             isSpeakingThis
@@ -988,9 +1113,97 @@ class text {
             if (isSpeakingThis) {
               onStopSpeaking?.call();
             } else {
-              onSpeakMessage?.call(rawText, messageIndex);
+              onSpeakMessage?.call(aiText, messageIndex);
             }
           },
+        ),
+      );
+    }
+
+    if (hasHandoffPrompt) {
+      rowButtons.add(
+        IconButton(
+          key: ValueKey<String>('handoff_gemini_btn_$messageIndex'),
+          icon: const Icon(Icons.auto_awesome_outlined),
+          iconSize: 18,
+          color: scheme.onSurfaceVariant,
+          tooltip: _dictOrDefault(
+            dict,
+            'handoff_tooltip',
+            'Ask Google Gemini',
+          ),
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(6),
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: () {
+            HapticFeedback.lightImpact();
+            _triggerGeminiHandoff(
+              context: context,
+              dict: dict,
+              userPrompt: userPrompt,
+              priorTurns: priorTurns,
+              aiFailureText: aiText,
+            );
+          },
+        ),
+      );
+    }
+
+    if (rowButtons.isEmpty && !showProactivePill) {
+      return const SizedBox.shrink();
+    }
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 6, top: 2, bottom: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (rowButtons.isNotEmpty)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: rowButtons,
+              ),
+            if (showProactivePill) ...[
+              const SizedBox(height: 4),
+              ActionChip(
+                key: ValueKey<String>('handoff_gemini_pill_$messageIndex'),
+                avatar: Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 16,
+                  color: scheme.onSecondaryContainer,
+                ),
+                label: Text(
+                  _dictOrDefault(
+                    dict,
+                    'handoff_pill_label',
+                    'I know a guy… Ask Google Gemini',
+                  ),
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                      ),
+                ),
+                backgroundColor: scheme.secondaryContainer,
+                side: BorderSide.none,
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  _triggerGeminiHandoff(
+                    context: context,
+                    dict: dict,
+                    userPrompt: userPrompt,
+                    priorTurns: priorTurns,
+                    aiFailureText: aiText,
+                  );
+                },
+              ),
+            ],
+          ],
         ),
       ),
     );
@@ -1072,6 +1285,7 @@ class text {
     Dictionary? dict,
     bool isContinuing = false,
     bool? isLoading,
+    bool? isError,
     String? assistantAuthor,
     String? userAuthor,
     DateTime? streamingMessageTime,
@@ -1105,6 +1319,7 @@ class text {
         : (controller?.currentThoughtChunk ?? "");
     final bool effectiveIsLoading =
         isLoading ?? (controller?.isLoading ?? false);
+    final bool effectiveIsError = isError ?? (controller?.isError ?? false);
     final String resolvedAssistantAuthor =
         (assistantAuthor != null && assistantAuthor.trim().isNotEmpty)
             ? assistantAuthor.trim()
@@ -1244,6 +1459,8 @@ class text {
                 toolResult: toolResult,
                 dict: effectiveDict,
                 embeddedInBubble: true,
+                isInProgress:
+                    toolResult == null && i == conversation.length - 1,
               ),
             ),
           ),
@@ -1257,9 +1474,19 @@ class text {
             lastUser.isEmpty &&
             i == lastGeminiIdx &&
             i > lastUserIdx;
-        final bool showReadAloud = effectiveSpeechAvailable &&
-            !isActiveLastHistoryAi &&
-            rawMsg.trim().isNotEmpty;
+        final bool isCompletedHistoryAi =
+            !isActiveLastHistoryAi && rawMsg.trim().isNotEmpty;
+        final bool showReadAloud =
+            effectiveSpeechAvailable && isCompletedHistoryAi;
+        final handoffContext = isCompletedHistoryAi
+            ? _extractTurnContextForHandoff(conversation, i, lastUser)
+            : (userPrompt: '', priorTurns: const <Map<String, dynamic>>[]);
+        final bool showHandoff =
+            isCompletedHistoryAi && handoffContext.userPrompt.isNotEmpty;
+        final bool isHistoryError = effectiveIsError &&
+            aiChunk.isEmpty &&
+            i == lastGeminiIdx &&
+            i > lastUserIdx;
         final bool isSpeakingThis =
             effectiveIsVoiceSpeaking && effectiveSpeakingIndex == i;
         final Widget bubble = ChatMessageBubble(
@@ -1279,20 +1506,24 @@ class text {
         splits.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: showReadAloud
+            child: (showReadAloud || showHandoff)
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       bubble,
-                      _buildSpeechActionButton(
+                      _buildAiMessageActions(
                         context: context,
-                        rawText: rawMsg,
+                        aiText: rawMsg,
                         messageIndex: i,
                         dict: effectiveDict,
+                        showReadAloud: showReadAloud,
                         isSpeakingThis: isSpeakingThis,
                         onSpeakMessage: effectiveOnSpeak,
                         onStopSpeaking: effectiveOnStopSpeaking,
+                        userPrompt: handoffContext.userPrompt,
+                        priorTurns: handoffContext.priorTurns,
+                        isError: isHistoryError,
                       ),
                     ],
                   )
@@ -1392,6 +1623,7 @@ class text {
                 toolResult: null,
                 dict: effectiveDict,
                 embeddedInBubble: true,
+                isInProgress: true,
               ),
             ),
           ),
@@ -1415,6 +1647,15 @@ class text {
             : conversation.length;
         final bool showActiveReadAloud =
             effectiveSpeechAvailable && isCompletedActiveBubble;
+        final activeHandoffContext = isCompletedActiveBubble
+            ? _extractTurnContextForHandoff(
+                conversation,
+                activeMessageIndex,
+                lastUser,
+              )
+            : (userPrompt: '', priorTurns: const <Map<String, dynamic>>[]);
+        final bool showActiveHandoff = isCompletedActiveBubble &&
+            activeHandoffContext.userPrompt.isNotEmpty;
         final bool isSpeakingActive = effectiveIsVoiceSpeaking &&
             effectiveSpeakingIndex == activeMessageIndex;
         final Widget activeBubble = ChatMessageBubble(
@@ -1438,20 +1679,24 @@ class text {
           Padding(
             key: const ValueKey<String>('active_ai_bubble'),
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: showActiveReadAloud
+            child: (showActiveReadAloud || showActiveHandoff)
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       activeBubble,
-                      _buildSpeechActionButton(
+                      _buildAiMessageActions(
                         context: context,
-                        rawText: aiChunk,
+                        aiText: aiChunk,
                         messageIndex: activeMessageIndex,
                         dict: effectiveDict,
+                        showReadAloud: showActiveReadAloud,
                         isSpeakingThis: isSpeakingActive,
                         onSpeakMessage: effectiveOnSpeak,
                         onStopSpeaking: effectiveOnStopSpeaking,
+                        userPrompt: activeHandoffContext.userPrompt,
+                        priorTurns: activeHandoffContext.priorTurns,
+                        isError: effectiveIsError,
                       ),
                     ],
                   )
@@ -1763,8 +2008,8 @@ String _humanizeToolName(String toolName, {String appName = '', Dictionary? dict
   if (lower == 'wikipedia_details') {
     return text._dictOrDefault(dict, 'tool_reading_wikipedia', 'Reading Wikipedia');
   }
-  if (lower == 'duckduckgo_search') {
-    return text._dictOrDefault(dict, 'tool_searching_duckduckgo', 'Searching DuckDuckGo');
+  if (lower == 'web_search' || lower == 'duckduckgo_search') {
+    return text._dictOrDefault(dict, 'tool_searching_web', 'Searching the web');
   }
   if (lower == 'weather_forecast') {
     return text._dictOrDefault(dict, 'tool_checking_weather', 'Checking weather');
@@ -1971,6 +2216,7 @@ class ToolCallBubble extends StatefulWidget {
   final String? toolResult;
   final Dictionary? dict;
   final bool embeddedInBubble;
+  final bool? isInProgress;
 
   const ToolCallBubble({
     super.key,
@@ -1979,6 +2225,7 @@ class ToolCallBubble extends StatefulWidget {
     this.toolResult,
     this.dict,
     this.embeddedInBubble = false,
+    this.isInProgress,
   });
 
   @override
@@ -2046,6 +2293,18 @@ class _ToolCallBubbleState extends State<ToolCallBubble> {
     );
   }
 
+  String? _resolveLiveSubAgentStatus(PaiosChatController? controller) {
+    if (controller == null) return null;
+    if (!controller.isLoading && !controller.isGenerating) return null;
+    final String trimmed = controller.status.trim();
+    if (trimmed.startsWith('Routing ') ||
+        trimmed.startsWith('Calling ') ||
+        trimmed.startsWith('Distilling ')) {
+      return trimmed;
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -2067,6 +2326,11 @@ class _ToolCallBubbleState extends State<ToolCallBubble> {
     );
     final desc = widget.toolCall['description']?.toString().trim();
     final parsedResult = _ParsedToolResult.fromRaw(widget.toolResult);
+
+    final bool canShowLiveStatus =
+        !parsedResult.hasResult && (widget.isInProgress ?? true);
+    final PaiosChatController? controller =
+        canShowLiveStatus ? maybeReadChatController(context) : null;
 
     final IconData toolIcon = parsedResult.isError
         ? Icons.error_outline_rounded
@@ -2093,210 +2357,255 @@ class _ToolCallBubbleState extends State<ToolCallBubble> {
     final Color badgeFg = parsedResult.isError
         ? colorScheme.onErrorContainer
         : colorScheme.onPrimaryContainer;
-    final Color cardBorderColor = parsedResult.isError
-        ? colorScheme.error.withValues(alpha: 0.55)
-        : colorScheme.outlineVariant.withValues(alpha: 0.5);
 
     final String resultLabelBase = text._dictOrDefault(dict, 'tool_result', 'Tool Result');
     final String resultLabel = parsedResult.isError && parsedResult.errorCode != null
         ? '$resultLabelBase (${parsedResult.errorCode})'
         : resultLabelBase;
 
-    final Widget headerRow = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            color: badgeBg,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            toolIcon,
-            size: 16,
-            color: badgeFg,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Flexible(
-          fit: FlexFit.loose,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                title,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: colorScheme.onSurface,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (parsedResult.isError &&
-                  parsedResult.errorMessage != null &&
-                  parsedResult.errorMessage!.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    parsedResult.errorCode != null
-                        ? '[${parsedResult.errorCode}] ${parsedResult.errorMessage}'
-                        : parsedResult.errorMessage!,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: colorScheme.error,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        AnimatedRotation(
-          turns: _isExpanded ? 0.5 : 0.0,
-          duration: const Duration(milliseconds: 200),
-          child: Icon(
-            Icons.keyboard_arrow_down_rounded,
-            size: 20,
-            color: colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ],
-    );
+    Widget buildBubble(String? liveSubAgentStatus) {
+      final Color cardBorderColor = parsedResult.isError
+          ? colorScheme.error.withValues(alpha: 0.55)
+          : (liveSubAgentStatus != null
+              ? colorScheme.primary.withValues(alpha: 0.45)
+              : colorScheme.outlineVariant.withValues(alpha: 0.5));
 
-    final Widget innerContent = Padding(
-      padding: widget.embeddedInBubble
-          ? EdgeInsets.zero
-          : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      final Widget headerRow = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          headerRow,
-          if (_isExpanded) ...[
-            SizedBox(height: widget.embeddedInBubble ? 10 : 12),
-            Divider(
-              height: 1,
-              thickness: 1,
-              color: colorScheme.outlineVariant.withValues(alpha: 0.4),
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: badgeBg,
+              shape: BoxShape.circle,
             ),
-            const SizedBox(height: 10),
+            child: Icon(
+              toolIcon,
+              size: 16,
+              color: badgeFg,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Flexible(
+            fit: FlexFit.loose,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (liveSubAgentStatus != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Row(
+                      key: const ValueKey<String>('tool_call_live_status'),
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 10,
+                          height: 10,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.75,
+                            color: colorScheme.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            liveSubAgentStatus,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colorScheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (parsedResult.isError &&
+                    parsedResult.errorMessage != null &&
+                    parsedResult.errorMessage!.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      parsedResult.errorCode != null
+                          ? '[${parsedResult.errorCode}] ${parsedResult.errorMessage}'
+                          : parsedResult.errorMessage!,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colorScheme.error,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          AnimatedRotation(
+            turns: _isExpanded ? 0.5 : 0.0,
+            duration: const Duration(milliseconds: 200),
+            child: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 20,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      );
 
-            // Tool Request
-            Text(
-              text._dictOrDefault(dict, 'tool_request', 'Tool Request'),
-              style: theme.textTheme.labelSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: colorScheme.primary,
-                letterSpacing: 0.5,
+      final Widget innerContent = Padding(
+        padding: widget.embeddedInBubble
+            ? EdgeInsets.zero
+            : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            headerRow,
+            if (_isExpanded) ...[
+              SizedBox(height: widget.embeddedInBubble ? 10 : 12),
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: colorScheme.outlineVariant.withValues(alpha: 0.4),
               ),
-            ),
-            const SizedBox(height: 4),
-            _buildCodePanel(
-              backgroundColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
-              borderColor: colorScheme.outlineVariant.withValues(alpha: 0.3),
-              textColor: colorScheme.onSurface,
-              content: _formatJson({
-                'tool': toolName,
-                if (widget.toolCall['app'] != null) 'app': widget.toolCall['app'],
-                if (desc != null && desc.isNotEmpty) 'description': desc,
-                'arguments': arguments,
-              }),
-            ),
-
-            // Tool Result (if present)
-            if (parsedResult.hasResult) ...[
               const SizedBox(height: 10),
+
+              // Tool Request
               Text(
-                resultLabel,
+                text._dictOrDefault(dict, 'tool_request', 'Tool Request'),
                 style: theme.textTheme.labelSmall?.copyWith(
                   fontWeight: FontWeight.bold,
-                  color: parsedResult.isError
-                      ? colorScheme.error
-                      : colorScheme.secondary,
+                  color: colorScheme.primary,
                   letterSpacing: 0.5,
                 ),
               ),
               const SizedBox(height: 4),
               _buildCodePanel(
-                backgroundColor: parsedResult.isError
-                    ? colorScheme.errorContainer.withValues(alpha: 0.45)
-                    : colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
-                borderColor: parsedResult.isError
-                    ? colorScheme.error.withValues(alpha: 0.4)
-                    : colorScheme.outlineVariant.withValues(alpha: 0.3),
-                textColor: parsedResult.isError
-                    ? colorScheme.onErrorContainer
-                    : colorScheme.onSurface,
-                content: parsedResult.displayText,
+                backgroundColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                borderColor: colorScheme.outlineVariant.withValues(alpha: 0.3),
+                textColor: colorScheme.onSurface,
+                content: _formatJson({
+                  'tool': toolName,
+                  if (widget.toolCall['app'] != null) 'app': widget.toolCall['app'],
+                  if (desc != null && desc.isNotEmpty) 'description': desc,
+                  'arguments': arguments,
+                }),
               ),
+
+              // Tool Result (if present)
+              if (parsedResult.hasResult) ...[
+                const SizedBox(height: 10),
+                Text(
+                  resultLabel,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: parsedResult.isError
+                        ? colorScheme.error
+                        : colorScheme.secondary,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                _buildCodePanel(
+                  backgroundColor: parsedResult.isError
+                      ? colorScheme.errorContainer.withValues(alpha: 0.45)
+                      : colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                  borderColor: parsedResult.isError
+                      ? colorScheme.error.withValues(alpha: 0.4)
+                      : colorScheme.outlineVariant.withValues(alpha: 0.3),
+                  textColor: parsedResult.isError
+                      ? colorScheme.onErrorContainer
+                      : colorScheme.onSurface,
+                  content: parsedResult.displayText,
+                ),
+              ],
             ],
           ],
-        ],
-      ),
-    );
-
-    if (widget.embeddedInBubble) {
-      return Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () {
-            HapticFeedback.lightImpact();
-            setState(() {
-              _isExpanded = !_isExpanded;
-            });
-          },
-          child: innerContent,
         ),
       );
-    }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final double availableWidth =
-            constraints.hasBoundedWidth && constraints.maxWidth.isFinite
-                ? constraints.maxWidth
-                : (MediaQuery.maybeSizeOf(context)?.width ?? 400.0);
-        final double maxBubbleWidth = availableWidth < 200.0
-            ? availableWidth
-            : (availableWidth * 0.85).clamp(180.0, 560.0).clamp(0.0, availableWidth);
+      if (widget.embeddedInBubble) {
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              HapticFeedback.lightImpact();
+              setState(() {
+                _isExpanded = !_isExpanded;
+              });
+            },
+            child: innerContent,
+          ),
+        );
+      }
 
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeInOut,
-              decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: cardBorderColor,
-                  width: 1,
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final double availableWidth =
+              constraints.hasBoundedWidth && constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : (MediaQuery.maybeSizeOf(context)?.width ?? 400.0);
+          final double maxBubbleWidth = availableWidth < 200.0
+              ? availableWidth
+              : (availableWidth * 0.85).clamp(180.0, 560.0).clamp(0.0, availableWidth);
+
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeInOut,
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(16),
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    setState(() {
-                      _isExpanded = !_isExpanded;
-                    });
-                  },
-                  child: innerContent,
+                  border: Border.all(
+                    color: cardBorderColor,
+                    width: 1,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      setState(() {
+                        _isExpanded = !_isExpanded;
+                      });
+                    },
+                    child: innerContent,
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-      },
-    );
+          );
+        },
+      );
+    }
+
+    if (canShowLiveStatus && controller != null) {
+      return ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) =>
+            buildBubble(_resolveLiveSubAgentStatus(controller)),
+      );
+    }
+
+    return buildBubble(null);
   }
 }
 

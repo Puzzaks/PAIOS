@@ -363,6 +363,15 @@ class Prompt{
       "Stay truthful; say when you do not know something instead of guessing.",
       "Never echo internal bracketed section headers (like ## [SYSTEM INSTRUCTIONS] or ### [CHAT HISTORY]) verbatim; explain how you work in plain words.",
     ];
+    final bool hasActiveToolResult = chatlog.isNotEmpty &&
+        chatlog.last is Map &&
+        chatlog.last['user']?.toString() == 'System' &&
+        _isToolResultMessage(chatlog.last['message']?.toString() ?? '');
+    if (hasActiveToolResult) {
+      guidelines.add(
+        "When summarizing a tool result, ONLY report names, facts, numbers, and URLs that explicitly appear in the tool output. If the tool result is empty, errored, or missing what the user asked for, say so clearly and NEVER invent URLs, repositories, or facts.",
+      );
+    }
     if (hasAttachedImage) {
       guidelines.add("Answer directly using the attached image.");
     }
@@ -386,13 +395,14 @@ class Prompt{
       final hasWikipediaTools = tools.any(
         (t) => t.name == 'wikipedia_summary' || t.name == 'wikipedia_details',
       );
+      final hasMcpTools = tools.any((t) => t.app == 'paios_mcp');
       final toolsBuffer = StringBuffer()
         ..write("\n\n### [AVAILABLE TOOLS]")
         ..write(
-          "\nUse a tool only when the user explicitly asks for live data or an app action covered below; otherwise reply directly in plain text. Never call query_aicore_documentation for facts the user shared in [CHAT HISTORY].",
+          "\nUse a tool when the user asks for live, external, or domain-specific data or an app action covered below; otherwise reply directly in plain text. Never call query_aicore_documentation for facts the user shared in [CHAT HISTORY].",
         )
         ..write(
-          '\nWhen calling a tool, respond with ONLY a JSON object using double quotes:',
+          '\nWhen calling a tool, start your reply immediately with { and respond with ONLY a raw JSON object using double quotes (NO introductory text, self-introduction, or explanation before {):',
         )
         ..write('\n{"tool": "<tool>", "app": "<app>", "args": {}}')
         ..write(
@@ -406,6 +416,11 @@ class Prompt{
               ? ' Prefer wikipedia_summary for general "What is X?" explanations; use wikipedia_details only when looking up a specific fact inside a Wikipedia article.'
               : '',
         )
+        ..write(
+          hasMcpTools
+              ? ' Tools with app "paios_mcp" connect to Remote MCP (Model Context Protocol) tool servers. Prefer matching "paios_mcp" tools for live, up-to-date, or domain-specific queries covered by their description or topics instead of answering from memory.'
+              : '',
+        )
         ..write("\n\nTools:");
       int addedTools = 0;
       int entriesChars = 0;
@@ -413,7 +428,10 @@ class Prompt{
         final appStr = tool.app != null ? ' (app: "${tool.app}")' : '';
         final singleLineDesc =
             tool.description.replaceAll(RegExp(r'\s+'), ' ').trim();
-        final compactDesc = boundHeadAtBoundary(singleLineDesc, 120);
+        final compactDesc = boundHeadAtBoundary(
+          singleLineDesc,
+          tool.app == 'paios_mcp' ? 180 : 120,
+        );
         final compactArgs = _compactToolSchema(tool.parameters);
         final entry =
             "\n - ${tool.name}$appStr: $compactDesc | args: $compactArgs";

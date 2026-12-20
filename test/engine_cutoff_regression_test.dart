@@ -86,6 +86,74 @@ void main() {
         'First sentence ends cleanly.',
       );
     });
+
+    test('detects trailing partial markdown stub and colon header cutoff after LM Studio:', () {
+      const bareStub = 'LM Studio:\n*   **';
+      expect(AIEngine.isLikelyMidClauseCutoff(bareStub), isTrue);
+
+      const comparisonWithStub =
+          'Ollama:\n'
+          '*   **Ease of use:** CLI-first local runner with simple pulls.\n\n'
+          'LM Studio:\n*   **';
+      expect(AIEngine.isLikelyMidClauseCutoff(comparisonWithStub), isTrue);
+
+      const comparisonEndingWithColon =
+          'Ollama:\n'
+          '*   **Ease of use:** CLI-first local runner with simple pulls.\n\n'
+          'LM Studio:';
+      expect(
+        AIEngine.isLikelyMidClauseCutoff(comparisonEndingWithColon),
+        isTrue,
+      );
+    });
+
+    test('shouldContinueOnDone rescues STOP mid-clause cutoff between soft and hard prose limits', () {
+      final engine = AIEngine();
+      addTearDown(engine.dispose);
+
+      final longPrefix = List<String>.filled(
+        35,
+        '*   **Ollama:** Runs local GGUF models with a lightweight CLI.',
+      ).join('\n');
+      final longComparisonCutoff = '$longPrefix\n\nLM Studio:\n*   **';
+      expect(
+        longComparisonCutoff.length,
+        greaterThan(AIEngine.maxProseSoftStopChars),
+      );
+      expect(
+        longComparisonCutoff.length,
+        lessThan(AIEngine.maxProseHardStopChars),
+      );
+      expect(
+        engine.shouldContinueOnDoneForTest('STOP', longComparisonCutoff),
+        isTrue,
+      );
+    });
+
+    test('detects mid-identifier underscore, unclosed inline backtick, and unclosed Markdown link cutoffs without false positives', () {
+      expect(
+        AIEngine.isLikelyMidClauseCutoff('Material 3 eXtended: The `m3x_'),
+        isTrue,
+      );
+      expect(
+        AIEngine.isLikelyMidClauseCutoff('Download: [https://lmstudio.ai/"'),
+        isTrue,
+      );
+      expect(
+        AIEngine.isLikelyMidClauseCutoff('Check [LM Studio](https://lmstudio.ai'),
+        isTrue,
+      );
+      expect(
+        AIEngine.isLikelyMidClauseCutoff('The `m3x_ui` package is modular.'),
+        isFalse,
+      );
+      expect(
+        AIEngine.isLikelyMidClauseCutoff(
+          'Download: [LM Studio](https://lmstudio.ai).',
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('Stutter/repeat detector & continuation stitching regressions', () {
@@ -229,6 +297,78 @@ void main() {
       final prosConsResult = AIEngine.detectAndTrimStutterLoop(prosCons);
       expect(prosConsResult.detected, isFalse);
       expect(prosConsResult.text, prosCons);
+    });
+
+    test('detectAndTrimStutterLoop preserves multi-section comparisons with identical bold and snake_case field labels', () {
+      const comparison =
+          'Ollama\n'
+          '- **Tagline:** Run open-source LLMs locally from the command line.\n'
+          '- **Categories:** Local LLM Runner, CLI Tool.\n'
+          '- **Use Cases:** Local chat, coding assistants, and local API serving.\n'
+          '- **Platforms:** macOS, Linux, and Windows.\n'
+          '- **Price:** Free and open source.\n'
+          '- **License:** MIT License.\n'
+          '- **Hardware:** Runs on CPU, Apple Silicon, NVIDIA, and AMD GPUs.\n'
+          '- **Download:** https://ollama.com/download\n'
+          '- **Article:** https://promptquorum.com/apps/ollama\n'
+          '- **max_context:** Up to 128k tokens depending on model quantization.\n\n'
+          'LM Studio\n'
+          '- **Tagline:** Desktop application for discovering and running local LLMs.\n'
+          '- **Categories:** Local LLM Runner, Desktop GUI.\n'
+          '- **Use Cases:** Interactive chat, model benchmarking, and local server.\n'
+          '- **Platforms:** macOS, Windows, and Linux desktop builds.\n'
+          '- **Price:** Free for personal and workplace use.\n'
+          '- **License:** Proprietary freeware.\n'
+          '- **Hardware:** Supports Apple Silicon, CUDA, Vulkan, and CPU inference.\n'
+          '- **Download:** https://lmstudio.ai/download\n'
+          '- **Article:** https://promptquorum.com/apps/lm-studio\n'
+          '- **max_context:** Configurable per model up to the full context window.';
+
+      final result = AIEngine.detectAndTrimStutterLoop(comparison);
+      expect(result.detected, isFalse);
+      expect(result.text, comparison);
+    });
+
+    test('detectAndTrimStutterLoop still catches cross-section verbatim full-line restarts', () {
+      const restartedEntity =
+          'Ollama\n'
+          '- **Tagline:** Run open-source LLMs locally from the command line.\n'
+          '- **Use Cases:** Local chat, coding assistants, and local API serving.\n'
+          '- **Hardware:** Runs on CPU, Apple Silicon, NVIDIA, and AMD GPUs.\n\n'
+          'Ollama\n'
+          '- **Tagline:** Run open-source LLMs locally from the command line.\n'
+          '- **Use Cases:** Local chat, coding assistants, and local API serving.\n'
+          '- **Hardware:** Runs on CPU, Apple Silicon, NVIDIA, and AMD GPUs.';
+
+      final result = AIEngine.detectAndTrimStutterLoop(restartedEntity);
+      expect(result.detected, isTrue);
+      expect(
+        result.text,
+        'Ollama\n'
+        '- **Tagline:** Run open-source LLMs locally from the command line.\n'
+        '- **Use Cases:** Local chat, coding assistants, and local API serving.\n'
+        '- **Hardware:** Runs on CPU, Apple Silicon, NVIDIA, and AMD GPUs.\n\n'
+        'Ollama',
+      );
+    });
+
+    test('detectAndTrimStutterLoop does not suffer catastrophic backtracking (ReDoS) on Markdown tables and horizontal rules', () {
+      const markdownWithTableAndRule =
+          'Here is a comparison of local LLM runners:\n\n'
+          '| Tool | Platform | License | Notes |\n'
+          '|----------------------------------|----------|---------|-------|\n'
+          '| Ollama | macOS, Linux, Windows | MIT | CLI-first local runner |\n'
+          '| LM Studio | macOS, Linux, Windows | Freeware | Desktop GUI |\n\n'
+          '----------------------------------------\n\n'
+          'Both tools support running GGUF models locally.';
+
+      final sw = Stopwatch()..start();
+      final result = AIEngine.detectAndTrimStutterLoop(markdownWithTableAndRule);
+      sw.stop();
+
+      expect(sw.elapsedMilliseconds, lessThan(200));
+      expect(result.detected, isFalse);
+      expect(result.text, markdownWithTableAndRule);
     });
 
     test('scrubTrailingPartialMarkdown strips trailing incomplete bullet/bold stubs and preserves valid markdown', () {
@@ -792,6 +932,54 @@ void main() {
       expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
       expect(trace.error, isNotNull);
       expect(trace.error, isNotEmpty);
+    });
+  });
+
+  group('MCP request merging (buildEffectiveMcpRequest)', () {
+    test('preserves user entities when model passes generic sub-request', () {
+      final merged = AIEngine.buildEffectiveMcpRequest(
+        argRequest: 'search repositories',
+        userPrompt: "Can you read Puzzak's github repos?",
+      );
+      expect(merged, contains('Puzzak'));
+      expect(
+        merged,
+        "Can you read Puzzak's github repos? (sub-request: search repositories)",
+      );
+    });
+
+    test('returns userPrompt when argRequest is empty or already contained', () {
+      expect(
+        AIEngine.buildEffectiveMcpRequest(
+          argRequest: '',
+          userPrompt: "Can you read Puzzak's github repos?",
+        ),
+        "Can you read Puzzak's github repos?",
+      );
+      expect(
+        AIEngine.buildEffectiveMcpRequest(
+          argRequest: "puzzak's github repos",
+          userPrompt: "Can you read Puzzak's github repos?",
+        ),
+        "Can you read Puzzak's github repos?",
+      );
+    });
+
+    test('returns argRequest when userPrompt is empty or already contained', () {
+      expect(
+        AIEngine.buildEffectiveMcpRequest(
+          argRequest: 'search repositories for Puzzak',
+          userPrompt: '',
+        ),
+        'search repositories for Puzzak',
+      );
+      expect(
+        AIEngine.buildEffectiveMcpRequest(
+          argRequest: "Can you read Puzzak's github repos? Focus on PAIOS.",
+          userPrompt: "Can you read Puzzak's github repos?",
+        ),
+        "Can you read Puzzak's github repos? Focus on PAIOS.",
+      );
     });
   });
 }

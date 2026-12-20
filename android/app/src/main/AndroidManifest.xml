@@ -59,6 +59,19 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PaiosBubbleActivity"
+            android:exported="false"
+            android:allowEmbedded="true"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:autoRemoveFromRecents="true"
+            android:theme="@style/NormalTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".PaiosVoiceInteractionService"
             android:label="PAIOS Assistant"
@@ -115,6 +128,12 @@
     <queries>
         <package android:name="com.google.android.aicore" />
         <package android:name="page.puzzak.speech" />
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>

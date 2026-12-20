@@ -69,6 +69,8 @@ class RemotePaiosController extends ChangeNotifier
   String _lastThemeSignature = '';
   bool _isPhoneBackgrounded = false;
   bool _downsampleImages = true;
+  List<({String id, String name, String description})>
+      _enabledMcpMentionTargets = const [];
 
   bool get isPhoneBackgrounded => _isPhoneBackgrounded;
 
@@ -216,6 +218,10 @@ class RemotePaiosController extends ChangeNotifier
 
   @override
   bool get downsampleImages => _downsampleImages;
+
+  @override
+  List<({String id, String name, String description})>
+      get enabledMcpMentionTargets => _enabledMcpMentionTargets;
 
   @override
   bool get isAiCoreAvailable => _isAiCoreAvailable;
@@ -480,6 +486,38 @@ class RemotePaiosController extends ChangeNotifier
               _safeNotify();
             }
           }
+          if (map.containsKey('mcp_servers')) {
+            final rawServers = map['mcp_servers'];
+            final parsed = <({String id, String name, String description})>[];
+            if (rawServers is List) {
+              for (final entry in rawServers) {
+                if (entry is! Map) continue;
+                final id = (entry['id'] ?? '').toString().trim();
+                final name = (entry['name'] ?? '').toString().trim();
+                final description =
+                    (entry['description'] ?? '').toString().trim();
+                if (id.isEmpty && name.isEmpty) continue;
+                parsed.add((
+                  id: id.isNotEmpty ? id : name,
+                  name: name.isNotEmpty ? name : id,
+                  description: description,
+                ));
+              }
+            }
+            final nextServers =
+                List<({String id, String name, String description})>.unmodifiable(
+              parsed,
+            );
+            final changed =
+                _enabledMcpMentionTargets.length != nextServers.length ||
+                    !Iterable<int>.generate(nextServers.length).every(
+                      (i) => _enabledMcpMentionTargets[i] == nextServers[i],
+                    );
+            if (changed) {
+              _enabledMcpMentionTargets = nextServers;
+              _safeNotify();
+            }
+          }
         }
       }
     } catch (_) {}
@@ -544,7 +582,7 @@ class RemotePaiosController extends ChangeNotifier
           } else if (!isHeartbeat) {
             _isError = false;
             _status = 'available';
-          } else if (!_isError) {
+          } else if (!_isError && !_isGenerating) {
             _status = 'available';
           }
           if (activeModelName.isNotEmpty) {
@@ -1018,6 +1056,14 @@ class RemotePaiosController extends ChangeNotifier
     return trimmed.isEmpty ? null : trimmed;
   }
 
+  void _clearTransientSubAgentStatus() {
+    if (_status.startsWith('Routing ') ||
+        _status.startsWith('Calling ') ||
+        _status.startsWith('Distilling ')) {
+      _status = '';
+    }
+  }
+
   void _applySsePayload(
     String jsonStr, {
     required Stopwatch stopwatch,
@@ -1058,21 +1104,38 @@ class RemotePaiosController extends ChangeNotifier
       bool mutated = false;
 
       if (delta is Map) {
+        final statusRaw = delta['paios_status'];
+        if (statusRaw is String &&
+            statusRaw.trim().isNotEmpty &&
+            isViewingRequestChat()) {
+          _status = statusRaw.trim();
+          mutated = true;
+        }
+
         final toolCallRaw = delta['paios_tool_call'];
         if (toolCallRaw != null && isViewingRequestChat()) {
           if (_isLoading) {
             _isLoading = false;
           }
+          // Discard any stray pre-tool-call stream draft (e.g. a leading `{`)
+          // so it does not linger as a ghost AI bubble beside the tool pill.
+          _responseText = '';
           final toolCallJson =
               toolCallRaw is String ? toolCallRaw : jsonEncode(toolCallRaw);
-          _context = List<dynamic>.from(_context)
-            ..add(<String, dynamic>{
-              'user': 'Gemini',
-              'message': toolCallJson,
-              'time': DateTime.now().millisecondsSinceEpoch,
-              'author': _assistantAuthorLabel,
-            });
-          _contextSize = _context.length;
+          final isDuplicate = _context.isNotEmpty &&
+              _context.last is Map &&
+              _context.last['user'] == 'Gemini' &&
+              _context.last['message'] == toolCallJson;
+          if (!isDuplicate) {
+            _context = List<dynamic>.from(_context)
+              ..add(<String, dynamic>{
+                'user': 'Gemini',
+                'message': toolCallJson,
+                'time': DateTime.now().millisecondsSinceEpoch,
+                'author': _assistantAuthorLabel,
+              });
+            _contextSize = _context.length;
+          }
           mutated = true;
         }
 
@@ -1086,11 +1149,12 @@ class RemotePaiosController extends ChangeNotifier
               : jsonEncode(toolResultRaw);
           _context = List<dynamic>.from(_context)
             ..add(<String, dynamic>{
-              'user': 'Gemini',
+              'user': 'System',
               'message': '[TOOL RESULT: $resultJson]',
               'time': DateTime.now().millisecondsSinceEpoch,
             });
           _contextSize = _context.length;
+          _clearTransientSubAgentStatus();
           mutated = true;
         }
 
@@ -1119,6 +1183,7 @@ class RemotePaiosController extends ChangeNotifier
           _isLoading = false;
         }
         if (contentChunk.isNotEmpty) {
+          _clearTransientSubAgentStatus();
           _responseText += contentChunk;
           final chunks = incrementTokenChunks();
           _responseTokenCount = chunks;
@@ -1238,6 +1303,7 @@ class RemotePaiosController extends ChangeNotifier
     _isGenerating = true;
     _isLoading = true;
     _isError = false;
+    _status = '';
     _lastPrompt = '';
     _streamingUserMessageTime = now;
     _streamingMessageTime = now;
@@ -1378,6 +1444,7 @@ class RemotePaiosController extends ChangeNotifier
       if (!wasCancelled && isViewingRequestChat()) {
         _isGenerating = false;
         _isLoading = false;
+        _status = '';
         _safeNotify();
       }
 
@@ -1413,12 +1480,17 @@ class RemotePaiosController extends ChangeNotifier
         if (isViewingRequestChat()) {
           _isGenerating = false;
           _isLoading = false;
+          if (!_isError) {
+            _status = '';
+          }
           _lastPrompt = '';
           _responseText = '';
           _currentThoughtChunk = '';
           _streamingUserMessageTime = null;
           _streamingMessageTime = null;
           _safeNotify();
+        } else {
+          _clearTransientSubAgentStatus();
         }
       }
       streamResp?.abort();
@@ -1433,6 +1505,7 @@ class RemotePaiosController extends ChangeNotifier
     resp?.abort();
     _isGenerating = false;
     _isLoading = false;
+    _status = '';
     _lastPrompt = '';
     _responseText = '';
     _currentThoughtChunk = '';

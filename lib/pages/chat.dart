@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
+import 'package:geminilocal/services/chat_bubble_service.dart';
+import 'package:geminilocal/services/cloud_handoff_service.dart';
 import 'package:geminilocal/services/web_image_picker.dart';
 import 'package:m3x_ui/m3x_ui.dart'
     show M3xAdaptiveContentFrame, MotionBlurContainer;
@@ -11,6 +13,7 @@ import 'support/elements.dart';
 
 class ChatPage extends StatefulWidget {
   final bool embedded;
+  final bool isBubble;
   final VoidCallback? onClose;
   final bool isSidebarCollapsed;
   final VoidCallback? onToggleSidebar;
@@ -19,6 +22,7 @@ class ChatPage extends StatefulWidget {
   const ChatPage({
     super.key,
     this.embedded = false,
+    this.isBubble = false,
     this.onClose,
     this.isSidebarCollapsed = false,
     this.onToggleSidebar,
@@ -132,6 +136,163 @@ class ChatPageState extends State<ChatPage> {
       engine.pendingImageBytes = null;
       engine.pendingImageName = null;
     }
+  }
+
+  static final RegExp _mentionTokenPattern = RegExp(r'(?:^|\s)@([^\s@]*)$');
+
+  String _slugifyMentionToken(String raw) {
+    return raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+  }
+
+  void _insertMcpMention(
+    PaiosChatController engine, {
+    required int mentionStart,
+    required int cursor,
+    required ({String id, String name, String description}) server,
+  }) {
+    final String text = engine.prompt.text;
+    if (mentionStart < 0 || cursor < mentionStart || cursor > text.length) {
+      return;
+    }
+    final String trimmedName = server.name.trim();
+    final String mentionHandle =
+        trimmedName.isEmpty || RegExp(r'\s').hasMatch(trimmedName)
+            ? server.id
+            : trimmedName;
+    final String insertion = '@$mentionHandle ';
+    final String nextText = text.replaceRange(mentionStart, cursor, insertion);
+    final int nextCursor = mentionStart + insertion.length;
+    HapticFeedback.selectionClick();
+    engine.prompt.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextCursor),
+    );
+    if (!_promptFocusNode.hasFocus) {
+      _promptFocusNode.requestFocus();
+    }
+  }
+
+  Widget _buildMcpMentionStrip(
+    BuildContext context,
+    PaiosChatController engine,
+    ColorScheme scheme,
+    TextTheme textTheme,
+    bool isCompactHeight,
+    bool aiCoreUnavailable,
+  ) {
+    if (aiCoreUnavailable ||
+        engine.isLoading ||
+        engine.isGenerating ||
+        engine.isContinuing) {
+      return const SizedBox.shrink();
+    }
+    final List<({String id, String name, String description})> targets =
+        engine.enabledMcpMentionTargets;
+    if (targets.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: engine.prompt,
+      builder: (context, value, _) {
+        final TextSelection selection = value.selection;
+        if (!selection.isValid || !selection.isCollapsed) {
+          return const SizedBox.shrink();
+        }
+        final int cursor = selection.baseOffset;
+        final String text = value.text;
+        if (cursor <= 0 || cursor > text.length) {
+          return const SizedBox.shrink();
+        }
+        final String prefix = text.substring(0, cursor);
+        final RegExpMatch? match = _mentionTokenPattern.firstMatch(prefix);
+        if (match == null) {
+          return const SizedBox.shrink();
+        }
+
+        final String query = match.group(1) ?? '';
+        final int mentionStart = cursor - query.length - 1;
+        if (mentionStart < 0 || text[mentionStart] != '@') {
+          return const SizedBox.shrink();
+        }
+
+        final String normalizedQuery = query.toLowerCase();
+        final String slugQuery = _slugifyMentionToken(query);
+        final List<({String id, String name, String description})> matches =
+            normalizedQuery.isEmpty
+                ? targets
+                : targets.where((server) {
+                    final String idLower = server.id.toLowerCase();
+                    final String nameLower = server.name.toLowerCase();
+                    final String nameSlug = _slugifyMentionToken(server.name);
+                    return idLower.contains(normalizedQuery) ||
+                        nameLower.contains(normalizedQuery) ||
+                        nameSlug.contains(normalizedQuery) ||
+                        (slugQuery.isNotEmpty && nameSlug.contains(slugQuery));
+                  }).toList(growable: false);
+
+        if (matches.isEmpty) {
+          return const SizedBox.shrink();
+        }
+
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            isCompactHeight ? 2 : 4,
+            16,
+            0,
+          ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              key: const ValueKey<String>('chat_mcp_mention_strip'),
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int i = 0; i < matches.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    ActionChip(
+                      key: ValueKey<String>(
+                        'chat_mcp_mention_chip_${matches[i].id}',
+                      ),
+                      avatar: Icon(
+                        Icons.hub_outlined,
+                        size: 16,
+                        color: scheme.onSecondaryContainer,
+                      ),
+                      label: Text('@${matches[i].name}'),
+                      labelStyle: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      tooltip: matches[i].description.trim().isNotEmpty
+                          ? matches[i].description
+                          : null,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      backgroundColor:
+                          scheme.secondaryContainer.withValues(alpha: 0.65),
+                      side: BorderSide(color: scheme.outlineVariant),
+                      onPressed: () => _insertMcpMention(
+                        engine,
+                        mentionStart: mentionStart,
+                        cursor: cursor,
+                        server: matches[i],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildVoiceStatusPill(
@@ -273,6 +434,9 @@ class ChatPageState extends State<ChatPage> {
     BuildContext context,
     PaiosChatController engine,
   ) {
+    if (widget.isBubble) {
+      return null;
+    }
     if (widget.embedded) {
       if (widget.onToggleSidebar == null) return null;
       return Padding(
@@ -317,6 +481,15 @@ class ChatPageState extends State<ChatPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
+    _promptFocusNode.canRequestFocus = isCurrentRoute;
+    if (!isCurrentRoute && _promptFocusNode.hasFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !(ModalRoute.of(context)?.isCurrent ?? true)) {
+          _promptFocusNode.unfocus();
+        }
+      });
+    }
     final Widget pageContent = LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool isCompactHeight = constraints.maxHeight < 540;
@@ -336,13 +509,25 @@ class ChatPageState extends State<ChatPage> {
         final bool aiCoreUnavailable =
             !engine.isAiCoreAvailable || modelReportedUnavailable;
         final bool showStatusBanner = aiCoreUnavailable || engine.isError;
+        final String currentChatTitle = () {
+          final raw = engine.chats[engine.currentChat]?["name"]?.toString();
+          if (raw == null || raw.isEmpty) {
+            return engine.dict.value("new_chat");
+          }
+          if (raw == "Still loading") {
+            return engine.dict.value("generating_title");
+          }
+          return raw;
+        }();
 
         return Scaffold(
-            backgroundColor: widget.embedded ? Colors.transparent : null,
+            backgroundColor:
+                (widget.embedded && !widget.isBubble) ? Colors.transparent : null,
             appBar: AppBar(
               scrolledUnderElevation: 0,
-              backgroundColor:
-                  widget.embedded ? Colors.transparent : scheme.surface,
+              backgroundColor: (widget.embedded && !widget.isBubble)
+                  ? Colors.transparent
+                  : scheme.surface,
               surfaceTintColor: Colors.transparent,
               automaticallyImplyLeading: false,
               leading: _buildAppBarLeading(context, engine),
@@ -350,17 +535,7 @@ class ChatPageState extends State<ChatPage> {
                 children: [
                   Flexible(
                     child: Text(
-                      () {
-                        final raw =
-                            engine.chats[engine.currentChat]?["name"]?.toString();
-                        if (raw == null || raw.isEmpty) {
-                          return engine.dict.value("new_chat");
-                        }
-                        if (raw == "Still loading") {
-                          return engine.dict.value("generating_title");
-                        }
-                        return raw;
-                      }(),
+                      currentChatTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -401,7 +576,64 @@ class ChatPageState extends State<ChatPage> {
                 ],
               ),
               actions: [
-                if (supportsNativeSettingsPages &&
+                if (widget.isBubble)
+                  IconButton(
+                    key: const ValueKey<String>('chat_bubble_open_in_app_btn'),
+                    icon: const Icon(Icons.open_in_full_rounded),
+                    tooltip: 'Open in PAIOS',
+                    onPressed: () async {
+                      HapticFeedback.lightImpact();
+                      try {
+                        await const MethodChannel('page.puzzak.paios/bubble')
+                            .invokeMethod<void>('openInMainApp');
+                      } catch (_) {}
+                    },
+                  ),
+                if (ChatBubbleService.isSupported &&
+                    !widget.embedded &&
+                    !widget.isBubble &&
+                    engine.currentChat != "testing")
+                  IconButton(
+                    key: const ValueKey<String>('chat_pop_out_bubble_btn'),
+                    icon: const Icon(Icons.picture_in_picture_alt_rounded),
+                    tooltip: engine.dict.value("bubble_pop_out_tooltip"),
+                    onPressed: () async {
+                      HapticFeedback.lightImpact();
+                      final List<Map<String, dynamic>> recentMessages = engine
+                          .context
+                          .whereType<Map>()
+                          .map((e) => Map<String, dynamic>.from(e))
+                          .toList();
+                      final res = await ChatBubbleService.popOutChatBubble(
+                        chatId: engine.currentChat,
+                        chatTitle: currentChatTitle,
+                        recentMessages: recentMessages,
+                      );
+                      if (!context.mounted) return;
+                      if (res.ok) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              engine.dict.value("bubble_popped_out"),
+                            ),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      } else if (res.reason == 'permission_denied' ||
+                          res.reason == 'bubbles_disabled') {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              engine.dict.value("bubble_permission_needed"),
+                            ),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                if (!widget.isBubble &&
+                    supportsNativeSettingsPages &&
                     engine.currentChat != "testing")
                   IconButton(
                     key: const ValueKey<String>('chat_settings_btn'),
@@ -564,6 +796,8 @@ class ChatPageState extends State<ChatPage> {
                                                         dict: engine.dict,
                                                         isLoading:
                                                             engine.isLoading,
+                                                        isError:
+                                                            engine.isError,
                                                         isContinuing: engine
                                                                 .isContinuing &&
                                                             engine.isLoading,
@@ -814,6 +1048,145 @@ class ChatPageState extends State<ChatPage> {
                                             spacing: 6,
                                             runSpacing: 2,
                                             children: [
+                                              if (engine.lastPrompt
+                                                  .trim()
+                                                  .isNotEmpty)
+                                                FilledButton.tonalIcon(
+                                                  key: const ValueKey<String>(
+                                                    'chat_error_handoff_gemini_btn',
+                                                  ),
+                                                  style: FilledButton.styleFrom(
+                                                    backgroundColor: scheme
+                                                        .secondaryContainer,
+                                                    foregroundColor: scheme
+                                                        .onSecondaryContainer,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                  icon: const Icon(
+                                                    Icons.auto_awesome_rounded,
+                                                    size: 18,
+                                                  ),
+                                                  label: Text(
+                                                    engine.dict.value(
+                                                      "handoff_pill_label",
+                                                    ),
+                                                  ),
+                                                  onPressed: () async {
+                                                    HapticFeedback
+                                                        .lightImpact();
+                                                    final List<
+                                                        Map<String,
+                                                            dynamic>> priorTurns =
+                                                        engine.context
+                                                            .whereType<Map>()
+                                                            .map(
+                                                              (e) => Map<String,
+                                                                      dynamic>.from(
+                                                                  e),
+                                                            )
+                                                            .where((m) {
+                                                      final sender =
+                                                          (m['user'] ??
+                                                                      m['sender'])
+                                                                  ?.toString() ??
+                                                              '';
+                                                      final msg = m['message']
+                                                              ?.toString()
+                                                              .trim() ??
+                                                          '';
+                                                      return (sender ==
+                                                                  'User' ||
+                                                              sender ==
+                                                                  'Gemini') &&
+                                                          msg.isNotEmpty;
+                                                    }).toList();
+                                                    if (priorTurns.isNotEmpty &&
+                                                        (priorTurns.last[
+                                                                        'user'] ??
+                                                                    priorTurns
+                                                                            .last[
+                                                                        'sender'])
+                                                                ?.toString() ==
+                                                            'User' &&
+                                                        priorTurns
+                                                                .last['message']
+                                                                ?.toString()
+                                                                .trim() ==
+                                                            engine.lastPrompt
+                                                                .trim()) {
+                                                      priorTurns.removeLast();
+                                                    }
+                                                    final List<
+                                                        Map<String,
+                                                            dynamic>> recentPrior =
+                                                        priorTurns.length > 4
+                                                            ? priorTurns
+                                                                .sublist(
+                                                                priorTurns
+                                                                        .length -
+                                                                    4,
+                                                              )
+                                                            : priorTurns;
+                                                    final String payload =
+                                                        CloudHandoffService
+                                                            .buildHandoffPayload(
+                                                      userPrompt: engine
+                                                          .lastPrompt
+                                                          .trim(),
+                                                      priorTurns: recentPrior,
+                                                      aiFailureText: engine
+                                                              .status
+                                                              .trim()
+                                                              .isNotEmpty
+                                                          ? engine.status.trim()
+                                                          : null,
+                                                    );
+                                                    final String outcome =
+                                                        await CloudHandoffService
+                                                            .handoffToGemini(
+                                                      payload: payload,
+                                                    );
+                                                    if (!context.mounted) {
+                                                      return;
+                                                    }
+                                                    if (outcome == 'web') {
+                                                      ScaffoldMessenger.of(
+                                                              context)
+                                                          .showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                            engine.dict.value(
+                                                              "handoff_web_copied",
+                                                            ),
+                                                          ),
+                                                          behavior:
+                                                              SnackBarBehavior
+                                                                  .floating,
+                                                        ),
+                                                      );
+                                                    } else if (outcome ==
+                                                        'failed') {
+                                                      ScaffoldMessenger.of(
+                                                              context)
+                                                          .showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                            engine.dict.value(
+                                                              "handoff_failed",
+                                                            ),
+                                                          ),
+                                                          behavior:
+                                                              SnackBarBehavior
+                                                                  .floating,
+                                                        ),
+                                                      );
+                                                    }
+                                                  },
+                                                ),
                                               if (aiCoreUnavailable &&
                                                   !engine.isDemoMode)
                                                 FilledButton.tonalIcon(
@@ -929,6 +1302,14 @@ class ChatPageState extends State<ChatPage> {
                               textTheme,
                               isCompactHeight,
                             ),
+                            _buildMcpMentionStrip(
+                              context,
+                              engine,
+                              scheme,
+                              textTheme,
+                              isCompactHeight,
+                              aiCoreUnavailable,
+                            ),
                             Padding(
                               padding: isCompactHeight
                                   ? const EdgeInsets.symmetric(
@@ -942,8 +1323,9 @@ class ChatPageState extends State<ChatPage> {
                               child: TextField(
                                 focusNode: _promptFocusNode,
                                 controller: engine.prompt,
-                                autofocus:
-                                    !aiCoreUnavailable && !widget.embedded,
+                                autofocus: !aiCoreUnavailable &&
+                                    !widget.embedded &&
+                                    isCurrentRoute,
                                 onChanged: (change) {
                                   engine.scrollChatlog(
                                     const Duration(milliseconds: 250),
@@ -962,7 +1344,8 @@ class ChatPageState extends State<ChatPage> {
                                           const Duration(milliseconds: 500),
                                         );
                                       },
-                                readOnly: aiCoreUnavailable ||
+                                readOnly: !isCurrentRoute ||
+                                    aiCoreUnavailable ||
                                     engine.isLoading ||
                                     engine.isContinuing,
                                 decoration: InputDecoration(
@@ -1081,8 +1464,17 @@ class ChatPageState extends State<ChatPage> {
                                           "chat_composer_unavailable_hint")
                                       : engine.dict.value("prompt"),
                                   alignLabelWithHint: true,
-                                  helperText: engine.isLoading &&
-                                          !(engine.responseText == "")
+                                  helperText: (engine.isLoading ||
+                                              engine.isGenerating) &&
+                                          (engine.status
+                                                  .startsWith('Routing ') ||
+                                              engine.status
+                                                  .startsWith('Calling ') ||
+                                              engine.status
+                                                  .startsWith('Distilling '))
+                                      ? engine.status
+                                      : engine.isLoading &&
+                                              !(engine.responseText == "")
                                       ? engine.dict
                                           .value("generating_hint")
                                           .replaceAll(

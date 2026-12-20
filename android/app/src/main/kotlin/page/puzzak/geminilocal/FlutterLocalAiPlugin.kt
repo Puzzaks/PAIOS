@@ -76,6 +76,9 @@ class FlutterLocalAiPlugin(
         var pendingAssistantChatUnarchived: Boolean = true
 
         @Volatile
+        private var pendingBubbleMode: Pair<Boolean, String?>? = null
+
+        @Volatile
         private var pluginInstanceRef: java.lang.ref.WeakReference<FlutterLocalAiPlugin>? = null
 
         @androidx.annotation.Keep
@@ -104,6 +107,22 @@ class FlutterLocalAiPlugin(
             } else {
                 pendingAssistantChatPayload = messagesJson
                 pendingAssistantChatUnarchived = unarchived
+            }
+        }
+
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun deliverBubbleMode(isBubble: Boolean, chatId: String?) {
+            val plugin = pluginInstanceRef?.get()
+            if (plugin != null && plugin.isMethodChannelReady()) {
+                plugin.coroutineScope.launch(Dispatchers.Main) {
+                    plugin.methodChannel.invokeMethod(
+                        "onBubbleModeChanged",
+                        mapOf("isBubble" to isBubble, "chatId" to chatId)
+                    )
+                }
+            } else {
+                pendingBubbleMode = Pair(isBubble, chatId)
             }
         }
     }
@@ -145,12 +164,24 @@ class FlutterLocalAiPlugin(
         val error: String? = null
     )
 
+    private fun isMethodChannelReady(): Boolean = ::methodChannel.isInitialized
+
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         context = flutterPluginBinding.applicationContext
         pluginInstanceRef = java.lang.ref.WeakReference(this)
 
         methodChannel = MethodChannel(flutterPluginBinding.binaryMessenger, "flutter_local_ai")
         methodChannel.setMethodCallHandler(this)
+
+        pendingBubbleMode?.let { (isBubble, chatId) ->
+            pendingBubbleMode = null
+            coroutineScope.launch(Dispatchers.Main) {
+                methodChannel.invokeMethod(
+                    "onBubbleModeChanged",
+                    mapOf("isBubble" to isBubble, "chatId" to chatId)
+                )
+            }
+        }
 
         downloadChannel = EventChannel(flutterPluginBinding.binaryMessenger, "download_channel")
 
@@ -1924,7 +1955,7 @@ class FlutterLocalAiPlugin(
                             awaitClose { job.cancel() }
                         }.collect { emit(it) }
                     } else {
-                        var fullResponse = ""
+                        val fullResponseBuilder = StringBuilder()
                         var lastFinishReason: String? = null
                         resolved.model.generateContentStream(request)
                             .transform { chunk ->
@@ -1938,7 +1969,8 @@ class FlutterLocalAiPlugin(
                                 if (chunkReason != null) {
                                     lastFinishReason = chunkReason
                                 }
-                                fullResponse += newChunkText
+                                fullResponseBuilder.append(newChunkText)
+                                val fullResponse = fullResponseBuilder.toString()
                                 val generationTime = System.currentTimeMillis() - startTime
                                 val tokenCount = PaiosModelHelper.countEstimatedTokens(fullResponse)
                                 val chunkMap = mutableMapOf<String, Any>(
@@ -1956,6 +1988,7 @@ class FlutterLocalAiPlugin(
                             }
                             .collect { emit(it) }
 
+                        val fullResponse = fullResponseBuilder.toString()
                         val generationTime = System.currentTimeMillis() - startTime
                         val tokenCount = PaiosModelHelper.countEstimatedTokens(fullResponse)
                         val doneMap = mutableMapOf<String, Any>(
@@ -1981,7 +2014,7 @@ class FlutterLocalAiPlugin(
             if (e is CancellationException) throw e
             Log.e("FlutterLocalAi", "generateTextStream error: ${e.javaClass.simpleName} - ${e.message}", e)
             throw Exception(formatAiCoreErrorMessage("Error generating text stream", e), e)
-        }
+        }.flowOn(Dispatchers.IO)
     }
 
     private fun openPlayStore() {

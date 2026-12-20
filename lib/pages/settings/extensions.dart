@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
 import '../../services/internal_tools_service.dart';
+import 'package:geminilocal/services/mcp_client_service.dart';
 import '../support/elements.dart';
 
 class ExtensionsSettingsPage extends StatefulWidget {
@@ -53,16 +54,25 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     final modTools = _toolsForInternalModule(engine, mod);
     final toolNamesSummary = mod.toolNames.join(', ');
     final iconData = _resolveInternalIcon(mod.id);
+    final isSearchModule = mod.id == InternalToolsService.moduleSearch;
+    final parsedSearchHost = Uri.tryParse(engine.searxngInstanceUrl)?.host;
+    final activeSearxngLabel = engine.searxngInstanceUrl.isEmpty
+        ? engine.dict.value('searxng_instance_auto_badge')
+        : (parsedSearchHost != null && parsedSearchHost.isNotEmpty
+            ? parsedSearchHost
+            : engine.searxngInstanceUrl);
 
     return InkWell(
-      onTap: () => _showExtensionDetails(
-        context,
-        mod.id,
-        modTools,
-        isEnabled,
-        customTitle: mod.localizedTitle(engine.dict),
-        customIcon: iconData,
-      ),
+      onTap: isSearchModule
+          ? () => _openSearxngPicker(context, engine)
+          : () => _showExtensionDetails(
+                context,
+                mod.id,
+                modTools,
+                isEnabled,
+                customTitle: mod.localizedTitle(engine.dict),
+                customIcon: iconData,
+              ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: Row(
@@ -134,7 +144,153 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    "${mod.tools.length} ${mod.tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} • $toolNamesSummary",
+                    "${mod.tools.length} ${mod.tools.length == 1 ? engine.dict.value("tool_singular") : engine.dict.value("tool_plural")} · $toolNamesSummary${isSearchModule ? " · $activeSearxngLabel" : ""}",
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: scheme.outline,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Switch(
+              value: isSearchModule
+                  ? (isEnabled && engine.searxngInstanceUrl.trim().isNotEmpty)
+                  : isEnabled,
+              onChanged: (val) async {
+                if (isSearchModule &&
+                    val &&
+                    engine.searxngInstanceUrl.trim().isEmpty) {
+                  _openSearxngPicker(context, engine);
+                  return;
+                }
+                await engine.setExtensionEnabled(mod.id, val);
+                if (!mounted) return;
+                setState(() {});
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openSearxngPicker(BuildContext context, AIEngine engine) {
+    final scheme = Theme.of(context).colorScheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: scheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (bottomSheetContext) => const _SearxngInstancePickerSheet(),
+    );
+  }
+
+  Widget _buildMcpServerTile(
+    BuildContext context,
+    AIEngine engine,
+    ColorScheme scheme,
+    McpServerConfig server,
+  ) {
+    final isEnabled = server.enabled;
+    final hasError =
+        server.lastError != null && server.lastError!.trim().isNotEmpty;
+    final desc = server.description.trim();
+    final toolUnit = server.tools.length == 1
+        ? engine.dict.value("tool_singular")
+        : engine.dict.value("tool_plural");
+    final toolsSummary =
+        "${server.enabledTools.length}/${server.tools.length} $toolUnit";
+
+    return InkWell(
+      onTap: () => _showMcpServerDetails(context, server.id),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: isEnabled
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(
+                Icons.hub_rounded,
+                color: isEnabled
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          server.name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: hasError
+                              ? scheme.errorContainer
+                              : scheme.tertiaryContainer,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          hasError
+                              ? engine.dict.value("mcp_sync_error")
+                              : engine.dict.value("online_badge"),
+                          style: TextStyle(
+                            color: hasError
+                                ? scheme.onErrorContainer
+                                : scheme.onTertiaryContainer,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    desc.isNotEmpty ? desc : server.url,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    desc.isNotEmpty
+                        ? "$toolsSummary • ${server.url}"
+                        : toolsSummary,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: scheme.outline,
                       fontSize: 12,
@@ -147,12 +303,36 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
             Switch(
               value: isEnabled,
               onChanged: (val) async {
-                await engine.setExtensionEnabled(mod.id, val);
-                setState(() {});
+                HapticFeedback.selectionClick();
+                await engine.toggleMcpServer(server.id, val);
+                if (mounted) setState(() {});
               },
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  void _openAddMcpServerPage(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const _AddMcpServerPage(),
+      ),
+    );
+  }
+
+  void _showMcpServerDetails(BuildContext context, String serverId) {
+    final scheme = Theme.of(context).colorScheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: scheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (bottomSheetContext) => _McpServerDetailsSheet(
+        serverId: serverId,
       ),
     );
   }
@@ -854,6 +1034,37 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                   .toList(),
                             ),
 
+                            // Section 2c: Remote MCP Servers (Online)
+                            Category.settings(
+                              title: engine.dict.value("mcp_servers_section"),
+                              context: context,
+                            ),
+                            cards.cardGroup([
+                              ...engine.mcpServers.map(
+                                (server) => _buildMcpServerTile(
+                                  context,
+                                  engine,
+                                  scheme,
+                                  server,
+                                ),
+                              ),
+                              CardContents.tapIcon(
+                                title: engine.dict.value("mcp_add_server"),
+                                subtitle:
+                                    engine.dict.value("mcp_add_server_desc"),
+                                action: () => _openAddMcpServerPage(context),
+                                icon: Icons.add_circle_outline_rounded,
+                                color: scheme.onPrimaryContainer,
+                                colorBG: scheme.primaryContainer,
+                              ),
+                            ]),
+                            text.infoShort(
+                              title: engine.dict.value("mcp_online_note"),
+                              subtitle: "",
+                              action: () {},
+                              context: context,
+                            ),
+
                             // Section 3: Connected Extensions
                             Category.settings(
                               title: engine.dict.value("connected_extensions"),
@@ -1083,6 +1294,1242 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
           );
         },
       ),
+    );
+  }
+}
+
+class _AddMcpServerPage extends StatefulWidget {
+  const _AddMcpServerPage();
+
+  @override
+  State<_AddMcpServerPage> createState() => _AddMcpServerPageState();
+}
+
+class _AddMcpServerPageState extends State<_AddMcpServerPage> {
+  static const List<({String label, String url})> _presets = [
+    (label: 'You.com', url: 'https://api.you.com/mcp/free'),
+    (label: 'PromptQuorum', url: 'https://www.promptquorum.com/api/mcp'),
+    (label: 'DeepWiki', url: 'https://mcp.deepwiki.com/mcp'),
+  ];
+
+  final TextEditingController _urlController = TextEditingController();
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _tokenController = TextEditingController();
+  bool _isConnecting = false;
+  bool _obscureToken = true;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    _nameController.dispose();
+    _tokenController.dispose();
+    super.dispose();
+  }
+
+  static String _normalizePresetUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.hasScheme && uri.host.isNotEmpty) {
+      final normalized = uri
+          .replace(
+            scheme: uri.scheme.toLowerCase(),
+            host: uri.host.toLowerCase(),
+          )
+          .toString();
+      return normalized.replaceFirst(RegExp(r'/+$'), '');
+    }
+    return trimmed.toLowerCase().replaceFirst(RegExp(r'/+$'), '');
+  }
+
+  bool _isValidHttpUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return (scheme == 'http' || scheme == 'https') && uri.host.isNotEmpty;
+  }
+
+  InputDecoration _fieldDecoration(
+    ColorScheme scheme, {
+    required String hintText,
+    Widget? suffixIcon,
+  }) {
+    return InputDecoration(
+      hintText: hintText,
+      filled: true,
+      fillColor: scheme.surfaceContainer,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(15),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(15),
+        borderSide: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.5),
+        ),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(15),
+        borderSide: BorderSide(color: scheme.primary, width: 2),
+      ),
+      suffixIcon: suffixIcon,
+    );
+  }
+
+  Future<void> _submit(AIEngine engine) async {
+    final trimmedUrl = _urlController.text.trim();
+    if (!_isValidHttpUrl(trimmedUrl)) {
+      setState(() {
+        _errorMessage = engine.dict.value("mcp_server_url_invalid");
+      });
+      return;
+    }
+
+    final trimmedName = _nameController.text.trim();
+    final trimmedToken = _tokenController.text.trim();
+
+    setState(() {
+      _isConnecting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await engine.addMcpServer(
+        url: trimmedUrl,
+        name: trimmedName.isEmpty ? null : trimmedName,
+        bearerToken: trimmedToken.isEmpty ? null : trimmedToken,
+      );
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      Navigator.of(context).pop();
+    } on McpException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isConnecting = false;
+        _errorMessage = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isConnecting = false;
+        _errorMessage = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Consumer<AIEngine>(
+      builder: (context, engine, _) {
+        final existingUrls = engine.mcpServers
+            .map((s) => _normalizePresetUrl(s.url))
+            .toSet();
+        final availablePresets = _presets
+            .where((p) => !existingUrls.contains(_normalizePresetUrl(p.url)))
+            .toList(growable: false);
+        final canSubmit =
+            !_isConnecting && _isValidHttpUrl(_urlController.text.trim());
+
+        return Scaffold(
+          body: CustomScrollView(
+            slivers: [
+              SliverAppBar.large(
+                surfaceTintColor: Colors.transparent,
+                pinned: true,
+                leading: Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 5),
+                  child: IconButton(
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    onPressed:
+                        _isConnecting ? null : () => Navigator.pop(context),
+                  ),
+                ),
+                title: Text(engine.dict.value("mcp_add_server")),
+                actions: [
+                  IconButton(
+                    tooltip: _isConnecting
+                        ? engine.dict.value("mcp_connecting")
+                        : engine.dict.value("mcp_connect_discover"),
+                    icon: _isConnecting
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.check_rounded),
+                    onPressed: canSubmit ? () => _submit(engine) : null,
+                  ),
+                ],
+              ),
+              SliverToBoxAdapter(
+                child: M3xAdaptiveContentFrame(
+                  maxWidth: 880,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Category.settings(
+                        title: engine.dict.tryValue("mcp_server_info") ??
+                            "Server info",
+                        context: context,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 4,
+                        ),
+                        child: TextField(
+                          controller: _nameController,
+                          enabled: !_isConnecting,
+                          decoration: _fieldDecoration(
+                            scheme,
+                            hintText: engine.dict.value("mcp_server_name_label"),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 4,
+                        ),
+                        child: TextField(
+                          controller: _urlController,
+                          enabled: !_isConnecting,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          onChanged: (_) => setState(() {
+                            if (_errorMessage != null) {
+                              _errorMessage = null;
+                            }
+                          }),
+                          decoration: _fieldDecoration(
+                            scheme,
+                            hintText: engine.dict.value("mcp_server_url_hint"),
+                            suffixIcon: _isConnecting
+                                ? const Padding(
+                                    padding: EdgeInsets.all(14),
+                                    child: SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  )
+                                : (_urlController.text.isNotEmpty
+                                    ? IconButton(
+                                        icon: const Icon(Icons.clear_rounded),
+                                        onPressed: () {
+                                          setState(() {
+                                            _urlController.clear();
+                                            _errorMessage = null;
+                                          });
+                                        },
+                                      )
+                                    : null),
+                          ),
+                        ),
+                      ),
+                      if (availablePresets.isNotEmpty)
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 15,
+                              vertical: 8,
+                            ),
+                            child: Wrap(
+                              spacing: 8,
+                              clipBehavior: Clip.none,
+                              direction: Axis.horizontal,
+                              children: availablePresets.map((preset) {
+                                return ActionChip(
+                                  avatar: const Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(preset.label),
+                                  onPressed: _isConnecting
+                                      ? null
+                                      : () {
+                                          HapticFeedback.selectionClick();
+                                          setState(() {
+                                            _nameController.text = preset.label;
+                                            _urlController.text = preset.url;
+                                            _errorMessage = null;
+                                          });
+                                        },
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 8),
+                      text.infoShort(
+                        title: engine.dict.value("mcp_online_note"),
+                        subtitle: "",
+                        action: () {},
+                        context: context,
+                      ),
+                      Category.settings(
+                        title: engine.dict.tryValue("mcp_auth_section") ??
+                            "Authentication",
+                        context: context,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 4,
+                        ),
+                        child: TextField(
+                          controller: _tokenController,
+                          enabled: !_isConnecting,
+                          obscureText: _obscureToken,
+                          autocorrect: false,
+                          decoration: _fieldDecoration(
+                            scheme,
+                            hintText:
+                                engine.dict.value("mcp_server_token_label"),
+                            suffixIcon: IconButton(
+                              onPressed: _isConnecting
+                                  ? null
+                                  : () => setState(
+                                        () => _obscureToken = !_obscureToken,
+                                      ),
+                              icon: Icon(
+                                _obscureToken
+                                    ? Icons.visibility_rounded
+                                    : Icons.visibility_off_rounded,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_errorMessage != null)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 8,
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: scheme.errorContainer,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.error_outline_rounded,
+                                  size: 18,
+                                  color: scheme.onErrorContainer,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _errorMessage!,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: scheme.onErrorContainer,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(15, 16, 15, 32),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                            ),
+                            onPressed: canSubmit ? () => _submit(engine) : null,
+                            icon: _isConnecting
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: scheme.onPrimary,
+                                    ),
+                                  )
+                                : const Icon(Icons.hub_rounded, size: 20),
+                            label: Text(
+                              _isConnecting
+                                  ? engine.dict.value("mcp_connecting")
+                                  : engine.dict.value("mcp_connect_discover"),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _McpServerDetailsSheet extends StatefulWidget {
+  final String serverId;
+
+  const _McpServerDetailsSheet({required this.serverId});
+
+  @override
+  State<_McpServerDetailsSheet> createState() => _McpServerDetailsSheetState();
+}
+
+class _McpServerDetailsSheetState extends State<_McpServerDetailsSheet> {
+  final TextEditingController _descController = TextEditingController();
+  bool _initializedDesc = false;
+  bool _isRefreshing = false;
+  bool _isSavingDesc = false;
+  bool _isRegeneratingDesc = false;
+  bool _isRemoving = false;
+  String? _actionError;
+
+  @override
+  void dispose() {
+    _descController.dispose();
+    super.dispose();
+  }
+
+  McpServerConfig? _findServer(AIEngine engine) {
+    for (final s in engine.mcpServers) {
+      if (s.id == widget.serverId) return s;
+    }
+    return null;
+  }
+
+  String _formatSyncTime(DateTime? dt, AIEngine engine) {
+    if (dt == null) return engine.dict.value("mcp_never_synced");
+    final local = dt.toLocal();
+    String pad2(int n) => n.toString().padLeft(2, '0');
+    return "${local.year}-${pad2(local.month)}-${pad2(local.day)} "
+        "${pad2(local.hour)}:${pad2(local.minute)}";
+  }
+
+  Future<void> _saveDescription(AIEngine engine, String serverId) async {
+    setState(() {
+      _isSavingDesc = true;
+      _actionError = null;
+    });
+    try {
+      await engine.updateMcpServerDescription(
+        serverId,
+        _descController.text.trim(),
+      );
+      if (!mounted) return;
+      HapticFeedback.lightImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(engine.dict.value("saved")),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _actionError = e.toString());
+    } finally {
+      if (mounted) setState(() => _isSavingDesc = false);
+    }
+  }
+
+  Future<void> _regenerateDescription(AIEngine engine, String serverId) async {
+    setState(() {
+      _isRegeneratingDesc = true;
+      _actionError = null;
+    });
+    try {
+      final updated = await engine.regenerateMcpServerDescription(serverId);
+      if (!mounted) return;
+      _descController.text = updated.description;
+      HapticFeedback.lightImpact();
+    } on McpException catch (e) {
+      if (!mounted) return;
+      setState(() => _actionError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _actionError = e.toString());
+    } finally {
+      if (mounted) setState(() => _isRegeneratingDesc = false);
+    }
+  }
+
+  Future<void> _refreshTools(AIEngine engine, String serverId) async {
+    setState(() {
+      _isRefreshing = true;
+      _actionError = null;
+    });
+    try {
+      final updated = await engine.refreshMcpServer(serverId);
+      if (!mounted) return;
+      if (_descController.text.trim().isEmpty &&
+          updated.description.trim().isNotEmpty) {
+        _descController.text = updated.description;
+      }
+      HapticFeedback.lightImpact();
+    } on McpException catch (e) {
+      if (!mounted) return;
+      setState(() => _actionError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _actionError = e.toString());
+    } finally {
+      if (mounted) setState(() => _isRefreshing = false);
+    }
+  }
+
+  Future<void> _confirmAndRemove(AIEngine engine, McpServerConfig server) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final scheme = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          title: Text(engine.dict.value("mcp_remove_server_confirm_title")),
+          content: Text(engine.dict.value("mcp_remove_server_confirm_desc")),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(engine.dict.value("mcp_cancel")),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(engine.dict.value("mcp_remove_server")),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isRemoving = true);
+    try {
+      await engine.removeMcpServer(server.id);
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isRemoving = false;
+        _actionError = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Consumer<AIEngine>(
+      builder: (context, engine, _) {
+        final server = _findServer(engine);
+        if (server == null) {
+          return const SizedBox.shrink();
+        }
+
+        if (!_initializedDesc) {
+          _descController.text = server.description;
+          _initializedDesc = true;
+        }
+
+        final hasError =
+            server.lastError != null && server.lastError!.trim().isNotEmpty;
+
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.72,
+          minChildSize: 0.45,
+          maxChildSize: 0.92,
+          builder: (context, scrollController) {
+            return Column(
+              children: [
+                const SizedBox(height: 12),
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Icon(
+                          Icons.hub_rounded,
+                          color: scheme.onPrimaryContainer,
+                          size: 26,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              server.name,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              server.url,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              "${engine.dict.value("mcp_last_synced")}: "
+                              "${_formatSyncTime(server.lastSyncedAt, engine)}",
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: scheme.outline,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: server.enabled
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          server.enabled
+                              ? engine.dict.value("extension_active")
+                              : engine.dict.value("extension_disabled"),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: server.enabled
+                                ? scheme.onPrimaryContainer
+                                : scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView(
+                    controller: scrollController,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 16,
+                    ),
+                    children: [
+                      if (hasError || _actionError != null) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 16),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: scheme.errorContainer,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.error_outline_rounded,
+                                size: 20,
+                                color: scheme.onErrorContainer,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  _actionError ?? server.lastError!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: scheme.onErrorContainer,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      Text(
+                        engine.dict.value("mcp_summary_label"),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: _descController,
+                        minLines: 2,
+                        maxLines: 3,
+                        decoration: InputDecoration(
+                          hintText: engine.dict.value("mcp_summary_hint"),
+                          filled: true,
+                          fillColor: scheme.surfaceContainerLow,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: _isSavingDesc || _isRegeneratingDesc
+                                ? null
+                                : () => _saveDescription(engine, server.id),
+                            icon: _isSavingDesc
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.check_rounded, size: 18),
+                            label: Text(engine.dict.value("save")),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _isSavingDesc || _isRegeneratingDesc
+                                ? null
+                                : () =>
+                                    _regenerateDescription(engine, server.id),
+                            icon: _isRegeneratingDesc
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 18,
+                                  ),
+                            label: Text(
+                              engine.dict.value("mcp_regenerate_summary"),
+                            ),
+                          ),
+                          FilledButton.tonalIcon(
+                            onPressed: _isRefreshing
+                                ? null
+                                : () => _refreshTools(engine, server.id),
+                            icon: _isRefreshing
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.refresh_rounded, size: 18),
+                            label: Text(
+                              _isRefreshing
+                                  ? engine.dict.value("mcp_refreshing")
+                                  : engine.dict.value("mcp_refresh_tools"),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Text(
+                          "${engine.dict.value("tools_count")} "
+                          "(${server.enabledTools.length}/${server.tools.length})",
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      if (server.tools.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.all(24.0),
+                          child: Center(
+                            child: Text(
+                              engine.dict.value("mcp_no_tools_discovered"),
+                              style: TextStyle(color: scheme.onSurfaceVariant),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        )
+                      else
+                        ...server.tools.map((tool) {
+                          final subtitleText = tool.description.trim().isNotEmpty
+                              ? tool.description.trim()
+                              : tool.title.trim();
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color:
+                                    scheme.outlineVariant.withValues(alpha: 0.5),
+                              ),
+                            ),
+                            child: SwitchListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 4,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              title: Text(
+                                tool.name,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                              subtitle: subtitleText.isNotEmpty
+                                  ? Text(
+                                      subtitleText,
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    )
+                                  : null,
+                              value: tool.enabled,
+                              onChanged: (val) async {
+                                HapticFeedback.selectionClick();
+                                await engine.toggleMcpServerTool(
+                                  server.id,
+                                  tool.name,
+                                  val,
+                                );
+                              },
+                            ),
+                          );
+                        }),
+                      const SizedBox(height: 16),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: scheme.error,
+                          side: BorderSide(color: scheme.error),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                        ),
+                        onPressed: _isRemoving
+                            ? null
+                            : () => _confirmAndRemove(engine, server),
+                        icon: _isRemoving
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: scheme.error,
+                                ),
+                              )
+                            : const Icon(Icons.delete_outline_rounded),
+                        label: Text(engine.dict.value("mcp_remove_server")),
+                      ),
+                      const SizedBox(height: 24),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _SearxngInstancePickerSheet extends StatefulWidget {
+  const _SearxngInstancePickerSheet();
+
+  @override
+  State<_SearxngInstancePickerSheet> createState() =>
+      _SearxngInstancePickerSheetState();
+}
+
+class _SearxngInstancePickerSheetState
+    extends State<_SearxngInstancePickerSheet> {
+  final TextEditingController _customUrlController = TextEditingController();
+  bool _initializedUrl = false;
+  bool _isSavingCustom = false;
+  bool _isTestingCustom = false;
+  ({bool ok, int latencyMs, int resultCount, String? error})? _customTestResult;
+
+  @override
+  void dispose() {
+    _customUrlController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _selectAuto(AIEngine engine) async {
+    HapticFeedback.selectionClick();
+    await engine.setSearxngInstanceUrl('');
+    await engine.setExtensionEnabled(
+      InternalToolsService.moduleSearch,
+      false,
+    );
+    if (!mounted) return;
+    setState(() {
+      _customUrlController.clear();
+      _customTestResult = null;
+    });
+  }
+
+  Future<void> _testCustomUrl(AIEngine engine) async {
+    final url = _customUrlController.text.trim();
+    if (url.isEmpty) return;
+    HapticFeedback.lightImpact();
+    setState(() {
+      _isTestingCustom = true;
+      _customTestResult = null;
+    });
+    try {
+      final res = await engine.internalToolsService.testSearxngInstance(url);
+      if (!mounted) return;
+      setState(() {
+        _customTestResult = res;
+        _isTestingCustom = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _customTestResult = (
+          ok: false,
+          latencyMs: 0,
+          resultCount: 0,
+          error: e.toString(),
+        );
+        _isTestingCustom = false;
+      });
+    }
+  }
+
+  Future<void> _saveCustomUrl(AIEngine engine) async {
+    final url = _customUrlController.text.trim();
+    if (url.isEmpty) return;
+    setState(() => _isSavingCustom = true);
+    try {
+      await engine.setSearxngInstanceUrl(url);
+      await engine.setExtensionEnabled(
+        InternalToolsService.moduleSearch,
+        true,
+      );
+      if (!mounted) return;
+      HapticFeedback.lightImpact();
+      setState(() => _isSavingCustom = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(engine.dict.value('saved')),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isSavingCustom = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final successBg = isDark
+        ? Colors.green.shade900.withValues(alpha: 0.45)
+        : Colors.green.shade50;
+    final successFg = isDark ? Colors.green.shade200 : Colors.green.shade800;
+
+    return Consumer<AIEngine>(
+      builder: (context, engine, _) {
+        if (!_initializedUrl) {
+          _customUrlController.text = engine.searxngInstanceUrl;
+          _initializedUrl = true;
+        }
+
+        final currentUrl = engine.searxngInstanceUrl.trim();
+        final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
+
+        return Padding(
+          padding: EdgeInsets.only(bottom: keyboardInset),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 12),
+                  Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 16, 16, 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Icon(
+                            Icons.travel_explore_rounded,
+                            color: scheme.onPrimaryContainer,
+                            size: 26,
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Text(
+                            engine.dict.value('searxng_picker_title'),
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          engine.dict.value('searxng_custom_url_label'),
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _customUrlController,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          onChanged: (_) => setState(() {}),
+                          decoration: InputDecoration(
+                            hintText:
+                                engine.dict.value('searxng_custom_url_hint'),
+                            filled: true,
+                            fillColor: scheme.surfaceContainer,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              borderSide: BorderSide.none,
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              borderSide: BorderSide(
+                                color: scheme.outlineVariant
+                                    .withValues(alpha: 0.5),
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              borderSide: BorderSide(
+                                color: scheme.primary,
+                                width: 2,
+                              ),
+                            ),
+                            suffixIcon: _customUrlController.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear_rounded),
+                                    onPressed: () {
+                                      _customUrlController.clear();
+                                      setState(() => _customTestResult = null);
+                                    },
+                                  )
+                                : null,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: _isTestingCustom ||
+                                      _customUrlController.text.trim().isEmpty
+                                  ? null
+                                  : () => _testCustomUrl(engine),
+                              icon: _isTestingCustom
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.network_check_rounded,
+                                      size: 18,
+                                    ),
+                              label: Text(
+                                _isTestingCustom
+                                    ? engine.dict.value('searxng_testing')
+                                    : engine.dict
+                                        .value('searxng_test_connection'),
+                              ),
+                            ),
+                            FilledButton.icon(
+                              onPressed: _isSavingCustom ||
+                                      _customUrlController.text.trim().isEmpty
+                                  ? null
+                                  : () => _saveCustomUrl(engine),
+                              icon: _isSavingCustom
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.check_rounded, size: 18),
+                              label: Text(
+                                engine.dict.value('searxng_save_custom'),
+                              ),
+                            ),
+                            if (currentUrl.isNotEmpty)
+                              TextButton.icon(
+                                onPressed: _isSavingCustom || _isTestingCustom
+                                    ? null
+                                    : () => _selectAuto(engine),
+                                icon: const Icon(
+                                  Icons.restart_alt_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  engine.dict.tryValue(
+                                        'searxng_reset_default',
+                                      ) ??
+                                      'Use Wikipedia',
+                                ),
+                              ),
+                          ],
+                        ),
+                        if (_customTestResult != null) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: _customTestResult!.ok
+                                  ? successBg
+                                  : scheme.errorContainer,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  _customTestResult!.ok
+                                      ? Icons.check_circle_outline_rounded
+                                      : Icons.error_outline_rounded,
+                                  size: 18,
+                                  color: _customTestResult!.ok
+                                      ? successFg
+                                      : scheme.onErrorContainer,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _customTestResult!.ok
+                                        ? "${engine.dict.value('searxng_test_success')} · ${_customTestResult!.latencyMs}ms · ${_customTestResult!.resultCount}"
+                                        : "${engine.dict.value('searxng_test_failed')}${(_customTestResult!.error?.isNotEmpty ?? false) ? ': ${_customTestResult!.error}' : ''}",
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: _customTestResult!.ok
+                                          ? successFg
+                                          : scheme.onErrorContainer,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 18,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                engine.dict.value('searxng_auto_desc'),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

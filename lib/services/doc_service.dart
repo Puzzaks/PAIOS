@@ -542,37 +542,93 @@ class DocService with ChangeNotifier {
         lowerQuery.contains('what is paios') ||
         lowerQuery.contains('about paios');
 
+    const stopWords = <String>{
+      'requirements',
+      'requirement',
+      'using',
+      'need',
+      'much',
+      'how',
+      'what',
+      'does',
+      'can',
+      'for',
+      'the',
+      'with',
+      'about',
+      'info',
+      'information',
+      'details',
+      'please',
+      'tell',
+      'me',
+      'my',
+      'your',
+      'get',
+      'check',
+      'find',
+      'show',
+      'help',
+    };
+
     const domainKeywords = <String>{
-      'busy',
-      'background',
+      'aicore',
+      'mcp',
+      'nano',
+      'paios',
+      'mlkit',
+      'mesh',
+      'pixel',
+      'error',
+      'thinking',
+      'audio',
+      'speech',
+      'summarization',
+      'proofreading',
+      'rewriting',
+      'image',
+      'prompt',
       'token',
       'quota',
-      'pixel',
-      'vision',
-      'paios',
-      'puzzak',
-      'yourself',
-      'who',
-      'about',
-      'assistant',
-      'overlay',
+      'download',
+      'device',
+      'devices',
+      'server',
+      'api',
+      'web',
       'extension',
       'extensions',
-      'mesh',
+      'busy',
+      'background',
+      'vision',
+      'puzzak',
+      'assistant',
+      'overlay',
       'feature',
       'features',
       'v3',
       'v4',
-      'nano',
       'privacy',
       'offline',
       'weather',
       'wikipedia',
     };
 
+    final distinctMeaningfulTerms = rawTerms
+        .where((t) =>
+            (t.length >= 2 || t.startsWith('-')) && !stopWords.contains(t))
+        .toSet();
+
+    if (!isSelfIdentityQuery && distinctMeaningfulTerms.isEmpty) {
+      return const [];
+    }
+
     for (final page in _pages.values) {
       for (final section in page.sections) {
         double score = 0.0;
+        bool exactQueryMatched = false;
+        bool hasDomainKeywordMatch = false;
+        final matchedTerms = <String>{};
         final lowerTitle = section.title.toLowerCase();
         final lowerContent = section.content.toLowerCase();
 
@@ -587,20 +643,24 @@ class DocService with ChangeNotifier {
         // Exact full query match in title (highest confidence)
         if (lowerTitle.contains(lowerQuery)) {
           score += 60.0;
+          exactQueryMatched = true;
         }
         // Exact full query match in content
         if (lowerContent.contains(lowerQuery)) {
           score += 30.0;
+          exactQueryMatched = true;
         }
 
-        for (final term in rawTerms) {
-          if (term.length < 2 && !term.startsWith('-')) continue;
+        for (final term in distinctMeaningfulTerms) {
           final stem = _stem(term);
 
           // Title keyword match (exact or stemmed)
-          if (lowerTitle.contains(term)) {
+          final bool inTitleExact = lowerTitle.contains(term);
+          final bool inTitleStem =
+              !inTitleExact && stem.length >= 4 && lowerTitle.contains(stem);
+          if (inTitleExact) {
             score += 30.0;
-          } else if (stem.length >= 4 && lowerTitle.contains(stem)) {
+          } else if (inTitleStem) {
             score += 20.0;
           }
 
@@ -615,19 +675,34 @@ class DocService with ChangeNotifier {
             score += 3.0 * (effectiveMatches > 8 ? 8 : effectiveMatches);
           }
 
+          final bool matchedThisTerm =
+              inTitleExact || inTitleStem || effectiveMatches > 0;
+          if (!matchedThisTerm) continue;
+
+          matchedTerms.add(term);
+
           // Specific boost for domain keywords and error codes
           if (term.startsWith('-') ||
               domainKeywords.contains(term) ||
+              domainKeywords.contains(stem) ||
               term.startsWith('downsampl')) {
-            if (lowerTitle.contains(term) || lowerTitle.contains(stem)) {
+            hasDomainKeywordMatch = true;
+            if (inTitleExact || inTitleStem) {
               score += 25.0;
-            } else if (lowerContent.contains(term) || lowerContent.contains(stem)) {
+            } else if (effectiveMatches > 0) {
               score += 15.0;
             }
           }
         }
 
-        if (score >= 4.0) {
+        final bool passesRelevanceGuard = isSelfIdentityQuery ||
+            exactQueryMatched ||
+            (hasDomainKeywordMatch && score >= 6.0) ||
+            (distinctMeaningfulTerms.length >= 3
+                ? (matchedTerms.length >= 2 && score >= 9.0)
+                : (matchedTerms.isNotEmpty && score >= 6.0));
+
+        if (passesRelevanceGuard && score >= 4.0) {
           results.add(DocSearchResult(
             found: true,
             title: section.title,

@@ -133,7 +133,16 @@ void main() {
       final search = InternalToolsService.moduleById('paios.search')!;
       expect(search.defaultEnabled, isFalse);
       expect(search.requiresInternet, isTrue);
-      expect(search.toolNames, equals(['duckduckgo_search']));
+      expect(search.title, equals('Web Search (SearXNG)'));
+      expect(search.toolNames, equals(['web_search']));
+      expect(
+        InternalToolsService.moduleForTool('web_search')?.id,
+        equals('paios.search'),
+      );
+      expect(
+        InternalToolsService.moduleForTool('duckduckgo_search')?.id,
+        equals('paios.search'),
+      );
 
       final weather = InternalToolsService.moduleById('paios.weather')!;
       expect(weather.defaultEnabled, isFalse);
@@ -243,10 +252,11 @@ Some citation about climate and economy.
 
       final summary = await service.wikipediaSummary('Kyiv');
       final details = await service.wikipediaDetails('Kyiv', 'climate');
+      final web = await service.webSearch('Dart');
       final ddg = await service.duckDuckGoSearch('Dart');
       final weather = await service.weatherForecast('Kyiv');
 
-      for (final res in [summary, details, ddg, weather]) {
+      for (final res in [summary, details, web, ddg, weather]) {
         expect(res['error'], equals('device_offline'));
         expect(
           res['message'],
@@ -395,11 +405,10 @@ Football is very popular in the city.
       );
     });
 
-    test('duckDuckGoSearch extracts compact instant answer and handles empty results', () async {
+    test('fetchSearxSpaceInstances filters, sorts (>=98% uptime tier first, then latency), and caches', () async {
       final handlers = Queue<FakeRouteHandler>.from([
         (uri, headers) {
-          expect(uri.host, equals('api.duckduckgo.com'));
-          expect(uri.queryParameters['format'], equals('json'));
+          expect(uri.toString(), equals('https://searx.space/data/instances.json'));
           expect(
             headers.value('user-agent'),
             equals(InternalToolsService.userAgent),
@@ -407,36 +416,141 @@ Football is very popular in the city.
           return FakeHttpResponseSpec(
             200,
             jsonEncode({
-              'Heading': 'Dart (programming language)',
-              'AbstractText':
-                  'Dart is a programming language designed for client development, such as for the web and mobile apps.',
-              'AbstractURL': 'https://en.wikipedia.org/wiki/Dart_(programming_language)',
-              'Answer': '',
-              'Definition': '',
-              'RelatedTopics': [
-                {'Text': 'Flutter uses Dart for multi-platform UI.'},
-                {
-                  'Name': 'Ecosystem',
-                  'Topics': [
-                    {'Text': 'pub.dev hosts Dart packages.'},
-                    {'Text': 'Dart compiles to ARM and x64 machine code.'},
-                    {'Text': 'Fourth item should be capped out.'},
-                  ],
+              'instances': {
+                'http://insecure.example/': {
+                  'network_type': 'normal',
+                  'http': {'status_code': 200, 'error': null},
+                  'analytics': false,
+                  'uptime': {'uptimeDay': 100.0},
+                  'timing': {
+                    'search': {
+                      'error': null,
+                      'working_engines': 10,
+                      'all': {'median': 0.2},
+                    },
+                  },
                 },
+                'https://onion.example/': {
+                  'network_type': 'tor',
+                  'http': {'status_code': 200, 'error': null},
+                  'analytics': false,
+                  'uptime': {'uptimeDay': 100.0},
+                  'timing': {
+                    'search': {
+                      'error': null,
+                      'working_engines': 10,
+                      'all': {'median': 0.2},
+                    },
+                  },
+                },
+                'https://analytics.example/': {
+                  'network_type': 'normal',
+                  'http': {'status_code': 200, 'error': null},
+                  'analytics': true,
+                  'uptime': {'uptimeDay': 100.0},
+                  'timing': {
+                    'search': {
+                      'error': null,
+                      'working_engines': 10,
+                      'all': {'median': 0.2},
+                    },
+                  },
+                },
+                'https://broken-search.example/': {
+                  'network_type': 'normal',
+                  'http': {'status_code': 200, 'error': null},
+                  'analytics': false,
+                  'uptime': {'uptimeDay': 99.0},
+                  'timing': {
+                    'search': {'error': 'timeout', 'working_engines': 0},
+                  },
+                },
+                'https://slow-reliable.example/': {
+                  'network_type': 'normal',
+                  'http': {'status_code': 200, 'error': null},
+                  'analytics': false,
+                  'uptime': {'uptimeDay': 99.9},
+                  'timing': {
+                    'search': {
+                      'error': null,
+                      'working_engines': 12,
+                      'all': {'median': 0.9},
+                    },
+                  },
+                },
+                'https://fast-reliable.example/': {
+                  'network_type': 'normal',
+                  'http': {'status_code': 200, 'error': null},
+                  'analytics': false,
+                  'uptime': {'uptimeDay': 98.5},
+                  'timing': {
+                    'search': {
+                      'error': null,
+                      'working_engines': 14,
+                      'all': {'median': 0.35},
+                    },
+                  },
+                },
+                'https://lower-uptime.example/': {
+                  'network_type': 'normal',
+                  'http': {'status_code': 200, 'error': null},
+                  'analytics': false,
+                  'uptime': {'uptimeDay': 95.0},
+                  'timing': {
+                    'search': {
+                      'error': null,
+                      'working_engines': 8,
+                      'all': {'median': 0.1},
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        },
+      ]);
+      final recorded = <({Uri uri, Map<String, List<String>> headers})>[];
+      final service = InternalToolsService(
+        onlineCheckFn: () async => true,
+        httpClientFactory: () => _FakeHttpClient(handlers, recorded),
+      );
+
+      final instances = await service.fetchSearxSpaceInstances();
+      expect(instances.map((i) => i.host).toList(), equals([
+        'fast-reliable.example',
+        'slow-reliable.example',
+        'lower-uptime.example',
+      ]));
+      expect(instances.first.url, equals('https://fast-reliable.example'));
+      expect(instances.first.latencyMs, equals(350));
+      expect(instances.first.workingEngines, equals(14));
+      expect(instances.first.uptimeDay, equals(98.5));
+      expect(instances.first.analytics, isFalse);
+
+      // Second call uses in-memory cache without another HTTP request.
+      final cached = await service.fetchSearxSpaceInstances();
+      expect(cached.length, equals(3));
+      expect(recorded.length, equals(1));
+    });
+
+    test('testSearxngInstance handles 200 JSON, 403 disabled, 429 rate-limited, and HTML bot page', () async {
+      final handlers = Queue<FakeRouteHandler>.from([
+        (uri, headers) {
+          expect(uri.toString(), equals('https://good.example/search?q=flutter&format=json'));
+          expect(headers.value('accept'), equals('application/json'));
+          return FakeHttpResponseSpec(
+            200,
+            jsonEncode({
+              'results': [
+                {'title': 'Flutter', 'url': 'https://flutter.dev', 'content': 'UI toolkit'},
+                {'title': 'Dart', 'url': 'https://dart.dev', 'content': 'Language'},
               ],
             }),
           );
         },
-        (uri, headers) => FakeHttpResponseSpec(
-              200,
-              jsonEncode({
-                'Heading': '',
-                'AbstractText': '',
-                'Answer': '',
-                'Definition': '',
-                'RelatedTopics': [],
-              }),
-            ),
+        (uri, headers) => const FakeHttpResponseSpec(403, 'Forbidden'),
+        (uri, headers) => const FakeHttpResponseSpec(429, 'Too Many Requests'),
+        (uri, headers) => const FakeHttpResponseSpec(200, '<html><body>Bot check</body></html>'),
       ]);
 
       final service = InternalToolsService(
@@ -444,18 +558,219 @@ Football is very popular in the city.
         httpClientFactory: () => _FakeHttpClient(handlers, []),
       );
 
-      final hit = await service.duckDuckGoSearch('Dart language');
-      expect(hit['found'], isTrue);
-      expect(hit['heading'], equals('Dart (programming language)'));
-      expect((hit['related'] as List).length, equals(3));
-      expect(jsonEncode(hit).length, lessThanOrEqualTo(900));
+      final okRes = await service.testSearxngInstance('https://good.example/');
+      expect(okRes.ok, isTrue);
+      expect(okRes.resultCount, equals(2));
+      expect(okRes.error, isNull);
+      expect(okRes.latencyMs, greaterThanOrEqualTo(0));
 
-      final miss = await service.duckDuckGoSearch('obscure query');
-      expect(miss['found'], isFalse);
-      expect(
-        miss['message'],
-        equals('No instant answer found; try wikipedia_summary or rephrase query.'),
+      final forbiddenRes = await service.testSearxngInstance('https://blocked.example');
+      expect(forbiddenRes.ok, isFalse);
+      expect(forbiddenRes.error, equals('JSON API disabled (HTTP 403)'));
+
+      final rateRes = await service.testSearxngInstance('https://busy.example');
+      expect(rateRes.ok, isFalse);
+      expect(rateRes.error, equals('Rate limited (HTTP 429)'));
+
+      final htmlRes = await service.testSearxngInstance('https://bot.example');
+      expect(htmlRes.ok, isFalse);
+      expect(htmlRes.error, equals('Non-JSON response (HTML/bot check)'));
+
+      final invalidRes = await service.testSearxngInstance('ftp://bad.example');
+      expect(invalidRes.ok, isFalse);
+      expect(invalidRes.error, isNotNull);
+    });
+
+    test('webSearch default mode skips dead public SearXNG nodes and goes straight to Wikipedia fallback', () async {
+      final handlers = Queue<FakeRouteHandler>.from([
+        (uri, headers) {
+          expect(uri.host, equals('en.wikipedia.org'));
+          expect(uri.path, equals('/w/api.php'));
+          expect(uri.queryParameters['action'], equals('opensearch'));
+          expect(uri.queryParameters['search'], equals('Dart language'));
+          return FakeHttpResponseSpec(
+            200,
+            jsonEncode([
+              'Dart language',
+              ['Dart (programming language)', 'Flutter (software)'],
+              ['Client-optimized programming language', 'UI toolkit'],
+              [
+                'https://en.wikipedia.org/wiki/Dart_(programming_language)',
+                'https://en.wikipedia.org/wiki/Flutter_(software)',
+              ],
+            ]),
+          );
+        },
+        (uri, headers) {
+          expect(uri.host, equals('en.wikipedia.org'));
+          expect(uri.path, equals('/w/rest.php/v1/search/title'));
+          return FakeHttpResponseSpec(
+            200,
+            jsonEncode({
+              'pages': [
+                {
+                  'key': 'Dart_(programming_language)',
+                  'title': 'Dart (programming language)',
+                },
+              ],
+            }),
+          );
+        },
+        (uri, headers) {
+          expect(uri.host, equals('en.wikipedia.org'));
+          expect(
+            uri.path,
+            equals('/api/rest_v1/page/summary/Dart_(programming_language)'),
+          );
+          return FakeHttpResponseSpec(
+            200,
+            jsonEncode({
+              'title': 'Dart (programming language)',
+              'description': 'Programming language designed for client development',
+              'extract': 'Dart is a client-optimized language for fast apps on any platform.',
+              'content_urls': {
+                'desktop': {
+                  'page': 'https://en.wikipedia.org/wiki/Dart_(programming_language)',
+                },
+              },
+            }),
+          );
+        },
+      ]);
+
+      final recorded = <({Uri uri, Map<String, List<String>> headers})>[];
+      final service = InternalToolsService(
+        onlineCheckFn: () async => true,
+        httpClientFactory: () => _FakeHttpClient(handlers, recorded),
+        searxngInstanceUrlProvider: () => '',
       );
+
+      final hit = await service.webSearch('Dart language');
+      expect(hit['found'], isTrue);
+      expect(hit['source'], equals('wikipedia_fallback'));
+      expect(hit['heading'], equals('Dart (programming language)'));
+      expect(hit['abstract'], contains('client-optimized language'));
+      expect(jsonEncode(hit).length, lessThanOrEqualTo(900));
+      expect(recorded.length, equals(3));
+      expect(recorded.every((r) => r.uri.host == 'en.wikipedia.org'), isTrue);
+    });
+
+    test('webSearch custom URL mode queries configured instance directly and supports duckduckgo_search alias', () async {
+      final handlers = Queue<FakeRouteHandler>.from([
+        (uri, headers) {
+          expect(uri.host, equals('my-searx.local'));
+          expect(uri.path, equals('/search'));
+          expect(uri.queryParameters['q'], equals('PAIOS'));
+          expect(uri.queryParameters['format'], equals('json'));
+          return FakeHttpResponseSpec(
+            200,
+            jsonEncode({
+              'results': [
+                {
+                  'title': 'PAIOS GitHub',
+                  'content': 'Personal AI Operating System powered by Gemini Nano.',
+                  'url': 'https://github.com/Puzzaks/PAIOS',
+                },
+              ],
+            }),
+          );
+        },
+        (uri, headers) {
+          expect(uri.host, equals('my-searx.local'));
+          expect(uri.queryParameters['q'], equals('Gemini Nano'));
+          return FakeHttpResponseSpec(
+            200,
+            jsonEncode({
+              'results': [
+                {
+                  'title': 'Gemini Nano',
+                  'content': 'On-device AI model on Android.',
+                  'url': 'https://developer.android.com/ai/aicore',
+                },
+              ],
+            }),
+          );
+        },
+      ]);
+
+      final service = InternalToolsService(
+        onlineCheckFn: () async => true,
+        httpClientFactory: () => _FakeHttpClient(handlers, []),
+        searxngInstanceUrlProvider: () => 'https://my-searx.local/',
+      );
+
+      final res1 = await service.executeOnlineTool('web_search', {'q': 'PAIOS'});
+      expect(res1['found'], isTrue);
+      expect(res1['source'], equals('searxng'));
+      expect(res1['instance'], equals('my-searx.local'));
+
+      final res2 = await service.executeOnlineTool('duckduckgo_search', {'query': 'Gemini Nano'});
+      expect(res2['found'], isTrue);
+      expect(res2['source'], equals('searxng'));
+    });
+
+    test('webSearch falls back to Wikipedia OpenSearch on SearXNG failure and reports empty cleanly', () async {
+      final handlers = Queue<FakeRouteHandler>.from([
+        // 1) Custom SearXNG fails with 503
+        (uri, headers) => const FakeHttpResponseSpec(503, 'Unavailable'),
+        // 2) Wikipedia OpenSearch returns a hit
+        (uri, headers) {
+          expect(uri.host, equals('en.wikipedia.org'));
+          expect(uri.queryParameters['action'], equals('opensearch'));
+          return FakeHttpResponseSpec(
+            200,
+            jsonEncode([
+              'Kyiv',
+              ['Kyiv'],
+              ['Capital of Ukraine'],
+              ['https://en.wikipedia.org/wiki/Kyiv'],
+            ]),
+          );
+        },
+        // 3) wikipediaSummary title search
+        (uri, headers) => FakeHttpResponseSpec(
+              200,
+              jsonEncode({
+                'pages': [
+                  {'key': 'Kyiv', 'title': 'Kyiv'},
+                ],
+              }),
+            ),
+        // 4) wikipediaSummary page summary
+        (uri, headers) => FakeHttpResponseSpec(
+              200,
+              jsonEncode({
+                'title': 'Kyiv',
+                'description': 'Capital of Ukraine',
+                'extract': 'Kyiv is the capital and most populous city of Ukraine.',
+                'content_urls': {
+                  'desktop': {'page': 'https://en.wikipedia.org/wiki/Kyiv'},
+                },
+              }),
+            ),
+        // 5) Second query: SearXNG returns empty results
+        (uri, headers) => FakeHttpResponseSpec(200, jsonEncode({'results': []})),
+        // 6) Wikipedia OpenSearch also returns empty
+        (uri, headers) => FakeHttpResponseSpec(
+              200,
+              jsonEncode(['obscure query', [], [], []]),
+            ),
+      ]);
+
+      final service = InternalToolsService(
+        onlineCheckFn: () async => true,
+        httpClientFactory: () => _FakeHttpClient(handlers, []),
+        searxngInstanceUrlProvider: () => 'https://custom-searx.example',
+      );
+
+      final wikiHit = await service.webSearch('Kyiv');
+      expect(wikiHit['found'], isTrue);
+      expect(wikiHit['source'], equals('wikipedia_fallback'));
+      expect(wikiHit['heading'], equals('Kyiv'));
+
+      final miss = await service.webSearch('obscure query');
+      expect(miss['found'], isFalse);
+      expect(miss['message'], contains('wikipedia_summary'));
     });
 
     test('weatherForecast geocodes location and formats Open-Meteo forecast', () async {
@@ -542,6 +857,45 @@ Football is very popular in the city.
       expect(formatted.toLowerCase(), isNot(contains('found:')));
       expect(formatted.toLowerCase(), isNot(contains('extract:')));
       expect(formatted.toLowerCase(), isNot(contains('url:')));
+    });
+
+    test('formatResultForSynthesis formats web_search SearXNG and Wikipedia fallback payloads cleanly', () {
+      final searxFormatted = InternalToolsService.formatResultForSynthesis(
+        'web_search',
+        {
+          'found': true,
+          'source': 'searxng',
+          'instance': 'search.inetol.net',
+          'query': 'Flutter',
+          'answer': 'Flutter is an open-source UI toolkit by Google.',
+          'results': [
+            {
+              'title': 'Flutter Dev',
+              'snippet': 'Build apps for any screen.',
+              'url': 'https://flutter.dev',
+            },
+          ],
+        },
+      );
+
+      expect(searxFormatted, contains('Source: Web Search (SearXNG)'));
+      expect(searxFormatted, contains('Answer: Flutter is an open-source UI toolkit by Google.'));
+      expect(searxFormatted, contains('Flutter Dev: Build apps for any screen. (https://flutter.dev)'));
+
+      final wikiFallbackFormatted = InternalToolsService.formatResultForSynthesis(
+        'duckduckgo_search',
+        {
+          'found': true,
+          'source': 'wikipedia_fallback',
+          'heading': 'Flutter',
+          'abstract': 'Flutter is an open-source UI software development kit.',
+          'url': 'https://en.wikipedia.org/wiki/Flutter_(software)',
+        },
+      );
+
+      expect(wikiFallbackFormatted, contains('Source: Wikipedia — Flutter'));
+      expect(wikiFallbackFormatted, contains('Summary: Flutter is an open-source UI'));
+      expect(wikiFallbackFormatted, contains('Reference link: https://en.wikipedia.org/wiki/Flutter_(software)'));
     });
 
     test('formatResultForSynthesis strips boolean found/success noise from generic maps', () {

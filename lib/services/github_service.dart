@@ -245,12 +245,10 @@ class GitHubService extends ChangeNotifier {
 
   static const List<({String owner, String repo, String title})> presetRepos = [
     (owner: 'Puzzaks', repo: 'PAIOS', title: 'PAIOS (AI Operating System)'),
-    (owner: 'Puzzaks', repo: 'geminilocal', title: 'geminilocal (Legacy Local AI Client)'),
+    (owner: 'Puzzaks', repo: 'm3x', title: 'm3x (Material 3 eXtended)'),
+    (owner: 'Puzzaks', repo: 'speech', title: 'Speech Services (On-Device STT & TTS)'),
     (owner: 'Puzzaks', repo: 'PTK', title: 'PTK (Puzzak ToolKit)'),
-    (owner: 'Puzzaks', repo: 'demo', title: 'demo (Single Source of Truth)'),
-    (owner: 'Puzzaks', repo: 'MCPlayer', title: 'MCPlayer (Monstercat Player)'),
     (owner: 'Puzzaks', repo: 'Website', title: 'Website (MD3 Showcase)'),
-    (owner: 'Puzzaks', repo: '.github', title: 'Puzzaks Organization Meta'),
   ];
 
   String get _userAgent {

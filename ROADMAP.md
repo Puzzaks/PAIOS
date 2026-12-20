@@ -41,7 +41,7 @@
     - Polishing and fixing issues, supporting users and optimisations
 
 
-## Phase 2 `AI Core - Improved` 13/16
+## Phase 2 `AI Core - Improved` 15/18
  - [x] **Agentism** `1.2.0`
     - Add agentic and RAG capabilities to the model with tool use loops, tool usage protocol
  - [ ] **Context expansion**
@@ -72,8 +72,14 @@
     - Hardened `build_releases.ps1` (`-ApkOnly` / `-AabOnly`) and `publish_nightly.ps1` (`dev` branch push, GitHub Nightly Prereleases, Google Play Internal Testing upload).
  - [ ] **Ephemeral Context**
     - Implementing a "Short-Term Memory" buffer for heavy data (files/logs) that doesn't pollute the long-term chat history.
- - [ ] **Floating Chat Bubbles (`BubbleMetadata`)** *(Planned `1.10.x`)*
-    - Play-Store-safe Android Notification Bubbles (`MessagingStyle` + `ShortcutInfo`) so users can tap a wake notification or chat to keep PAIOS expanded in a floating window over other apps while maintaining foreground AICore eligibility.
+ - [x] **Remote MCP (Streamable HTTP) & On-Device Sub-Agent Pipeline** `1.10.0`
+    - Streamable HTTP (`2025-03-26`) remote MCP client, 3-stage Orchestrator → Tool Router → Map-Reduce Distiller sub-agent pipeline, lexical auto-routing + `@server` mention autocomplete, 1-shot self-healing argument retry, and PTK-style full-screen Add MCP Server page with filtered presets.
+ - [x] **Floating Chat Bubbles (`BubbleMetadata`)** `1.10.0`
+    - Play-Store-safe Android Notification Bubbles (`MessagingStyle` + `ShortcutInfo` + shared `FlutterEngineCache`) rendering the real `ChatPage(isBubble: true)` over other apps with full MCP, `@mentions`, thinking blocks, and foreground AICore eligibility.
+ - [ ] **Curated MCP Server Directory & Setup Presets** *(Planned `1.11.0`)*
+    - PTK-style curated catalog of verified remote MCP servers surfaced both during onboarding/setup ("you can try these") and in the Add MCP Server screen, automatically hiding servers already added.
+ - [ ] **In-Character PAIOS → Cloud Gemini Handoff Composer** *(Planned `1.11.0`)*
+    - Instead of forwarding a static prompt template, let on-device Gemini Nano (via a lightweight `escalate_to_cloud` tool or on-tap composer) draft a playful, in-character handoff note to Cloud Gemini (*"Hey Gemini, I'm PAIOS running on-device — I hit my limit on this one, here's the exact context and what the user needs..."*) so escalating feels like PAIOS calling in its big brother.
 
 ## Phase 3 `Model-agnosticizm` 1/4
  - [ ] **Custom models**
@@ -111,7 +117,7 @@
  - [ ] **Feature Support Dashboard**
     - *Partial (`1.5.0`, `1.8.0`, `1.8.3`)*: Device hardware validation & live Nano v3/v4 capability badges (`System Prompt`, `Thinking Mode`, `Prefix Caching`) shipped in Onboarding & Model Parameters; full NPU/TPU matrix dashboard across devices and Android versions still planned.
 
-## Phase 4.7 `Cloud Model Escalation & Handoff` 0/1
- - [ ] **Google Gemini Cloud Handoff ("I know a guy...") via `ACTION_SEND` intent**
-    - Seamless one-tap escalation path from local Gemini Nano to cloud-based Gemini (Pro / Ultra / Flash) via standard Android `ACTION_SEND` intent sharing.
-    - Packages active conversation context, attached imagery, and failure explanation so complex multi-step reasoning can continue in cloud environments when on-device parameters are exceeded.
+## Phase 4.7 `Cloud Model Escalation & Handoff` 1/1
+ - [x] **Google Gemini Cloud Handoff ("I know a guy...") via `ACTION_SEND` intent** `1.10.0`
+    - Proactive refusal/cutoff/error pill and subtle on-demand escalation icon from local Gemini Nano to cloud Google Gemini via Android `ACTION_SEND` intent (with Share Sheet / Web UI clipboard fallback).
+    - Packages user prompt, recent prior turns, and on-device reply excerpt so complex queries continue smoothly in cloud Gemini.
