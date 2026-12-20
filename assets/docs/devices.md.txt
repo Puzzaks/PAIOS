@@ -111,7 +111,8 @@ PAIOS features a modular extension architecture managed in **Settings > Extensio
   - `paios.wikipedia` (`wikipedia_summary`, `wikipedia_details`): Fetches Wikipedia article summaries and targeted section details.
   - `paios.search` (`duckduckgo_search`): Queries DuckDuckGo Instant Answer API for quick web definitions and references.
   - `paios.weather` (`weather_forecast`): Retrieves current conditions and 3-day forecasts via Open-Meteo.
-- **Dynamic Inter-App M3x Mesh (`*.mesh`)**: Discovers external sibling apps installed on the device via Android `ContentProvider` (`*.mesh` authority), such as **Puzzak ToolKit (`PTK`)** and **Alerts**, allowing PAIOS to orchestrate cross-app tools locally with user permission.
+- **Dynamic Inter-App M3x Mesh (`*.mesh`)**: Discovers external sibling apps installed on the device via Android `ContentProvider` (`*.mesh` authority), such as **Puzzak ToolKit (`PTK`)**, **Alerts**, and **Speech Services (TinyASR & TTS)**, allowing PAIOS to orchestrate cross-app tools locally with user permission.
+- **Remote MCP (Model Context Protocol) Servers**: **MCP (Model Context Protocol)** is an open JSON-RPC standard that connects AI assistants to external tools and data sources over HTTP (Streamable HTTP). In PAIOS (**Settings > Extensions > Remote MCP Servers**), users can add any Streamable HTTP MCP server URL (with optional Bearer token). Each enabled MCP server is exposed as a compact orchestrator tool (`mcp_<name>`) backed by on-device sub-agents that route the request to the right server tool and distill large responses cleanly for Gemini Nano.
 
 ---
 

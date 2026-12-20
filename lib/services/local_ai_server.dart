@@ -27,6 +27,7 @@ class LocalServerClientInfo {
 enum PaiosEvalEventType {
   chunk,
   thought,
+  status,
   toolCall,
   toolResult,
   continuation,
@@ -46,6 +47,7 @@ class PaiosEvalEvent {
   String get sseEventName => switch (type) {
         PaiosEvalEventType.chunk => 'chunk',
         PaiosEvalEventType.thought => 'thought',
+        PaiosEvalEventType.status => 'status',
         PaiosEvalEventType.toolCall => 'tool_call',
         PaiosEvalEventType.toolResult => 'tool_result',
         PaiosEvalEventType.continuation => 'continuation',
@@ -234,6 +236,18 @@ class PaiosTurnTraceCollector {
         data: <String, dynamic>{
           'delta': delta,
           'thought': trimmed,
+          'elapsed_ms': _stopwatch.elapsedMilliseconds,
+        },
+      ),
+    );
+  }
+
+  void onStatus(String status) {
+    onEvent?.call(
+      PaiosEvalEvent(
+        type: PaiosEvalEventType.status,
+        data: <String, dynamic>{
+          'status': status,
           'elapsed_ms': _stopwatch.elapsedMilliseconds,
         },
       ),
@@ -971,6 +985,15 @@ class PaiosLocalAiServer {
         'isDemoMode': engine.isDemoMode,
         'isBackgrounded': engine.isAppInBackground,
         'downsampleImages': engine.downsampleImages,
+        'mcp_servers': engine.enabledMcpMentionTargets
+            .map(
+              (s) => <String, dynamic>{
+                'id': s.id,
+                'name': s.name,
+                'description': s.description,
+              },
+            )
+            .toList(),
       },
     );
   }
@@ -1861,6 +1884,12 @@ class PaiosLocalAiServer {
                     writeSseChunk(
                       <String, dynamic>{'reasoning_content': deltaThought},
                     );
+                  }
+                  break;
+                case PaiosEvalEventType.status:
+                  final statusText = event.data['status']?.toString().trim() ?? '';
+                  if (statusText.isNotEmpty) {
+                    writeSseChunk(<String, dynamic>{'paios_status': statusText});
                   }
                   break;
                 case PaiosEvalEventType.toolCall:

@@ -1,0 +1,1401 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
+
+/// Exception thrown by [McpClientService] on transport, protocol, or JSON-RPC errors.
+class McpException implements Exception {
+  final String message;
+  final int? statusCode;
+  final int? rpcCode;
+
+  const McpException(this.message, {this.statusCode, this.rpcCode});
+
+  @override
+  String toString() => 'McpException: $message';
+}
+
+/// Definition of a single MCP tool exposed by a remote MCP server.
+class McpToolDefinition {
+  final String name;
+  final String title;
+  final String description;
+  final Map<String, dynamic> inputSchema;
+  final bool enabled;
+
+  const McpToolDefinition({
+    required this.name,
+    this.title = '',
+    this.description = '',
+    this.inputSchema = const <String, dynamic>{},
+    this.enabled = true,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'title': title,
+        'description': description,
+        'inputSchema': inputSchema,
+        'enabled': enabled,
+      };
+
+  factory McpToolDefinition.fromJson(Map<String, dynamic> json) {
+    final annotations = json['annotations'];
+    final annotationTitle =
+        annotations is Map ? annotations['title']?.toString() : null;
+    final rawSchema = json['inputSchema'];
+    final schema = rawSchema is Map
+        ? Map<String, dynamic>.from(rawSchema)
+        : const <String, dynamic>{};
+
+    return McpToolDefinition(
+      name: (json['name'] ?? '').toString(),
+      title: (json['title'] ?? annotationTitle ?? '').toString(),
+      description: (json['description'] ?? '').toString(),
+      inputSchema: schema,
+      enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
+    );
+  }
+
+  McpToolDefinition copyWith({
+    String? name,
+    String? title,
+    String? description,
+    Map<String, dynamic>? inputSchema,
+    bool? enabled,
+  }) {
+    return McpToolDefinition(
+      name: name ?? this.name,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      inputSchema: inputSchema ?? this.inputSchema,
+      enabled: enabled ?? this.enabled,
+    );
+  }
+
+  /// Returns a compact, single-line schema tailored for small on-device models:
+  /// `"name(arg1: string, arg2?: integer): <description trimmed to 90 chars>"`
+  String toCompactSchemaLine() {
+    final rawProps = inputSchema['properties'];
+    final rawRequired = inputSchema['required'];
+    final requiredKeys = <String>{
+      if (rawRequired is List)
+        for (final item in rawRequired) item.toString(),
+    };
+
+    final args = <String>[];
+    if (rawProps is Map) {
+      for (final entry in rawProps.entries) {
+        final key = entry.key.toString();
+        if (key.startsWith(r'$')) continue;
+        final propDef = entry.value;
+        String typeLabel = 'any';
+        if (propDef is Map) {
+          final rawEnum = propDef['enum'];
+          if (rawEnum is List && rawEnum.isNotEmpty && rawEnum.length <= 8) {
+            typeLabel = rawEnum.map((e) => '"$e"').join('|');
+          } else {
+            final rawType = propDef['type'];
+            if (rawType is String && rawType.isNotEmpty) {
+              typeLabel = rawType;
+            } else if (rawType is List && rawType.isNotEmpty) {
+              typeLabel = rawType.map((e) => e.toString()).join('|');
+            }
+          }
+        }
+        final optionalMarker = requiredKeys.contains(key) ? '' : '?';
+        args.add('$key$optionalMarker: $typeLabel');
+      }
+    }
+
+    final rawDesc = description.trim().isNotEmpty ? description : title;
+    final normalizedDesc =
+        rawDesc.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final trimmedDesc = normalizedDesc.length <= 90
+        ? normalizedDesc
+        : '${normalizedDesc.substring(0, 89).trimRight()}…';
+
+    final signature = '$name(${args.join(', ')})';
+    if (trimmedDesc.isEmpty) {
+      return signature;
+    }
+    return '$signature: $trimmedDesc';
+  }
+
+  /// Sanitizes router-produced arguments against [inputSchema] enum constraints
+  /// so small models never fail MCP calls over invalid enum literals (e.g.
+  /// passing `"linux"` when an `os` enum only allows `["mac", "other"]`).
+  Map<String, dynamic> sanitizeArguments(Map<String, dynamic> rawArgs) {
+    final rawProps = inputSchema['properties'];
+    if (rawProps is! Map) return Map<String, dynamic>.from(rawArgs);
+    final rawRequired = inputSchema['required'];
+    final requiredKeys = <String>{
+      if (rawRequired is List)
+        for (final item in rawRequired) item.toString(),
+    };
+
+    const placeholderLiterals = <String>{
+      '',
+      'default',
+      'none',
+      'null',
+      'n/a',
+      'na',
+      'unknown',
+      'unspecified',
+      'auto',
+    };
+
+    final cleaned = <String, dynamic>{};
+    for (final entry in rawArgs.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      final isRequired = requiredKeys.contains(key);
+      if (value == null) continue;
+      if (!isRequired && value is String) {
+        if (placeholderLiterals.contains(value.trim().toLowerCase())) {
+          continue;
+        }
+      }
+      final propDef = rawProps[key];
+      if (propDef is Map && propDef['enum'] is List) {
+        final allowed = (propDef['enum'] as List);
+        if (allowed.contains(value)) {
+          cleaned[key] = value;
+          continue;
+        }
+        final lowerVal = value?.toString().trim().toLowerCase();
+        dynamic caseMatch;
+        dynamic otherFallback;
+        for (final candidate in allowed) {
+          final candStr = candidate.toString().toLowerCase();
+          if (candStr == lowerVal) {
+            caseMatch = candidate;
+            break;
+          }
+          if (candStr == 'other') {
+            otherFallback = candidate;
+          }
+        }
+        if (caseMatch != null) {
+          cleaned[key] = caseMatch;
+        } else if (otherFallback != null) {
+          cleaned[key] = otherFallback;
+        } else if (requiredKeys.contains(key) && allowed.isNotEmpty) {
+          cleaned[key] = allowed.first;
+        }
+        // If optional and no valid enum match, omit so the MCP server uses its default.
+        continue;
+      }
+      cleaned[key] = value;
+    }
+    return cleaned;
+  }
+}
+
+/// Persistent configuration and cached tool catalog for a remote MCP server.
+class McpServerConfig {
+  final String id;
+  final String name;
+  final String url;
+  final String? bearerToken;
+  final bool enabled;
+  final String description;
+  final List<McpToolDefinition> tools;
+  final DateTime? lastSyncedAt;
+  final String? lastError;
+
+  const McpServerConfig({
+    required this.id,
+    required this.name,
+    required this.url,
+    this.bearerToken,
+    this.enabled = true,
+    this.description = '',
+    this.tools = const <McpToolDefinition>[],
+    this.lastSyncedAt,
+    this.lastError,
+  });
+
+  /// Tool name exposed to the top-level orchestrator model for this server.
+  String get orchestratorToolName =>
+      'mcp_${id.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '_')}';
+
+  /// Subset of [tools] that are currently enabled.
+  List<McpToolDefinition> get enabledTools =>
+      tools.where((t) => t.enabled).toList();
+
+  /// Builds a compact, orchestrator-ready description combining [description]
+  /// (trimmed to ~100 chars, or fallback `'<name> (<N> tools)'`) with
+  /// deduplicated capability keywords extracted from [enabledTools], bounded
+  /// cleanly to [maxChars].
+  String buildOrchestratorDescription({int maxChars = 180}) {
+    if (maxChars <= 0) return '';
+
+    final enabled = enabledTools;
+    final normalizedDesc =
+        description.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final rawBase = normalizedDesc.isNotEmpty
+        ? normalizedDesc
+        : '$name (${enabled.length} tools)';
+
+    if (enabled.isEmpty) {
+      return _boundAtWordBoundary(rawBase, maxChars);
+    }
+
+    final baseLimit = min(100, maxChars);
+    final base = _boundAtWordBoundary(rawBase, baseLimit);
+
+    final seenPhrases = <String>{};
+    final phrases = <String>[];
+    for (final tool in enabled) {
+      final source = tool.name.trim().isNotEmpty ? tool.name : tool.title;
+      final tokens = McpClientService._tokenizeIdentifier(source)
+          .where(
+            (t) =>
+                t.length >= 2 && !McpClientService._stopWords.contains(t),
+          )
+          .toList();
+      if (tokens.isEmpty) continue;
+      final phrase = tokens.join(' ');
+      if (seenPhrases.add(phrase)) {
+        phrases.add(phrase);
+      }
+    }
+
+    if (phrases.isEmpty) {
+      return base;
+    }
+
+    final endsWithPunctuation = base.endsWith('.') ||
+        base.endsWith('!') ||
+        base.endsWith('?') ||
+        base.endsWith('…');
+    final prefix = endsWithPunctuation ? '$base Topics: ' : '$base. Topics: ';
+
+    final buffer = StringBuffer(prefix);
+    var added = 0;
+    for (final phrase in phrases) {
+      final chunk = added == 0 ? phrase : ', $phrase';
+      if (buffer.length + chunk.length > maxChars) {
+        break;
+      }
+      buffer.write(chunk);
+      added++;
+    }
+
+    return added > 0 ? buffer.toString() : base;
+  }
+
+  static String _boundAtWordBoundary(String text, int maxChars) {
+    final trimmed = text.trim();
+    if (maxChars <= 0) return '';
+    if (trimmed.length <= maxChars) return trimmed;
+    if (maxChars == 1) return '…';
+
+    final slice = trimmed.substring(0, maxChars - 1).trimRight();
+    final lastSpace = slice.lastIndexOf(' ');
+    if (lastSpace >= (maxChars * 0.5).floor()) {
+      final head = slice.substring(0, lastSpace).trimRight();
+      return '$head…';
+    }
+    return '$slice…';
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'url': url,
+        'bearerToken': bearerToken,
+        'enabled': enabled,
+        'description': description,
+        'tools': tools.map((t) => t.toJson()).toList(),
+        'lastSyncedAt': lastSyncedAt?.toIso8601String(),
+        'lastError': lastError,
+      };
+
+  factory McpServerConfig.fromJson(Map<String, dynamic> json) {
+    final rawTools = json['tools'];
+    final parsedTools = <McpToolDefinition>[
+      if (rawTools is List)
+        for (final item in rawTools)
+          if (item is Map)
+            McpToolDefinition.fromJson(Map<String, dynamic>.from(item)),
+    ];
+
+    final rawSyncedAt = json['lastSyncedAt'];
+    DateTime? parsedSyncedAt;
+    if (rawSyncedAt is String && rawSyncedAt.isNotEmpty) {
+      parsedSyncedAt = DateTime.tryParse(rawSyncedAt);
+    }
+
+    return McpServerConfig(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      bearerToken: json['bearerToken']?.toString(),
+      enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
+      description: (json['description'] ?? '').toString(),
+      tools: parsedTools,
+      lastSyncedAt: parsedSyncedAt,
+      lastError: json['lastError']?.toString(),
+    );
+  }
+
+  McpServerConfig copyWith({
+    String? id,
+    String? name,
+    String? url,
+    String? bearerToken,
+    bool clearBearerToken = false,
+    bool? enabled,
+    String? description,
+    List<McpToolDefinition>? tools,
+    DateTime? lastSyncedAt,
+    bool clearLastSyncedAt = false,
+    String? lastError,
+    bool clearLastError = false,
+  }) {
+    return McpServerConfig(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      url: url ?? this.url,
+      bearerToken: clearBearerToken ? null : (bearerToken ?? this.bearerToken),
+      enabled: enabled ?? this.enabled,
+      description: description ?? this.description,
+      tools: tools ?? this.tools,
+      lastSyncedAt:
+          clearLastSyncedAt ? null : (lastSyncedAt ?? this.lastSyncedAt),
+      lastError: clearLastError ? null : (lastError ?? this.lastError),
+    );
+  }
+}
+
+/// Result returned by an MCP `initialize` handshake.
+class McpInitializeResult {
+  final String serverName;
+  final String serverVersion;
+  final String? instructions;
+  final String? sessionId;
+
+  const McpInitializeResult({
+    required this.serverName,
+    this.serverVersion = '',
+    this.instructions,
+    this.sessionId,
+  });
+}
+
+/// Pure-Dart Remote MCP (Streamable HTTP `2025-03-26`) client.
+///
+/// Supports both `application/json` and `text/event-stream` (SSE) responses
+/// with `mcp-session-id` propagation and zero `dart:io` dependencies.
+class McpClientService {
+  static const String protocolVersion = '2025-03-26';
+
+  static const Set<String> _stopWords = <String>{
+    'the',
+    'and',
+    'for',
+    'with',
+    'from',
+    'that',
+    'this',
+    'what',
+    'which',
+    'where',
+    'when',
+    'who',
+    'why',
+    'how',
+    'are',
+    'was',
+    'were',
+    'can',
+    'could',
+    'would',
+    'should',
+    'you',
+    'your',
+    'our',
+    'their',
+    'have',
+    'has',
+    'had',
+    'not',
+    'but',
+    'all',
+    'any',
+    'some',
+    'into',
+    'about',
+    'than',
+    'then',
+    'them',
+    'they',
+    'will',
+    'just',
+    'please',
+    'show',
+    'tell',
+    'give',
+    'get',
+    'use',
+    'of',
+    'to',
+    'in',
+    'on',
+    'at',
+    'by',
+    'is',
+    'it',
+    'as',
+    'an',
+    'or',
+    'be',
+    'do',
+    'if',
+    'we',
+    'my',
+    'me',
+    'so',
+    'no',
+    'up',
+  };
+
+  static const Set<String> _boilerplateKeys = <String>{
+    r'$schema',
+    'disclaimer',
+    'instructions',
+    'brand',
+    'relatedarticles',
+    'categoryguide',
+    'installevidence',
+    'whymatched',
+    'directoryurl',
+  };
+
+  static const Set<String> _knownLocaleCodes = <String>{
+    'en',
+    'de',
+    'fr',
+    'ja',
+    'zh',
+    'es',
+    'pt',
+    'ar',
+    'ko',
+    'uk',
+    'ru',
+    'it',
+    'nl',
+    'pl',
+    'tr',
+    'vi',
+    'hi',
+    'id',
+    'sv',
+    'cs',
+    'he',
+    'th',
+    'da',
+    'fi',
+    'no',
+    'ro',
+    'hu',
+    'el',
+    'bg',
+    'sr',
+    'hr',
+    'sk',
+    'sl',
+    'lt',
+    'lv',
+    'et',
+    'fa',
+    'ur',
+    'bn',
+    'ta',
+    'te',
+    'ms',
+    'tl',
+  };
+
+  static final RegExp _bcp47Pattern =
+      RegExp(r'^[a-z]{2}(?:-[a-zA-Z]{2,4})?$');
+
+  final http.Client _client;
+  final bool _ownsClient;
+  final Duration timeout;
+  int _nextRequestId = 1;
+
+  McpClientService({
+    http.Client? client,
+    this.timeout = const Duration(seconds: 15),
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
+
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
+
+  /// Sends a JSON-RPC 2.0 POST request to an MCP Streamable HTTP endpoint.
+  ///
+  /// Handles both `application/json` and `text/event-stream` responses and
+  /// extracts the `mcp-session-id` header when provided by the server.
+  Future<({Map<String, dynamic> body, String? sessionId})> _postRpc(
+    Uri uri,
+    Map<String, dynamic> payload, {
+    String? bearerToken,
+    String? sessionId,
+  }) async {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/event-stream',
+    };
+    if (bearerToken != null && bearerToken.trim().isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${bearerToken.trim()}';
+    }
+    if (sessionId != null && sessionId.trim().isNotEmpty) {
+      headers['mcp-session-id'] = sessionId.trim();
+    }
+
+    final http.Response response;
+    try {
+      response = await _client
+          .post(uri, headers: headers, body: jsonEncode(payload))
+          .timeout(timeout);
+    } on TimeoutException {
+      throw McpException(
+        'MCP request to $uri timed out after ${timeout.inSeconds}s.',
+      );
+    } catch (e) {
+      throw McpException('MCP network error calling $uri: $e');
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final snippet = _safeDecodeBody(response).trim();
+      final preview =
+          snippet.length > 240 ? '${snippet.substring(0, 240)}…' : snippet;
+      throw McpException(
+        'HTTP ${response.statusCode} from $uri'
+        '${preview.isNotEmpty ? ': $preview' : ''}',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final returnedSessionId =
+        _extractHeader(response.headers, 'mcp-session-id') ?? sessionId;
+
+    final rawBody = _safeDecodeBody(response).trim();
+    if (rawBody.isEmpty) {
+      return (body: <String, dynamic>{}, sessionId: returnedSessionId);
+    }
+
+    final contentType =
+        (_extractHeader(response.headers, 'content-type') ?? '').toLowerCase();
+    final expectedId = payload['id'];
+
+    final Map<String, dynamic> parsedBody;
+    if (contentType.contains('text/event-stream') ||
+        _looksLikeSse(rawBody)) {
+      parsedBody = _parseSseJsonRpc(rawBody, expectedId: expectedId);
+    } else {
+      parsedBody = _parsePlainJsonRpc(rawBody, expectedId: expectedId);
+    }
+
+    final rpcError = parsedBody['error'];
+    if (rpcError is Map) {
+      final code = rpcError['code'] is int ? rpcError['code'] as int : null;
+      final msg = rpcError['message']?.toString() ?? jsonEncode(rpcError);
+      throw McpException(
+        'JSON-RPC error${code != null ? ' ($code)' : ''}: $msg',
+        rpcCode: code,
+      );
+    }
+
+    return (body: parsedBody, sessionId: returnedSessionId);
+  }
+
+  /// Performs the MCP `initialize` handshake and returns server metadata and session ID.
+  Future<McpInitializeResult> initialize(McpServerConfig server) async {
+    final uri = Uri.parse(server.url);
+    final payload = <String, dynamic>{
+      'jsonrpc': '2.0',
+      'id': _nextRequestId++,
+      'method': 'initialize',
+      'params': <String, dynamic>{
+        'protocolVersion': protocolVersion,
+        'capabilities': const <String, dynamic>{},
+        'clientInfo': const <String, dynamic>{
+          'name': 'PAIOS',
+          'version': '1.10.0',
+        },
+      },
+    };
+
+    final rpc = await _postRpc(
+      uri,
+      payload,
+      bearerToken: server.bearerToken,
+    );
+
+    final result = rpc.body['result'];
+    final resultMap = result is Map
+        ? Map<String, dynamic>.from(result)
+        : const <String, dynamic>{};
+    final serverInfo = resultMap['serverInfo'];
+    final infoMap = serverInfo is Map
+        ? Map<String, dynamic>.from(serverInfo)
+        : const <String, dynamic>{};
+
+    final serverName = (infoMap['name'] ?? server.name).toString();
+    final serverVersion = (infoMap['version'] ?? '').toString();
+    final rawInstructions = resultMap['instructions']?.toString().trim();
+
+    return McpInitializeResult(
+      serverName: serverName,
+      serverVersion: serverVersion,
+      instructions:
+          (rawInstructions != null && rawInstructions.isNotEmpty)
+              ? rawInstructions
+              : null,
+      sessionId: rpc.sessionId,
+    );
+  }
+
+  /// Initializes the server and discovers its full tool list via `tools/list`,
+  /// preserving existing per-tool `enabled` flags when refreshing.
+  Future<({McpInitializeResult init, List<McpToolDefinition> tools})>
+      discoverServer(McpServerConfig server) async {
+    final init = await initialize(server);
+    final uri = Uri.parse(server.url);
+    final existingEnabled = <String, bool>{
+      for (final tool in server.tools) tool.name: tool.enabled,
+    };
+
+    final discovered = <McpToolDefinition>[];
+    String? cursor;
+    String? activeSessionId = init.sessionId;
+    const int maxPages = 10;
+
+    for (var page = 0; page < maxPages; page++) {
+      final params = <String, dynamic>{
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      };
+      final payload = <String, dynamic>{
+        'jsonrpc': '2.0',
+        'id': _nextRequestId++,
+        'method': 'tools/list',
+        if (params.isNotEmpty) 'params': params,
+      };
+
+      final rpc = await _postRpc(
+        uri,
+        payload,
+        bearerToken: server.bearerToken,
+        sessionId: activeSessionId,
+      );
+      activeSessionId = rpc.sessionId ?? activeSessionId;
+
+      final result = rpc.body['result'];
+      if (result is! Map) break;
+
+      final rawTools = result['tools'];
+      if (rawTools is List) {
+        for (final entry in rawTools) {
+          if (entry is Map) {
+            final parsed =
+                McpToolDefinition.fromJson(Map<String, dynamic>.from(entry));
+            final preservedEnabled = existingEnabled[parsed.name] ?? true;
+            discovered.add(parsed.copyWith(enabled: preservedEnabled));
+          }
+        }
+      }
+
+      final nextCursor = result['nextCursor']?.toString();
+      if (nextCursor == null || nextCursor.isEmpty || nextCursor == cursor) {
+        break;
+      }
+      cursor = nextCursor;
+    }
+
+    return (init: init, tools: discovered);
+  }
+
+  /// Calls a tool on [server] via `tools/call`, initializing a session first
+  /// when [sessionId] is null, and returns the joined text output.
+  Future<String> callTool(
+    McpServerConfig server, {
+    required String toolName,
+    required Map<String, dynamic> arguments,
+    String? sessionId,
+  }) async {
+    String? activeSessionId = sessionId;
+    if (activeSessionId == null) {
+      final init = await initialize(server);
+      activeSessionId = init.sessionId;
+    }
+
+    final uri = Uri.parse(server.url);
+    final payload = <String, dynamic>{
+      'jsonrpc': '2.0',
+      'id': _nextRequestId++,
+      'method': 'tools/call',
+      'params': <String, dynamic>{
+        'name': toolName,
+        'arguments': arguments,
+      },
+    };
+
+    final rpc = await _postRpc(
+      uri,
+      payload,
+      bearerToken: server.bearerToken,
+      sessionId: activeSessionId,
+    );
+
+    final result = rpc.body['result'];
+    if (result == null) {
+      return '';
+    }
+    if (result is String) {
+      return result;
+    }
+    if (result is! Map) {
+      return jsonEncode(result);
+    }
+
+    final content = result['content'];
+    if (content is List) {
+      final parts = <String>[];
+      for (final item in content) {
+        if (item is Map) {
+          final type = item['type']?.toString();
+          if (type == 'text' && item['text'] != null) {
+            parts.add(item['text'].toString());
+          } else if (item['text'] != null) {
+            parts.add(item['text'].toString());
+          } else if (type == 'resource' && item['resource'] is Map) {
+            final res = item['resource'] as Map;
+            if (res['text'] != null) {
+              parts.add(res['text'].toString());
+            } else if (res['uri'] != null) {
+              parts.add(res['uri'].toString());
+            }
+          } else {
+            parts.add(jsonEncode(item));
+          }
+        } else if (item != null) {
+          parts.add(item.toString());
+        }
+      }
+      final joined = parts.where((p) => p.trim().isNotEmpty).join('\n').trim();
+      if (joined.isNotEmpty) {
+        return joined;
+      }
+    }
+
+    if (result['structuredContent'] != null) {
+      return jsonEncode(result['structuredContent']);
+    }
+    if (result['text'] != null) {
+      return result['text'].toString();
+    }
+    return jsonEncode(result);
+  }
+
+  /// Deterministically ranks enabled [tools] by keyword/token relevance against
+  /// [query] across `name`, `title`, `description`, and `inputSchema.properties`
+  /// keys, returning the top `min(maxTools, enabled.length)` tools.
+  static List<McpToolDefinition> shortlistTools(
+    String query,
+    List<McpToolDefinition> tools, {
+    int maxTools = 6,
+  }) {
+    final enabled = tools.where((t) => t.enabled).toList();
+    if (enabled.isEmpty || maxTools <= 0) {
+      return const <McpToolDefinition>[];
+    }
+
+    final queryTokens = _tokenizeQuery(query);
+    final normalizedQuery = query.toLowerCase().trim();
+
+    final scored = <({McpToolDefinition tool, double score, int index})>[];
+    for (var i = 0; i < enabled.length; i++) {
+      final tool = enabled[i];
+      final result = _scoreTool(tool, queryTokens, normalizedQuery);
+      scored.add((tool: tool, score: result.score, index: i));
+    }
+
+    scored.sort((a, b) {
+      final cmp = b.score.compareTo(a.score);
+      if (cmp != 0) return cmp;
+      return a.index.compareTo(b.index);
+    });
+
+    final count = min(maxTools, enabled.length);
+    return scored.take(count).map((entry) => entry.tool).toList();
+  }
+
+  /// 0ms deterministic lexical pre-router that matches [userPrompt] against
+  /// enabled [servers] (with at least one enabled tool).
+  ///
+  /// Uses a strict threshold to avoid false positives on general-knowledge
+  /// prompts: returns the best server only when either the server's `name`/`id`
+  /// is mentioned directly (`>= 10.0`), OR at least 2 distinct non-stopword
+  /// query tokens match with score `>= 8.0` (and a clear lead `>= 2.0` over any
+  /// qualifying runner-up).
+  static McpServerConfig? matchBestServerHint(
+    String userPrompt,
+    List<McpServerConfig> servers,
+  ) {
+    final trimmedPrompt = userPrompt.trim();
+    if (trimmedPrompt.isEmpty) return null;
+
+    final candidates =
+        servers.where((s) => s.enabled && s.enabledTools.isNotEmpty).toList();
+    if (candidates.isEmpty) return null;
+
+    final queryTokens = _tokenizeQuery(trimmedPrompt);
+    if (queryTokens.isEmpty) return null;
+    final uniqueQueryTokens = queryTokens.toSet().toList();
+    final normalizedPrompt = _tokenizeIdentifier(trimmedPrompt).join(' ');
+
+    final scored = <({
+      McpServerConfig server,
+      double score,
+      bool qualifies,
+      int index,
+    })>[];
+
+    for (var i = 0; i < candidates.length; i++) {
+      final server = candidates[i];
+      double score = 0.0;
+      bool directNameMatch = false;
+      final matchedTokens = <String>{};
+
+      final namePhrase = _tokenizeIdentifier(server.name).join(' ');
+      final idPhrase = _tokenizeIdentifier(server.id).join(' ');
+      final compactName = namePhrase.replaceAll(' ', '');
+      final compactId = idPhrase.replaceAll(' ', '');
+
+      if ((namePhrase.length >= 3 &&
+              _containsWholePhrase(normalizedPrompt, namePhrase)) ||
+          (idPhrase.length >= 3 &&
+              _containsWholePhrase(normalizedPrompt, idPhrase)) ||
+          (compactName.length >= 4 &&
+              _containsWholePhrase(normalizedPrompt, compactName)) ||
+          (compactId.length >= 4 &&
+              _containsWholePhrase(normalizedPrompt, compactId))) {
+        directNameMatch = true;
+        score += 10.0;
+      }
+
+      final descTokens = _tokenizeIdentifier(server.description);
+      if (descTokens.isNotEmpty) {
+        for (final qToken in uniqueQueryTokens) {
+          final matchScore =
+              _matchTokenList(qToken, descTokens, exact: 2.5, partial: 1.0);
+          if (matchScore > 0) {
+            score += matchScore;
+            matchedTokens.add(qToken);
+          }
+        }
+      }
+
+      final toolScores =
+          <({double score, Set<String> matchedTokens})>[];
+      for (final tool in server.enabledTools) {
+        final toolScore =
+            _scoreTool(tool, uniqueQueryTokens, normalizedPrompt);
+        if (toolScore.score > 0) {
+          toolScores.add(toolScore);
+        }
+      }
+      toolScores.sort((a, b) => b.score.compareTo(a.score));
+
+      for (final topTool in toolScores.take(2)) {
+        score += topTool.score;
+        matchedTokens.addAll(topTool.matchedTokens);
+      }
+
+      final qualifies = directNameMatch ||
+          (matchedTokens.length >= 2 && score >= 8.0);
+      scored.add((
+        server: server,
+        score: score,
+        qualifies: qualifies,
+        index: i,
+      ));
+    }
+
+    final qualifying = scored.where((e) => e.qualifies).toList();
+    if (qualifying.isEmpty) return null;
+
+    qualifying.sort((a, b) {
+      final cmp = b.score.compareTo(a.score);
+      if (cmp != 0) return cmp;
+      return a.index.compareTo(b.index);
+    });
+
+    final best = qualifying.first;
+    if (qualifying.length >= 2) {
+      final runnerUp = qualifying[1];
+      if (best.score - runnerUp.score < 2.0) {
+        return null;
+      }
+    }
+
+    return best.server;
+  }
+
+  /// Detects an explicit `@<handle>` server mention anywhere in [userPrompt]
+  /// (requiring start-of-string or whitespace before `@` so email addresses
+  /// such as `user@example.com` are ignored).
+  ///
+  /// Matches case-insensitively against enabled servers' `id`, slugified
+  /// `name`, or `orchestratorToolName` (`mcp_<id>`). When `@<handle>` appears
+  /// at the start of [userPrompt], strips the token cleanly; when it appears
+  /// mid-sentence (preceded by non-whitespace text), drops only the `@` prefix
+  /// so the sentence stays grammatically intact.
+  static ({McpServerConfig server, String strippedPrompt})?
+      parseExplicitServerMention(
+    String userPrompt,
+    List<McpServerConfig> servers,
+  ) {
+    final trimmedPrompt = userPrompt.trim();
+    if (trimmedPrompt.isEmpty) return null;
+
+    final enabledServers = servers.where((s) => s.enabled).toList();
+    if (enabledServers.isEmpty) return null;
+
+    final mentionRegex = RegExp(r'(?:^|\s)@([a-zA-Z0-9][a-zA-Z0-9_-]*)');
+    for (final match in mentionRegex.allMatches(userPrompt)) {
+      final rawHandle = match.group(1);
+      if (rawHandle == null || rawHandle.isEmpty) continue;
+
+      final handleLower = rawHandle.toLowerCase();
+      final handleCompact = handleLower.replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+      for (final server in enabledServers) {
+        if (_matchesServerHandle(server, handleLower, handleCompact)) {
+          final atIndex = userPrompt.indexOf('@', match.start);
+          final before = userPrompt.substring(0, atIndex);
+          final after = userPrompt.substring(match.end);
+          final isLeadingMention = before.trim().isEmpty;
+          final rawStripped =
+              isLeadingMention ? after : '$before$rawHandle$after';
+          final stripped = rawStripped
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+          return (
+            server: server,
+            strippedPrompt: stripped.isNotEmpty ? stripped : trimmedPrompt,
+          );
+        }
+      }
+    }
+
+    return null;
+  }
+
+  static bool _matchesServerHandle(
+    McpServerConfig server,
+    String handleLower,
+    String handleCompact,
+  ) {
+    final idLower = server.id.trim().toLowerCase();
+    final idCompact = idLower.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final nameLower = server.name.trim().toLowerCase();
+    final nameSlugUnderscore = nameLower
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final nameSlugHyphen = nameSlugUnderscore.replaceAll('_', '-');
+    final nameCompact = nameLower.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final toolNameLower = server.orchestratorToolName.toLowerCase();
+
+    if (handleLower == idLower ||
+        handleLower == toolNameLower ||
+        handleLower == nameSlugUnderscore ||
+        handleLower == nameSlugHyphen) {
+      return true;
+    }
+    if (handleCompact.isNotEmpty &&
+        (handleCompact == idCompact || handleCompact == nameCompact)) {
+      return true;
+    }
+    return false;
+  }
+
+  static ({double score, Set<String> matchedTokens}) _scoreTool(
+    McpToolDefinition tool,
+    List<String> queryTokens,
+    String normalizedQuery,
+  ) {
+    double score = 0.0;
+    final matchedTokens = <String>{};
+
+    if (queryTokens.isNotEmpty) {
+      final nameTokens = _tokenizeIdentifier(tool.name);
+      final titleTokens = _tokenizeIdentifier(tool.title);
+      final descTokens = _tokenizeIdentifier(tool.description);
+      final propTokens = <String>[];
+      final rawProps = tool.inputSchema['properties'];
+      if (rawProps is Map) {
+        for (final key in rawProps.keys) {
+          propTokens.addAll(_tokenizeIdentifier(key.toString()));
+        }
+      }
+
+      if (normalizedQuery.isNotEmpty &&
+          tool.name.toLowerCase() == normalizedQuery) {
+        score += 12.0;
+      }
+
+      for (final qToken in queryTokens) {
+        final nameScore =
+            _matchTokenList(qToken, nameTokens, exact: 6.0, partial: 3.0);
+        final titleScore =
+            _matchTokenList(qToken, titleTokens, exact: 4.0, partial: 2.0);
+        final propScore =
+            _matchTokenList(qToken, propTokens, exact: 3.0, partial: 1.5);
+        final descScore =
+            _matchTokenList(qToken, descTokens, exact: 2.0, partial: 1.0);
+        final tokenScore = nameScore + titleScore + propScore + descScore;
+        if (tokenScore > 0) {
+          score += tokenScore;
+          matchedTokens.add(qToken);
+        }
+      }
+    }
+
+    return (score: score, matchedTokens: matchedTokens);
+  }
+
+  static bool _containsWholePhrase(
+    String normalizedHaystack,
+    String normalizedNeedle,
+  ) {
+    if (normalizedHaystack.isEmpty || normalizedNeedle.isEmpty) return false;
+    return ' $normalizedHaystack '.contains(' $normalizedNeedle ');
+  }
+
+  /// Compacts raw MCP tool output by stripping boilerplate metadata keys
+  /// (`$schema`, `disclaimer`, `instructions`, `brand`), collapsing multi-language
+  /// JSON maps (>= 3 BCP-47 keys) to [preferredLocale] (or `'en'`), and
+  /// normalizing whitespace.
+  static String slimMcpResponse(
+    String rawText, {
+    String preferredLocale = 'en',
+  }) {
+    final trimmed = rawText.trim();
+    if (trimmed.isEmpty) return '';
+
+    final normalizedLocale = preferredLocale.trim().toLowerCase();
+    final primaryLocale = normalizedLocale.contains('-')
+        ? normalizedLocale.split('-').first
+        : (normalizedLocale.contains('_')
+            ? normalizedLocale.split('_').first
+            : normalizedLocale);
+
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map || decoded is List) {
+        final slimmed = _slimJsonValue(
+          decoded,
+          normalizedLocale: normalizedLocale.isEmpty ? 'en' : normalizedLocale,
+          primaryLocale: primaryLocale.isEmpty ? 'en' : primaryLocale,
+        );
+        return jsonEncode(slimmed);
+      }
+    } catch (_) {
+      // Fall through to plain-text normalization.
+    }
+
+    return _collapsePlainTextWhitespace(trimmed);
+  }
+
+  static dynamic _slimJsonValue(
+    dynamic value, {
+    required String normalizedLocale,
+    required String primaryLocale,
+  }) {
+    if (value is List) {
+      return value
+          .map(
+            (e) => _slimJsonValue(
+              e,
+              normalizedLocale: normalizedLocale,
+              primaryLocale: primaryLocale,
+            ),
+          )
+          .toList();
+    }
+
+    if (value is Map) {
+      final stringKeys = value.keys.map((k) => k.toString()).toList();
+      final localeKeyMatches = <String, dynamic>{};
+      for (final entry in value.entries) {
+        final key = entry.key.toString();
+        if (_isLocaleKey(key)) {
+          localeKeyMatches[key.toLowerCase().replaceAll('_', '-')] = entry.value;
+        }
+      }
+
+      if (localeKeyMatches.length >= 3 &&
+          localeKeyMatches.length * 2 >= stringKeys.length) {
+        final chosen = _pickPreferredLocaleValue(
+          localeKeyMatches,
+          normalizedLocale: normalizedLocale,
+          primaryLocale: primaryLocale,
+        );
+        return _slimJsonValue(
+          chosen,
+          normalizedLocale: normalizedLocale,
+          primaryLocale: primaryLocale,
+        );
+      }
+
+      final cleaned = <String, dynamic>{};
+      for (final entry in value.entries) {
+        final key = entry.key.toString();
+        if (_boilerplateKeys.contains(key.toLowerCase())) {
+          continue;
+        }
+        final slimmedVal = _slimJsonValue(
+          entry.value,
+          normalizedLocale: normalizedLocale,
+          primaryLocale: primaryLocale,
+        );
+        if (slimmedVal == null ||
+            (slimmedVal is String && slimmedVal.isEmpty)) {
+          continue;
+        }
+        cleaned[key] = slimmedVal;
+      }
+      return cleaned;
+    }
+
+    if (value is String) {
+      return _collapsePlainTextWhitespace(value);
+    }
+
+    return value;
+  }
+
+  static bool _isLocaleKey(String key) {
+    final normalized = key.trim().toLowerCase().replaceAll('_', '-');
+    if (normalized.isEmpty) return false;
+    if (_knownLocaleCodes.contains(normalized)) return true;
+    if (!_bcp47Pattern.hasMatch(normalized)) return false;
+    final primary = normalized.split('-').first;
+    return _knownLocaleCodes.contains(primary);
+  }
+
+  static dynamic _pickPreferredLocaleValue(
+    Map<String, dynamic> localeMap, {
+    required String normalizedLocale,
+    required String primaryLocale,
+  }) {
+    final fullKey = normalizedLocale.replaceAll('_', '-');
+    if (localeMap.containsKey(fullKey)) return localeMap[fullKey];
+    if (localeMap.containsKey(primaryLocale)) return localeMap[primaryLocale];
+    for (final entry in localeMap.entries) {
+      if (entry.key.startsWith('$primaryLocale-')) {
+        return entry.value;
+      }
+    }
+    if (localeMap.containsKey('en')) return localeMap['en'];
+    for (final entry in localeMap.entries) {
+      if (entry.key.startsWith('en-')) {
+        return entry.value;
+      }
+    }
+    return localeMap.values.first;
+  }
+
+  static String _collapsePlainTextWhitespace(String text) {
+    final normalizedNewlines = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final lines = normalizedNewlines.split('\n').map((line) {
+      return line.replaceAll(RegExp(r'[ \t]{2,}'), ' ').trimRight();
+    }).join('\n');
+    return lines.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  }
+
+  static String _safeDecodeBody(http.Response response) {
+    try {
+      return utf8.decode(response.bodyBytes);
+    } catch (_) {
+      return response.body;
+    }
+  }
+
+  static String? _extractHeader(Map<String, String> headers, String name) {
+    final target = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == target) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
+  static bool _looksLikeSse(String body) {
+    for (final line in body.split('\n')) {
+      final trimmed = line.trimLeft();
+      if (trimmed.isEmpty) continue;
+      return trimmed.startsWith('data:') || trimmed.startsWith('event:');
+    }
+    return false;
+  }
+
+  static Map<String, dynamic> _parsePlainJsonRpc(
+    String rawBody, {
+    required Object? expectedId,
+  }) {
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(rawBody);
+    } catch (e) {
+      throw McpException('Invalid JSON-RPC response: $e');
+    }
+
+    if (decoded is Map) {
+      return Map<String, dynamic>.from(decoded);
+    }
+
+    if (decoded is List) {
+      final maps = <Map<String, dynamic>>[
+        for (final item in decoded)
+          if (item is Map) Map<String, dynamic>.from(item),
+      ];
+      final picked = _pickRpcMessage(maps, expectedId: expectedId);
+      if (picked != null) return picked;
+    }
+
+    throw const McpException('Expected JSON object in JSON-RPC response.');
+  }
+
+  static Map<String, dynamic> _parseSseJsonRpc(
+    String rawBody, {
+    required Object? expectedId,
+  }) {
+    final candidates = <Map<String, dynamic>>[];
+    final dataBuffer = StringBuffer();
+
+    void flushEvent() {
+      final eventData = dataBuffer.toString().trim();
+      dataBuffer.clear();
+      if (eventData.isEmpty) return;
+      try {
+        final decoded = jsonDecode(eventData);
+        if (decoded is Map) {
+          candidates.add(Map<String, dynamic>.from(decoded));
+        } else if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              candidates.add(Map<String, dynamic>.from(item));
+            }
+          }
+        }
+      } catch (_) {
+        // Ignore non-JSON SSE events (e.g., heartbeats or status comments).
+      }
+    }
+
+    for (final rawLine in rawBody.split(RegExp(r'\r?\n'))) {
+      if (rawLine.isEmpty) {
+        flushEvent();
+        continue;
+      }
+      if (rawLine.startsWith(':')) continue;
+      if (rawLine.startsWith('data:')) {
+        var value = rawLine.substring(5);
+        if (value.startsWith(' ')) {
+          value = value.substring(1);
+        }
+        if (dataBuffer.isNotEmpty) {
+          dataBuffer.write('\n');
+        }
+        dataBuffer.write(value);
+      }
+    }
+    flushEvent();
+
+    final picked = _pickRpcMessage(candidates, expectedId: expectedId);
+    if (picked == null) {
+      throw const McpException(
+        'No JSON-RPC message found in text/event-stream response.',
+      );
+    }
+    return picked;
+  }
+
+  static Map<String, dynamic>? _pickRpcMessage(
+    List<Map<String, dynamic>> messages, {
+    required Object? expectedId,
+  }) {
+    if (messages.isEmpty) return null;
+    if (expectedId != null) {
+      for (final msg in messages) {
+        if (msg['id'] == expectedId) {
+          return msg;
+        }
+      }
+    }
+    for (final msg in messages) {
+      if (msg.containsKey('result') || msg.containsKey('error')) {
+        return msg;
+      }
+    }
+    return messages.last;
+  }
+
+  static List<String> _tokenizeQuery(String query) {
+    final raw = _tokenizeIdentifier(query);
+    final filtered = raw
+        .where((token) => token.length >= 2 && !_stopWords.contains(token))
+        .toList();
+    return filtered.isNotEmpty ? filtered : raw;
+  }
+
+  static List<String> _tokenizeIdentifier(String text) {
+    if (text.trim().isEmpty) return const <String>[];
+    // Split camelCase boundaries before lowercasing.
+    final separated = text.replaceAllMapped(
+      RegExp(r'([a-z0-9])([A-Z])'),
+      (m) => '${m.group(1)} ${m.group(2)}',
+    );
+    return separated
+        .toLowerCase()
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+  }
+
+  static double _matchTokenList(
+    String queryToken,
+    List<String> fieldTokens, {
+    required double exact,
+    required double partial,
+  }) {
+    double best = 0.0;
+    for (final token in fieldTokens) {
+      if (token == queryToken) {
+        return exact;
+      }
+      if (queryToken.length >= 3 &&
+          token.length >= 3 &&
+          (token.startsWith(queryToken) || queryToken.startsWith(token))) {
+        if (partial > best) {
+          best = partial;
+        }
+      }
+    }
+    return best;
+  }
+}

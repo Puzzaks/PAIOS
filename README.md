@@ -42,9 +42,13 @@
   - Set PAIOS as Android's Digital Assistant!
   - Capture photo or attach from the gallery (yes, it's been a year, it is finally done).
   - Intelligent ability to check out the screen context in assistant mode - when needed.
-- **RAG, Agentism & Modular Extensions**:
+- **RAG, Agentism, Remote MCP & Modular Extensions**:
   - Using M3x Mesh IPC (implemented in [PTK](https://github.com/Puzzaks/PTK), `Air Raid Alerts`, and the `Speech Services (TinyASR & TTS)` companion app) supporting up to 6-turn tool chaining and per-app / per-module Extensions Settings.
-  - Tool calls as bundled modules (Documentation, basic Device Info and screen resolver) and opt-in modules for online capabilities (Wikipedia, DuckDuckGo, Open-Meteo Weather).
+  - **Remote MCP Servers (Streamable HTTP)** with an on-device sub-agent pipeline (auto-routing, `@server` mention autocomplete, 1-shot self-healing argument retry, and live status pills) plus one-tap presets (`You.com`, `PromptQuorum`, `DeepWiki`).
+  - Tool calls as bundled modules (Documentation, basic Device Info and screen resolver) and opt-in online modules (Wikipedia, self-hosted SearXNG Web Search, Open-Meteo Weather).
+- **Floating Chat Bubbles & Proactive Gemini Cloud Handoff**:
+  - Pop any chat out into a Play-Store-safe Android Floating Chat Bubble (`BubbleMetadata`) powered by the real `ChatPage` over other apps.
+  - Proactive `"I know a guy… Ask Google Gemini"` suggestion pill when Nano hits a knowledge cutoff, real-time limitation, or error — plus a subtle on-demand handoff icon packaging your prompt, prior context, and Nano's reply excerpt into Google Gemini.
 - **Local AI Server (OpenAI-Compatible LAN API)**:
   - On-device HTTP server on port `11435` exposing `/v1/chat/completions`, `/v1/completions`, and `/v1/models` with SSE streaming, tool calling, multimodal image ingestion, LAN binding toggle, and background wake notification with request hold queue.
 - **Self-Hosted Offline Web UI**:

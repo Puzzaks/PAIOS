@@ -1151,29 +1151,28 @@ void main() {
       expect(res['details'], contains('Climate in Kyiv'));
     });
 
-    test('duckDuckGoSearch omits wikipedia_summary hint when paios.wikipedia is disabled', () async {
+    test('webSearch and duckDuckGoSearch omit wikipedia_summary hint when paios.wikipedia is disabled', () async {
       final handlers = Queue<_FakeRouteHandler>.from([
-        (uri) => _FakeRouteSpec(
-              200,
-              jsonEncode({
-                'Heading': '',
-                'AbstractText': '',
-                'Answer': '',
-                'Definition': '',
-                'RelatedTopics': [],
-              }),
-            ),
+        (uri) => _FakeRouteSpec(200, jsonEncode({'results': [], 'answers': []})),
+        (uri) => _FakeRouteSpec(200, jsonEncode(['obscure query', [], [], []])),
+        (uri) => _FakeRouteSpec(200, jsonEncode({'results': [], 'answers': []})),
+        (uri) => _FakeRouteSpec(200, jsonEncode(['obscure query', [], [], []])),
       ]);
 
       final service = InternalToolsService(
         onlineCheckFn: () async => true,
         httpClientFactory: () => _FakeHttpClient(handlers),
         isModuleEnabled: (id) => id != InternalToolsService.moduleWikipedia,
+        searxngInstanceUrlProvider: () => 'https://searx.example',
       );
 
-      final res = await service.duckDuckGoSearch('obscure query');
-      expect(res['found'], isFalse);
-      expect(res['message'], isNot(contains('wikipedia_summary')));
+      final resWeb = await service.webSearch('obscure query');
+      expect(resWeb['found'], isFalse);
+      expect(resWeb['message'], isNot(contains('wikipedia_summary')));
+
+      final resLegacy = await service.duckDuckGoSearch('obscure query');
+      expect(resLegacy['found'], isFalse);
+      expect(resLegacy['message'], isNot(contains('wikipedia_summary')));
     });
   });
 

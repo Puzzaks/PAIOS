@@ -22,6 +22,8 @@ abstract class PaiosChatController extends ChangeNotifier {
   String get currentThoughtChunk;
   Dictionary get dict;
   bool get downsampleImages;
+  List<({String id, String name, String description})>
+      get enabledMcpMentionTargets => const [];
   bool get isAiCoreAvailable;
   bool get isContinuing;
   bool get isDemoMode;

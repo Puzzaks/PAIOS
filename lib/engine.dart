@@ -28,6 +28,8 @@ import 'package:geminilocal/services/demo_ai_service.dart';
 import 'package:geminilocal/services/doc_service.dart';
 import 'package:geminilocal/services/internal_tools_service.dart';
 import 'package:geminilocal/services/local_ai_server.dart';
+import 'package:geminilocal/services/mcp_client_service.dart';
+import 'package:geminilocal/services/mcp_subagent_pipeline.dart';
 import 'package:geminilocal/services/speech_bridge_service.dart';
 import 'package:geminilocal/services/toast_service.dart';
 
@@ -228,8 +230,18 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   static const MethodChannel _localAiChannel = MethodChannel('flutter_local_ai');
   final toolRegistry = M3xToolRegistry();
   final docService = DocService.instance;
-  late final InternalToolsService internalToolsService =
-      InternalToolsService(isModuleEnabled: isExtensionEnabled);
+  static const String _searxngInstanceUrlKey = 'searxng_instance_url';
+  String? _searxngInstanceUrl;
+  late final InternalToolsService internalToolsService = InternalToolsService(
+    isModuleEnabled: isExtensionEnabled,
+    searxngInstanceUrlProvider: () => searxngInstanceUrl,
+  );
+  final McpClientService _mcpClient = McpClientService();
+  late final McpSubagentPipeline _mcpPipeline =
+      McpSubagentPipeline(_mcpClient);
+  List<McpServerConfig> _mcpServers = <McpServerConfig>[];
+  List<McpServerConfig> get mcpServers =>
+      List<McpServerConfig>.unmodifiable(_mcpServers);
   static const MethodChannel _meshHostChannel =
       MethodChannel('page.puzzak.paios/mesh');
   late final meshClient = M3xMeshClient(
@@ -1020,6 +1032,46 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     notifyListeners();
   }
 
+  static String _normalizeSearxngInstanceUrl(String raw) {
+    var normalized = raw.trim();
+    while (normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
+  /// Custom SearXNG base URL (normalized without trailing slash), or `''` when
+  /// Auto mode is active.
+  String get searxngInstanceUrl {
+    if (_searxngInstanceUrl != null) return _searxngInstanceUrl!;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      if (box.containsKey(_searxngInstanceUrlKey)) {
+        final raw = box.get(_searxngInstanceUrlKey);
+        _searxngInstanceUrl =
+            raw is String ? _normalizeSearxngInstanceUrl(raw) : '';
+        return _searxngInstanceUrl!;
+      }
+    }
+    return '';
+  }
+
+  /// Persists the custom SearXNG instance URL (or `''` for Auto mode) to both
+  /// Hive `'paios_storage'` and `SharedPreferences`.
+  Future<void> setSearxngInstanceUrl(String url) async {
+    final normalized = _normalizeSearxngInstanceUrl(url);
+    _searxngInstanceUrl = normalized;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put(_searxngInstanceUrlKey, normalized);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_searxngInstanceUrlKey, normalized);
+    } catch (_) {}
+    notifyListeners();
+  }
+
   Future<void> _syncInternalModulePreferences() async {
     try {
       if (!Hive.isBoxOpen('paios_storage')) return;
@@ -1037,6 +1089,20 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           final val = prefs.getBool(key) ?? mod.defaultEnabled;
           await box.put(key, val);
         }
+      }
+      if (box.containsKey(_searxngInstanceUrlKey)) {
+        final raw = box.get(_searxngInstanceUrlKey);
+        final val = raw is String ? _normalizeSearxngInstanceUrl(raw) : '';
+        _searxngInstanceUrl = val;
+        if (prefs.getString(_searxngInstanceUrlKey) != val) {
+          await prefs.setString(_searxngInstanceUrlKey, val);
+        }
+      } else if (prefs.containsKey(_searxngInstanceUrlKey)) {
+        final val = _normalizeSearxngInstanceUrl(
+          prefs.getString(_searxngInstanceUrlKey) ?? '',
+        );
+        _searxngInstanceUrl = val;
+        await box.put(_searxngInstanceUrlKey, val);
       }
     } catch (_) {}
   }
@@ -2488,6 +2554,51 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   bool _pendingOpenAssistantChat = false;
   bool get hasPendingOpenAssistantChat => _pendingOpenAssistantChat;
 
+  bool _isBubbleMode = false;
+  bool get isBubbleMode => _isBubbleMode;
+  String? _pendingBubbleChatId;
+
+  Future<void> handleBubbleModeChanged({
+    required bool isBubble,
+    String? chatId,
+  }) async {
+    _isBubbleMode = isBubble;
+    final String? trimmedChatId = chatId?.trim();
+    if (isBubble && trimmedChatId != null && trimmedChatId.isNotEmpty) {
+      if (appStarted) {
+        _pendingBubbleChatId = null;
+        if (chats.containsKey(trimmedChatId) &&
+            (currentChat != trimmedChatId || context.isEmpty)) {
+          await selectChat(trimmedChatId);
+          return;
+        }
+      } else {
+        _pendingBubbleChatId = trimmedChatId;
+      }
+    } else if (!isBubble) {
+      _pendingBubbleChatId = null;
+    }
+    notifyListeners();
+  }
+
+  void _registerLocalAiMethodCallHandler() {
+    if (!_isAndroidPlatform) return;
+    _localAiChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onAssistantChatReceived' && call.arguments is Map) {
+        await _handleIncomingAssistantChat(
+          Map<String, dynamic>.from(call.arguments as Map),
+        );
+      } else if (call.method == 'onBubbleModeChanged') {
+        final args = call.arguments is Map
+            ? Map<String, dynamic>.from(call.arguments as Map)
+            : const <String, dynamic>{};
+        final bool isBubble = args['isBubble'] == true;
+        final String? chatId = args['chatId']?.toString();
+        await handleBubbleModeChanged(isBubble: isBubble, chatId: chatId);
+      }
+    });
+  }
+
   void flushPendingAssistantChatNavigation() {
     if (_pendingOpenAssistantChat && appStarted && onOpenAssistantChat != null) {
       _pendingOpenAssistantChat = false;
@@ -2831,6 +2942,542 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         );
       }
     }
+    _syncMcpToolRegistrations();
+  }
+
+  static String _normalizeMcpServerUrl(String rawUrl) {
+    var trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError('MCP server URL must not be empty.');
+    }
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      trimmed = 'https://$trimmed';
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority || uri.host.trim().isEmpty) {
+      throw ArgumentError('Invalid MCP server URL: $rawUrl');
+    }
+    return uri.toString();
+  }
+
+  String _deriveUniqueMcpServerId({String? name, required String url}) {
+    String base = (name ?? '').trim().toLowerCase();
+    if (base.isEmpty) {
+      final host = Uri.tryParse(url)?.host.toLowerCase() ?? 'server';
+      final hostParts = host.split('.').where((p) => p.isNotEmpty).toList();
+      if (hostParts.length >= 2) {
+        final filtered = hostParts
+            .where((p) => p != 'www' && p != 'mcp' && p != 'api')
+            .toList();
+        base = filtered.isNotEmpty ? filtered.first : hostParts.first;
+      } else {
+        base = host;
+      }
+    }
+    base = base
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    if (base.isEmpty) base = 'server';
+    if (base.length > 32) base = base.substring(0, 32);
+
+    final existingIds = _mcpServers.map((s) => s.id).toSet();
+    if (!existingIds.contains(base)) return base;
+    var suffix = 2;
+    while (existingIds.contains('${base}_$suffix')) {
+      suffix++;
+    }
+    return '${base}_$suffix';
+  }
+
+  bool get _canRunIsolatedSubagentModel =>
+      isDemoMode || (_isAndroidPlatform && isAvailable);
+
+  Future<void> _loadMcpServersFromHive() async {
+    try {
+      if (!Hive.isBoxOpen('paios_storage')) return;
+      final raw = Hive.box('paios_storage').get('mcp_servers');
+      if (raw == null) return;
+      final dynamic decoded = raw is String ? jsonDecode(raw) : raw;
+      if (decoded is! List) return;
+      final loaded = <McpServerConfig>[];
+      for (final item in decoded) {
+        if (item is Map) {
+          final cfg = McpServerConfig.fromJson(Map<String, dynamic>.from(item));
+          if (cfg.id.isNotEmpty && cfg.url.isNotEmpty) {
+            loaded.add(cfg);
+          }
+        }
+      }
+      _mcpServers = loaded;
+      _syncMcpToolRegistrations();
+    } catch (_) {
+      // Keep empty list if stored MCP config is unreadable.
+    }
+  }
+
+  Future<void> _saveMcpServersToHive() async {
+    try {
+      if (!Hive.isBoxOpen('paios_storage')) return;
+      final encoded = jsonEncode(_mcpServers.map((s) => s.toJson()).toList());
+      await Hive.box('paios_storage').put('mcp_servers', encoded);
+    } catch (_) {}
+  }
+
+  @override
+  List<({String id, String name, String description})>
+      get enabledMcpMentionTargets => _mcpServers
+          .where((s) => s.enabled && s.enabledTools.isNotEmpty)
+          .map(
+            (s) => (id: s.id, name: s.name, description: s.description),
+          )
+          .toList(growable: false);
+
+  void _syncMcpToolRegistrations() {
+    final existingMcpToolNames = toolRegistry.tools
+        .where((t) => t.app == 'paios_mcp')
+        .map((t) => t.name)
+        .toList();
+    for (final name in existingMcpToolNames) {
+      toolRegistry.unregister(name);
+    }
+
+    for (final server in _mcpServers) {
+      if (!server.enabled || server.enabledTools.isEmpty) continue;
+      final serverId = server.id;
+      final desc = server.buildOrchestratorDescription();
+      toolRegistry.register(
+        M3xTool(
+          name: server.orchestratorToolName,
+          app: 'paios_mcp',
+          description: desc,
+          parameters: const {
+            'type': 'object',
+            'properties': {
+              'request': {
+                'type': 'string',
+                'description': 'What to look up or do using this server',
+              },
+            },
+            'required': ['request'],
+          },
+          handler: (args) async {
+            final current = _mcpServers.cast<McpServerConfig?>().firstWhere(
+                  (s) => s?.id == serverId,
+                  orElse: () => null,
+                );
+            if (current == null ||
+                !current.enabled ||
+                current.enabledTools.isEmpty) {
+              return <String, dynamic>{
+                'error': "MCP server '${server.name}' is disabled.",
+              };
+            }
+            return _executeMcpOrchestratorTool(
+              current,
+              args,
+              fallbackRequest: lastPrompt,
+            );
+          },
+        ),
+      );
+    }
+  }
+
+  McpServerConfig? _findMcpServerForToolCall(
+    String app,
+    String toolName, {
+    String requestHint = '',
+  }) {
+    final lowerTool = toolName.trim().toLowerCase();
+    for (final server in _mcpServers) {
+      if (server.orchestratorToolName.toLowerCase() == lowerTool) {
+        return server;
+      }
+    }
+    if (app == 'paios_mcp' || lowerTool == 'paios_mcp') {
+      for (final server in _mcpServers) {
+        if (server.id.toLowerCase() == lowerTool ||
+            server.name.toLowerCase() == lowerTool) {
+          return server;
+        }
+      }
+      final enabledServers = _mcpServers
+          .where((s) => s.enabled && s.enabledTools.isNotEmpty)
+          .toList();
+      for (final server in enabledServers) {
+        if (server.enabledTools
+            .any((t) => t.name.toLowerCase() == lowerTool)) {
+          return server;
+        }
+      }
+      final lowerHint = requestHint.toLowerCase();
+      if (lowerHint.isNotEmpty) {
+        for (final server in enabledServers) {
+          if (lowerHint.contains(server.id.toLowerCase()) ||
+              lowerHint.contains(server.name.toLowerCase())) {
+            return server;
+          }
+        }
+      }
+      if (enabledServers.length == 1) {
+        return enabledServers.first;
+      }
+    }
+    return null;
+  }
+
+  McpServerConfig? _lastUsedMcpServerInRecentChat() {
+    if (chatData.context.isEmpty || _mcpServers.isEmpty) return null;
+    final int minIdx =
+        chatData.context.length > 6 ? chatData.context.length - 6 : 0;
+    for (int i = chatData.context.length - 1; i >= minIdx; i--) {
+      final entry = chatData.context[i];
+      if (entry is! Map) continue;
+      if (entry['user'] != 'Gemini') continue;
+      final msg = entry['message']?.toString().trim() ?? '';
+      if (msg.isEmpty) continue;
+      final parsed = M3xToolCallParser.extract(msg);
+      if (parsed == null) continue;
+      final app = (parsed['app'] ?? '').toString().trim();
+      final tool = (parsed['tool'] ?? '').toString().trim();
+      if (app != 'paios_mcp' && !tool.toLowerCase().startsWith('mcp_')) {
+        continue;
+      }
+      final server = _findMcpServerForToolCall(app, tool);
+      if (server != null && server.enabled && server.enabledTools.isNotEmpty) {
+        return server;
+      }
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static String buildEffectiveMcpRequest({
+    required String argRequest,
+    required String userPrompt,
+  }) {
+    final trimmedArg = argRequest.trim();
+    final trimmedUser = userPrompt.trim();
+    if (trimmedUser.isEmpty) {
+      return trimmedArg;
+    }
+    if (trimmedArg.isEmpty ||
+        trimmedUser.toLowerCase().contains(trimmedArg.toLowerCase())) {
+      return trimmedUser;
+    }
+    if (trimmedArg.toLowerCase().contains(trimmedUser.toLowerCase())) {
+      return trimmedArg;
+    }
+    return '$trimmedUser (sub-request: $trimmedArg)';
+  }
+
+  /// If the model accidentally picked one MCP server tool name (e.g.
+  /// `mcp_promptquorum`) while explicitly naming a different enabled MCP server
+  /// inside its `request` text (e.g. `"What is in the Overview section on DeepWiki?"`),
+  /// redirects cleanly to the explicitly named server.
+  @visibleForTesting
+  static McpServerConfig resolveNamedMcpTarget({
+    required McpServerConfig selectedServer,
+    required String requestText,
+    required List<McpServerConfig> availableServers,
+  }) {
+    final text = requestText.trim();
+    if (text.isEmpty) return selectedServer;
+
+    bool mentionsServer(McpServerConfig candidate) {
+      final name = candidate.name.trim();
+      if (name.length < 3) return false;
+      final pattern = RegExp(
+        '(?<![A-Za-z0-9_])${RegExp.escape(name)}(?![A-Za-z0-9_])',
+        caseSensitive: false,
+      );
+      return pattern.hasMatch(text);
+    }
+
+    if (mentionsServer(selectedServer)) return selectedServer;
+
+    final matches = availableServers
+        .where(
+          (s) =>
+              s.id != selectedServer.id &&
+              s.enabled &&
+              s.enabledTools.isNotEmpty &&
+              mentionsServer(s),
+        )
+        .toList();
+    if (matches.length == 1) {
+      return matches.first;
+    }
+    return selectedServer;
+  }
+
+  Future<Map<String, dynamic>> _executeMcpOrchestratorTool(
+    McpServerConfig server,
+    Map<String, dynamic> arguments, {
+    String fallbackRequest = '',
+    int? myGenId,
+  }) async {
+    final argRequest = (arguments['request'] ?? arguments['query'] ?? '')
+        .toString()
+        .trim();
+    final userPrompt = fallbackRequest.trim().isNotEmpty
+        ? fallbackRequest.trim()
+        : lastPrompt.trim();
+    final request = buildEffectiveMcpRequest(
+      argRequest: argRequest,
+      userPrompt: userPrompt,
+    );
+    final targetServer = resolveNamedMcpTarget(
+      selectedServer: server,
+      requestText: request,
+      availableServers: _mcpServers,
+    );
+    final res = await _mcpPipeline.execute(
+      server: targetServer,
+      userRequest: request,
+      runModel: runIsolatedSubagentPrompt,
+      preferredLocale: dict.locale,
+      onStatus: (s) {
+        if (_disposed || (myGenId != null && myGenId != _streamGenerationId)) {
+          return;
+        }
+        status = s;
+        _activeTurnTraceCollector?.onStatus(s);
+        notifyListeners();
+      },
+    );
+    if (res.error != null && res.error!.isNotEmpty) {
+      return <String, dynamic>{'error': res.error};
+    }
+    return <String, dynamic>{
+      'server': targetServer.name,
+      'tool': res.toolName,
+      'arguments': res.arguments,
+      'result': res.distilledResponse,
+      'distilled': res.wasDistilled,
+    };
+  }
+
+  /// Executes an isolated, empty-context on-device sub-agent prompt without
+  /// mutating chat history or active session instructions.
+  Future<String> runIsolatedSubagentPrompt({
+    required String systemInstruction,
+    required String prompt,
+  }) async {
+    if (isDemoMode) {
+      final sysLower = systemInstruction.toLowerCase();
+      if (sysLower.contains('tool router')) {
+        final match =
+            RegExp(r'^\s*-\s*([a-zA-Z0-9_.-]+)\s*\(', multiLine: true)
+                .firstMatch(prompt);
+        final toolName = match?.group(1) ?? '';
+        return jsonEncode(<String, dynamic>{
+          'tool': toolName,
+          'arguments': const <String, dynamic>{},
+        });
+      }
+      if (sysLower.contains('extract')) {
+        final collapsed = prompt.replaceAll(RegExp(r'\s+'), ' ').trim();
+        return collapsed.length <= 240
+            ? collapsed
+            : '${collapsed.substring(0, 239).trimRight()}…';
+      }
+      final serverMatch =
+          RegExp(r'^Server:\s*(.+)$', multiLine: true).firstMatch(prompt);
+      final serverName = serverMatch?.group(1)?.trim() ?? 'MCP server';
+      return 'Provides remote tools and lookups via $serverName.';
+    }
+
+    if (!_isAndroidPlatform) return '';
+    try {
+      final output = await gemini.generateInternalInference(
+        prompt: prompt,
+        instructions: systemInstruction,
+        maxTokens: 256,
+        temperature: 0.2,
+      );
+      return output.trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Adds a remote MCP server, discovers its tools, summarizes its capabilities,
+  /// persists it to Hive, and registers its single orchestrator tool.
+  Future<McpServerConfig> addMcpServer({
+    required String url,
+    String? name,
+    String? bearerToken,
+  }) async {
+    final normalizedUrl = _normalizeMcpServerUrl(url);
+    final trimmedName = name?.trim();
+    final trimmedToken = bearerToken?.trim();
+    final id = _deriveUniqueMcpServerId(name: trimmedName, url: normalizedUrl);
+    final initialName = (trimmedName != null && trimmedName.isNotEmpty)
+        ? trimmedName
+        : (Uri.tryParse(normalizedUrl)?.host ?? id);
+
+    final draft = McpServerConfig(
+      id: id,
+      name: initialName,
+      url: normalizedUrl,
+      bearerToken:
+          (trimmedToken != null && trimmedToken.isNotEmpty) ? trimmedToken : null,
+      enabled: true,
+    );
+
+    final discovered = await _mcpClient.discoverServer(draft);
+    final resolvedName = (trimmedName != null && trimmedName.isNotEmpty)
+        ? trimmedName
+        : (discovered.init.serverName.trim().isNotEmpty
+            ? discovered.init.serverName.trim()
+            : initialName);
+
+    final populated = draft.copyWith(
+      name: resolvedName,
+      tools: discovered.tools,
+      lastSyncedAt: DateTime.now(),
+      clearLastError: true,
+    );
+
+    final summary = await _mcpPipeline.summarizeServerCapabilities(
+      populated,
+      serverInstructions: discovered.init.instructions,
+      runModel: _canRunIsolatedSubagentModel ? runIsolatedSubagentPrompt : null,
+    );
+
+    final saved = populated.copyWith(description: summary);
+    _mcpServers = <McpServerConfig>[..._mcpServers, saved];
+    await _saveMcpServersToHive();
+    _syncMcpToolRegistrations();
+    notifyListeners();
+    return saved;
+  }
+
+  /// Re-discovers tools on an existing MCP server while preserving per-tool
+  /// `enabled` flags, updating `lastSyncedAt` / `lastError` and empty description.
+  Future<McpServerConfig> refreshMcpServer(String serverId) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == serverId);
+    if (idx == -1) {
+      throw StateError('MCP server "$serverId" not found.');
+    }
+    final existing = _mcpServers[idx];
+    try {
+      final discovered = await _mcpClient.discoverServer(existing);
+      var updated = existing.copyWith(
+        name: existing.name.trim().isNotEmpty
+            ? existing.name
+            : (discovered.init.serverName.trim().isNotEmpty
+                ? discovered.init.serverName.trim()
+                : existing.id),
+        tools: discovered.tools,
+        lastSyncedAt: DateTime.now(),
+        clearLastError: true,
+      );
+      if (updated.description.trim().isEmpty) {
+        final summary = await _mcpPipeline.summarizeServerCapabilities(
+          updated,
+          serverInstructions: discovered.init.instructions,
+          runModel:
+              _canRunIsolatedSubagentModel ? runIsolatedSubagentPrompt : null,
+        );
+        updated = updated.copyWith(description: summary);
+      }
+      final next = List<McpServerConfig>.from(_mcpServers);
+      next[idx] = updated;
+      _mcpServers = next;
+      await _saveMcpServersToHive();
+      _syncMcpToolRegistrations();
+      notifyListeners();
+      return updated;
+    } catch (e) {
+      final failed = existing.copyWith(lastError: e.toString());
+      final next = List<McpServerConfig>.from(_mcpServers);
+      next[idx] = failed;
+      _mcpServers = next;
+      await _saveMcpServersToHive();
+      _syncMcpToolRegistrations();
+      notifyListeners();
+      return failed;
+    }
+  }
+
+  Future<void> toggleMcpServer(String serverId, bool enabled) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == serverId);
+    if (idx == -1) return;
+    final next = List<McpServerConfig>.from(_mcpServers);
+    next[idx] = next[idx].copyWith(enabled: enabled);
+    _mcpServers = next;
+    await _saveMcpServersToHive();
+    _syncMcpToolRegistrations();
+    notifyListeners();
+  }
+
+  Future<void> toggleMcpServerTool(
+    String serverId,
+    String toolName,
+    bool enabled,
+  ) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == serverId);
+    if (idx == -1) return;
+    final server = _mcpServers[idx];
+    final updatedTools = server.tools
+        .map((t) => t.name == toolName ? t.copyWith(enabled: enabled) : t)
+        .toList();
+    final next = List<McpServerConfig>.from(_mcpServers);
+    next[idx] = server.copyWith(tools: updatedTools);
+    _mcpServers = next;
+    await _saveMcpServersToHive();
+    _syncMcpToolRegistrations();
+    notifyListeners();
+  }
+
+  Future<void> updateMcpServerDescription(
+    String serverId,
+    String description,
+  ) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == serverId);
+    if (idx == -1) return;
+    final next = List<McpServerConfig>.from(_mcpServers);
+    next[idx] = next[idx].copyWith(description: description.trim());
+    _mcpServers = next;
+    await _saveMcpServersToHive();
+    _syncMcpToolRegistrations();
+    notifyListeners();
+  }
+
+  Future<McpServerConfig> regenerateMcpServerDescription(
+    String serverId,
+  ) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == serverId);
+    if (idx == -1) {
+      throw StateError('MCP server "$serverId" not found.');
+    }
+    final existing = _mcpServers[idx];
+    final summary = await _mcpPipeline.summarizeServerCapabilities(
+      existing,
+      runModel: _canRunIsolatedSubagentModel ? runIsolatedSubagentPrompt : null,
+    );
+    final updated = existing.copyWith(description: summary);
+    final next = List<McpServerConfig>.from(_mcpServers);
+    next[idx] = updated;
+    _mcpServers = next;
+    await _saveMcpServersToHive();
+    _syncMcpToolRegistrations();
+    notifyListeners();
+    return updated;
+  }
+
+  Future<void> removeMcpServer(String serverId) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == serverId);
+    if (idx == -1) return;
+    final removed = _mcpServers[idx];
+    toolRegistry.unregister(removed.orchestratorToolName);
+    final next = List<McpServerConfig>.from(_mcpServers)..removeAt(idx);
+    _mcpServers = next;
+    await _saveMcpServersToHive();
+    _syncMcpToolRegistrations();
+    notifyListeners();
   }
 
   Future<void> _syncLocalToolRegistrations({bool startListener = false}) async {
@@ -2889,6 +3536,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   }
 
   Future<void> start() async {
+    _registerLocalAiMethodCallHandler();
     PackageInfo? cachedPackageInfo;
     await Future.wait([
       _runBootStep(() => M3x.init(), const Duration(seconds: 3)),
@@ -2924,6 +3572,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       _runBootStep(() => config.initFromHive(), const Duration(seconds: 3)),
       _runBootStep(
         () => _syncInternalModulePreferences(),
+        const Duration(seconds: 3),
+      ),
+      _runBootStep(
+        () => _loadMcpServersFromHive(),
         const Duration(seconds: 3),
       ),
       _runBootStep(() => docService.initialize(), const Duration(seconds: 3)),
@@ -3031,7 +3683,15 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     );
 
     appStarted = true;
-    notifyListeners();
+    final String? pendingBubbleChatId = _pendingBubbleChatId;
+    _pendingBubbleChatId = null;
+    if (_isBubbleMode &&
+        pendingBubbleChatId != null &&
+        chats.containsKey(pendingBubbleChatId)) {
+      await selectChat(pendingBubbleChatId);
+    } else {
+      notifyListeners();
+    }
     unawaited(log("init", "info", "App initiation complete"));
 
     unawaited(syncActivePersonaToNative());
@@ -3039,9 +3699,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     unawaited(chatData.cleanupOrphanedChatImages());
 
     if (_isAndroidPlatform) {
-      gemini.setAssistantChatHandler((payload) async {
-        await _handleIncomingAssistantChat(payload);
-      });
+      _registerLocalAiMethodCallHandler();
       try {
         final initialAssistant = await gemini
             .getInitialAssistantChat()
@@ -4124,10 +4782,20 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     notifyListeners();
   }
 
+  String? _turnPrioritizedToolName;
+
   List<M3xTool> _collectActivePromptTools() {
-    return toolRegistry.tools.where((t) {
+    final active = toolRegistry.tools.where((t) {
       if (t.name == 'query_local_ai' || t.name == 'get_ai_status') {
         return false;
+      }
+      if (t.app == 'paios_mcp') {
+        return _mcpServers.any(
+          (s) =>
+              s.enabled &&
+              s.enabledTools.isNotEmpty &&
+              s.orchestratorToolName == t.name,
+        );
       }
       final internalMod = InternalToolsService.moduleForTool(t.name);
       if (internalMod != null) {
@@ -4142,6 +4810,21 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       }
       return true;
     }).toList();
+
+    final prioritizedName = _turnPrioritizedToolName;
+    final prioritized = <M3xTool>[];
+    final mcpTools = <M3xTool>[];
+    final otherTools = <M3xTool>[];
+    for (final tool in active) {
+      if (prioritizedName != null && tool.name == prioritizedName) {
+        prioritized.add(tool);
+      } else if (tool.app == 'paios_mcp') {
+        mcpTools.add(tool);
+      } else {
+        otherTools.add(tool);
+      }
+    }
+    return <M3xTool>[...prioritized, ...mcpTools, ...otherTools];
   }
 
   /// Re-initialises the session specifically for silent continuation.
@@ -4362,7 +5045,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _emptyStreamRetryCount = 0;
     _streamErrorRetryCount = 0;
     _toolTurnCount = 0;
-    _lastToolCallSignature = "";
+    _executedToolCallSignatures.clear();
+    _turnPrioritizedToolName = null;
     _recoverableErrorRetries = 0;
     _lastToolFailed = false;
     _lastToolErrorIsInfra = false;
@@ -4751,7 +5435,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     isError = false;
     _toolFreeFallbackUsed = false;
     _toolTurnCount = 0;
-    _lastToolCallSignature = "";
+    _executedToolCallSignatures.clear();
+    _turnPrioritizedToolName = null;
     _lastToolFailed = false;
     _lastToolErrorIsInfra = false;
     _lastToolErrorText = "";
@@ -4818,6 +5503,69 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final bool hasAttachedImage =
         imagePath != null && imagePath.trim().isNotEmpty;
 
+    final String effectiveUserPrompt = prompt.text.trim().isNotEmpty
+        ? prompt.text.trim()
+        : "Describe this image.";
+    final bool hasEnabledMcpServers =
+        _mcpServers.any((s) => s.enabled && s.enabledTools.isNotEmpty);
+
+    if (hasEnabledMcpServers && !isEmptyStreamRetry && !isErrorRetry) {
+      final explicitMention = McpClientService.parseExplicitServerMention(
+        effectiveUserPrompt,
+        _mcpServers,
+      );
+      if (explicitMention != null) {
+        _generationStopwatch.reset();
+        _generationStopwatch.start();
+        _isCurrentSessionMultimodal =
+            attachedImageBytes != null || hasAttachedImage;
+        streamingMessageTime = DateTime.now();
+        lastPrompt = effectiveUserPrompt;
+        final directToolMap = <String, dynamic>{
+          'tool': explicitMention.server.orchestratorToolName,
+          'app': 'paios_mcp',
+          'arguments': <String, dynamic>{
+            'request': explicitMention.strippedPrompt,
+          },
+        };
+        responseText = jsonEncode(directToolMap);
+        _combinedResponse = responseText;
+        _activeToolHandling = true;
+        try {
+          await _handleToolCall(
+            directToolMap,
+            originalPrompt: effectiveUserPrompt,
+          );
+        } catch (e, st) {
+          await log(
+            "mesh",
+            "error",
+            "Unhandled error in direct @mention _handleToolCall: $e\n$st",
+            sendRemote: false,
+          );
+          if (!_disposed) {
+            _resetTurnLifecycleFlags();
+            streamingMessageTime = null;
+            streamingUserMessageTime = null;
+            _completeActiveTraceWithError(e.toString());
+            notifyListeners();
+          }
+        } finally {
+          _activeToolHandling = false;
+        }
+        return;
+      }
+    }
+
+    final McpServerConfig? hintedServer = hasEnabledMcpServers
+        ? (McpClientService.matchBestServerHint(
+              effectiveUserPrompt,
+              _mcpServers,
+            ) ??
+            _lastUsedMcpServerInRecentChat())
+        : null;
+    _turnPrioritizedToolName = hintedServer?.orchestratorToolName;
+
     // Ensure engine is ready with current attachment cue in instructions
     if (!isInitializing) {
       await initEngine(
@@ -4871,12 +5619,12 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
     double runTemperature = chatData.chats.containsKey(currentChat) && chatData.chats[currentChat].containsKey("chatTemperature") ? chatData.chats[currentChat]["chatTemperature"] : temperature;
 
-    final String effectiveUserPrompt = prompt.text.trim().isNotEmpty
-        ? prompt.text.trim()
-        : "Describe this image.";
-    final String userTurnPrompt = hasAttachedImage
+    final String baseUserTurnPrompt = hasAttachedImage
         ? "[Image attached to this message]\nUser's request: $effectiveUserPrompt"
         : "User's request: $effectiveUserPrompt";
+    final String userTurnPrompt = hintedServer != null
+        ? '[Hint: ${hintedServer.orchestratorToolName} (${hintedServer.name}) may help if this needs live/domain lookup.]\n$baseUserTurnPrompt'
+        : baseUserTurnPrompt;
 
     final stream = gemini.generateTextEvents(
       prompt: userTurnPrompt,
@@ -5034,6 +5782,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                 _combinedResponse = responseText;
                 _emptyStreamRetryCount = 0;
                 _activeToolHandling = true;
+                final sub = _aiSubscription;
+                _aiSubscription = null;
+                unawaited(sub?.cancel());
                 try {
                   await _handleToolCall(
                     thoughtToolMap,
@@ -5143,8 +5894,25 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               );
               if (toolMap != null) {
                 _activeToolHandling = true;
+                final sub = _aiSubscription;
+                _aiSubscription = null;
+                unawaited(sub?.cancel());
                 try {
                   await _handleToolCall(toolMap, originalPrompt: effectiveUserPrompt);
+                } catch (e, st) {
+                  await log(
+                    "mesh",
+                    "error",
+                    "Unhandled error in _handleToolCall: $e\n$st",
+                    sendRemote: false,
+                  );
+                  if (!_disposed) {
+                    _resetTurnLifecycleFlags();
+                    streamingMessageTime = null;
+                    streamingUserMessageTime = null;
+                    _completeActiveTraceWithError(e.toString());
+                    notifyListeners();
+                  }
                 } finally {
                   _activeToolHandling = false;
                 }
@@ -5710,31 +6478,34 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       return (text: text, detected: false);
     }
 
+    final windowStart = trimmed.length > 600 ? trimmed.length - 600 : 0;
+    final tailWindow = trimmed.substring(windowStart);
+
     final longRepeat = RegExp(
       r'(.{12,160}?)(?:\s*\1){2,}$',
       dotAll: true,
-    ).firstMatch(trimmed);
+    ).firstMatch(tailWindow);
     if (longRepeat != null) {
       final unit = longRepeat.group(1)!;
       if (RegExp(r'[\p{L}]', unicode: true).allMatches(unit).length >= 2) {
         return (
-          text: trimmed.substring(0, longRepeat.start) + unit,
+          text: trimmed.substring(0, windowStart + longRepeat.start) + unit,
           detected: true,
         );
       }
     }
 
     final shortWordRepeat = RegExp(
-      r'([\p{L}\p{N}]+(?:(?:\.{2,}|…|\s+|[,;:\-]+)[\p{L}\p{N}]+)+)(?:(?:\s+|[,;:\-…]+)*\1){2,}$',
+      r'([\p{L}\p{N}]+(?:(?:\.{2,}|…|\s+|[,;:\-]+)[\p{L}\p{N}]+)+)(?:[\s,;:\-…]*\1){2,}$',
       unicode: true,
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(tailWindow);
     if (shortWordRepeat != null) {
       final unit = shortWordRepeat.group(1)!;
       if (unit.length >= 6 &&
           RegExp(r'[\p{L}]', unicode: true).allMatches(unit).length >= 2) {
         return (
-          text: trimmed.substring(0, shortWordRepeat.start) + unit,
+          text: trimmed.substring(0, windowStart + shortWordRepeat.start) + unit,
           detected: true,
         );
       }
@@ -5753,38 +6524,156 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     return (text: text, detected: false);
   }
 
+  static final RegExp _multiWhitespaceRegex = RegExp(r'\s+');
+  static final RegExp _listBlockBoldLabelRegex = RegExp(
+    r'^\s*(?:[-*+]|\d+[.)])\s+\*\*([^*\n]{2,80}?)\*\*',
+  );
+  static final RegExp _boldLinkLabelRegex = RegExp(r'^\[([^\]]+)\]\([^)]+\):?$');
+  static final RegExp _trailingColonsRegex = RegExp(r':+$');
+  static const Set<String> _genericComparisonListLabels = {
+    'strengths',
+    'limitations',
+    'weaknesses',
+    'pros',
+    'cons',
+    'best for',
+    'features',
+    'key features',
+    'overview',
+    'pricing',
+    'price',
+    'platforms',
+    'platform',
+    'summary',
+    'use cases',
+    'tagline',
+    'categories',
+    'category',
+    'license',
+    'hardware',
+    'download',
+    'article',
+    'notes',
+    'requirements',
+    'support',
+    'compatibility',
+    'performance',
+    'setup',
+    'installation',
+  };
+
   /// Detects repeated bold/backticked list item headers (including escaped
   /// underscores like `\_`, optional `paios_` prefix variants, and inline
-  /// double-bold glitches like `*   **paios **paios\_query\_...:**`) and trims
-  /// back to right before the first repeated list item in the trailing block.
+  /// double-bold glitches like `*   **paios **paios\_query\_...:**`) within a
+  /// single contiguous list, 3+ verbatim full-line list repeats (>= 25 chars)
+  /// across section boundaries, or whole-list restarts where a later list block
+  /// repeats 3+ non-generic bold bullet headers from an earlier list block
+  /// (trimming any short 1-2 line restart intro preceding the repeated block).
   static ({String text, bool detected}) _trimRepeatedListHeaders(String text) {
     final lines = text.split('\n');
     if (lines.length < 2) return (text: text, detected: false);
 
     final seenExact = <String>{};
     final seenBase = <String>{};
-    bool sawListItem = false;
-    bool separatedSinceLastListItem = false;
-    int? firstRepeatLine;
-    int repeatCount = 0;
-    bool anySameListRepeat = false;
-    bool anyIdentifierRepeat = false;
+    final seenFullLines = <String>{};
+    final earlierBlockLabels = <String>{};
+    final currentBlockLabels = <String>{};
+    final currentBlockRepeatedLabels = <String>{};
+    final interveningProseLines = <int>[];
+    bool hasSeenCompletedListBlock = false;
+    int? currentBlockFirstListLine;
+    int? currentBlockFirstRepeatLine;
+    int? firstWithinListRepeatLine;
+    int? firstCrossSectionRepeatLine;
+    int? firstBlockRestartTrimLine;
+    int crossSectionRepeatCount = 0;
 
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i];
       if (line.trim().isEmpty) continue;
 
-      final match = _listItemHeaderRegex.firstMatch(line);
-      if (match == null) {
-        if (sawListItem &&
-            !_listLinePrefixRegex.hasMatch(line) &&
-            !_trailingPartialListStubLineRegex.hasMatch(line)) {
-          separatedSinceLastListItem = true;
+      final bool isListLine = _listLinePrefixRegex.hasMatch(line);
+      if (!isListLine) {
+        if (!_trailingPartialListStubLineRegex.hasMatch(line)) {
+          seenExact.clear();
+          seenBase.clear();
+          if (currentBlockLabels.isNotEmpty) {
+            earlierBlockLabels.addAll(currentBlockLabels);
+            currentBlockLabels.clear();
+            currentBlockRepeatedLabels.clear();
+            currentBlockFirstListLine = null;
+            currentBlockFirstRepeatLine = null;
+            hasSeenCompletedListBlock = true;
+            interveningProseLines.clear();
+          }
+          if (hasSeenCompletedListBlock) {
+            interveningProseLines.add(i);
+          }
         }
         continue;
       }
 
-      sawListItem = true;
+      currentBlockFirstListLine ??= i;
+
+      final normalizedFullLine = line
+          .replaceFirst(_listLinePrefixRegex, '')
+          .replaceAll(r'\_', '_')
+          .replaceAll(r'\-', '-')
+          .replaceAll(_multiWhitespaceRegex, ' ')
+          .trim()
+          .toLowerCase();
+      if (normalizedFullLine.length >= 25) {
+        if (seenFullLines.contains(normalizedFullLine)) {
+          firstCrossSectionRepeatLine ??= i;
+          crossSectionRepeatCount++;
+        } else {
+          seenFullLines.add(normalizedFullLine);
+        }
+      }
+
+      final boldMatch = _listBlockBoldLabelRegex.firstMatch(line);
+      if (boldMatch != null) {
+        var rawLabel = boldMatch.group(1)!.trim();
+        final mdLinkMatch = _boldLinkLabelRegex.firstMatch(rawLabel);
+        if (mdLinkMatch != null) {
+          rawLabel = mdLinkMatch.group(1)!;
+        }
+        final normalizedBold = rawLabel
+            .replaceAll(_trailingColonsRegex, '')
+            .replaceAll(r'\_', '_')
+            .replaceAll(r'\-', '-')
+            .replaceAll(_multiWhitespaceRegex, ' ')
+            .trim()
+            .toLowerCase();
+        if (normalizedBold.length >= 2) {
+          currentBlockLabels.add(normalizedBold);
+          if (!_genericComparisonListLabels.contains(normalizedBold) &&
+              earlierBlockLabels.contains(normalizedBold)) {
+            currentBlockRepeatedLabels.add(normalizedBold);
+            currentBlockFirstRepeatLine ??= i;
+            if (currentBlockRepeatedLabels.length >= 3 &&
+                firstBlockRestartTrimLine == null) {
+              int candidateTrim = currentBlockFirstRepeatLine;
+              if (currentBlockFirstRepeatLine == currentBlockFirstListLine &&
+                  interveningProseLines.isNotEmpty &&
+                  interveningProseLines.length <= 2) {
+                final introTotalChars = interveningProseLines.fold<int>(
+                  0,
+                  (sum, idx) => sum + lines[idx].trim().length,
+                );
+                if (introTotalChars <= 260) {
+                  candidateTrim = interveningProseLines.first;
+                }
+              }
+              firstBlockRestartTrimLine = candidateTrim;
+            }
+          }
+        }
+      }
+
+      final match = _listItemHeaderRegex.firstMatch(line);
+      if (match == null) continue;
+
       final rawHeader = match.group(1)!;
       final normalized = rawHeader
           .replaceAll(r'\_', '_')
@@ -5798,24 +6687,27 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       final bool isExactRepeat = seenExact.contains(normalized);
       final bool isBaseRepeat = seenBase.contains(base);
       if (isExactRepeat || isBaseRepeat) {
-        firstRepeatLine ??= i;
-        repeatCount++;
-        if (!separatedSinceLastListItem) {
-          anySameListRepeat = true;
-        }
-        if (normalized.contains('_')) {
-          anyIdentifierRepeat = true;
-        }
+        firstWithinListRepeatLine ??= i;
       } else {
         seenExact.add(normalized);
         seenBase.add(base);
       }
     }
 
-    if (firstRepeatLine != null &&
-        firstRepeatLine > 0 &&
-        (anySameListRepeat || anyIdentifierRepeat || repeatCount >= 3)) {
-      final kept = lines.sublist(0, firstRepeatLine).join('\n').trimRight();
+    int? trimLine = firstWithinListRepeatLine;
+    if (firstCrossSectionRepeatLine != null && crossSectionRepeatCount >= 3) {
+      if (trimLine == null || firstCrossSectionRepeatLine < trimLine) {
+        trimLine = firstCrossSectionRepeatLine;
+      }
+    }
+    if (firstBlockRestartTrimLine != null) {
+      if (trimLine == null || firstBlockRestartTrimLine < trimLine) {
+        trimLine = firstBlockRestartTrimLine;
+      }
+    }
+
+    if (trimLine != null && trimLine > 0) {
+      final kept = lines.sublist(0, trimLine).join('\n').trimRight();
       if (kept.isNotEmpty) {
         return (text: kept, detected: true);
       }
@@ -5831,10 +6723,48 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   );
   static bool hasToolCallMarker(String text) => _toolCallMarkerRegex.hasMatch(text);
 
+  static const Set<String> _bareToolArgKeys = <String>{
+    'request',
+    'query',
+    'arguments',
+    'args',
+    'params',
+    'tool_name',
+    'action',
+  };
+
   bool _looksLikeInvalidToolJson(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+
+    // Catch bare tool-argument JSON leaked without a "tool" key, e.g.
+    // `{ "request": "search tech news 5 minutes ago" }`.
+    String candidate = trimmed;
+    if (candidate.startsWith('```')) {
+      candidate = candidate
+          .replaceFirst(RegExp(r'^```[a-zA-Z]*\s*'), '')
+          .replaceFirst(RegExp(r'\s*```$'), '')
+          .trim();
+    }
+    if (candidate.startsWith('{') &&
+        candidate.endsWith('}') &&
+        candidate.length <= 500) {
+      try {
+        final decoded = jsonDecode(candidate);
+        if (decoded is Map &&
+            decoded.isNotEmpty &&
+            decoded.keys.every(
+              (k) => _bareToolArgKeys.contains(k.toString().toLowerCase()),
+            )) {
+          return true;
+        }
+      } catch (_) {
+        // Fall through to marker-based checks.
+      }
+    }
+
     if (!hasToolCallMarker(text)) return false;
     if (M3xToolCallParser.looksLikeIncompleteToolCall(text)) return true;
-    final trimmed = text.trim();
     if (!trimmed.startsWith('{') && !trimmed.startsWith('```')) return false;
     return RegExp(
       r'''["'](?:tool|method)["']\s*:|["']action["']\s*:\s*["']tool(?:_)?call["']''',
@@ -5844,6 +6774,18 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   static final RegExp _openMidClauseTailRegex = RegExp(r'[,;:\-—(\[\{]$');
   static final RegExp _contractionApostropheTailRegex = RegExp(r"[A-Za-z0-9]['’]$");
+  static final RegExp _midIdentifierUnderscoreTailRegex =
+      RegExp(r'[\p{L}\p{N}]_$', unicode: true);
+  static final RegExp _unclosedBracketUrlTailRegex =
+      RegExp(r'\[https?://[^\]]*$', caseSensitive: false);
+  static final RegExp _unclosedMarkdownLinkUrlTailRegex =
+      RegExp(r'\]\(https?[^\)]*$', caseSensitive: false);
+  static final RegExp _unclosedOpenParenUrlTailRegex =
+      RegExp(r'\(https?://[^\)]*$', caseSensitive: false);
+  static final RegExp _completeTrailingUrlRegex = RegExp(
+    r'''(?:^|\s)https?://(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|localhost)(?::\d+)?(?:[/?#][^\s()\[\]<>"'`]*[A-Za-z0-9#])?$''',
+    caseSensitive: false,
+  );
   static final RegExp _terminalPunctTailRegex = RegExp(r'[.!?…"”’`\)\]。！？]$|"$');
   static final RegExp _trailingMarkdownWithTerminalRegex = RegExp(r'[.!?…"”’`\)\]。！？][*_]+$');
   static final RegExp _completeSentenceBoundaryRegex = RegExp(r'[.!?]["”’\)\]*_]*$');
@@ -6125,6 +7067,32 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     return false;
   }
 
+  static bool _endsWithCompleteUrl(String trimmed) {
+    final lastNewline = trimmed.lastIndexOf('\n');
+    final lastLine =
+        lastNewline == -1 ? trimmed : trimmed.substring(lastNewline + 1);
+    if (!_completeTrailingUrlRegex.hasMatch(lastLine)) return false;
+    int openParens = 0;
+    int openBrackets = 0;
+    for (int i = 0; i < lastLine.length; i++) {
+      switch (lastLine.codeUnitAt(i)) {
+        case 0x28: // '('
+          openParens++;
+          break;
+        case 0x29: // ')'
+          if (openParens > 0) openParens--;
+          break;
+        case 0x5B: // '['
+          openBrackets++;
+          break;
+        case 0x5D: // ']'
+          if (openBrackets > 0) openBrackets--;
+          break;
+      }
+    }
+    return openParens == 0 && openBrackets == 0;
+  }
+
   /// Returns `true` only for unmistakable broken mid-token/mid-clause cutoffs
   /// (trailing delimiter/open bracket, dangling contraction apostrophe, or
   /// dangling conjunction/determiner/preposition/auxiliary). Used by
@@ -6134,8 +7102,27 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     if (trimmed.isEmpty) return false;
     if (_openMidClauseTailRegex.hasMatch(trimmed)) return true;
     if (_contractionApostropheTailRegex.hasMatch(trimmed)) return true;
+    if (_midIdentifierUnderscoreTailRegex.hasMatch(trimmed)) return true;
+
+    final lastNewline = trimmed.lastIndexOf('\n');
+    final lastLine =
+        lastNewline == -1 ? trimmed : trimmed.substring(lastNewline + 1);
+    if (!lastLine.contains('```')) {
+      var backtickCount = 0;
+      for (var i = 0; i < lastLine.length; i++) {
+        if (lastLine.codeUnitAt(i) == 0x60) {
+          backtickCount++;
+        }
+      }
+      if (backtickCount.isOdd) return true;
+    }
+    if (_unclosedBracketUrlTailRegex.hasMatch(lastLine)) return true;
+    if (_unclosedMarkdownLinkUrlTailRegex.hasMatch(lastLine)) return true;
+    if (_unclosedOpenParenUrlTailRegex.hasMatch(lastLine)) return true;
+
     if (_trailingMarkdownWithTerminalRegex.hasMatch(trimmed)) return false;
     if (_terminalPunctTailRegex.hasMatch(trimmed)) return false;
+    if (_endsWithCompleteUrl(trimmed)) return false;
 
     final rawWords =
         trimmed.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
@@ -6161,8 +7148,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final trimmed = text.trimRight();
     if (trimmed.isEmpty) return false;
     if (_isUnmistakableBrokenCutoff(trimmed)) return true;
+    final scrubbed = scrubTrailingPartialMarkdown(trimmed).trimRight();
+    if (scrubbed.isNotEmpty && scrubbed != trimmed) return true;
+    final strippedTail = scrubbed.replaceAll(RegExp(r'[\*_`]+$'), '').trimRight();
+    if (strippedTail.endsWith(':') && strippedTail.length >= 20) return true;
     if (_trailingMarkdownWithTerminalRegex.hasMatch(trimmed)) return false;
     if (_terminalPunctTailRegex.hasMatch(trimmed)) return false;
+    if (_endsWithCompleteUrl(trimmed)) return false;
 
     final rawWords =
         trimmed.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
@@ -6284,7 +7276,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         if (!insideCodeBlock &&
             !isToolDraft &&
             effectiveStopCutoffCount < maxStopCutoffContinuations &&
-            text.length < maxProseSoftStopChars) {
+            text.length < maxProseHardStopChars) {
           final trimmed = text.trimRight();
           final hasHardTokenCut =
               _contractionApostropheTailRegex.hasMatch(trimmed) ||
@@ -6681,13 +7673,65 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         _activeToolHandling) {
       return;
     }
+    final sub = _aiSubscription;
     _aiSubscription = null;
+    unawaited(sub?.cancel());
     final wasSynthesizing = _isSynthesizing;
-    _resetTurnLifecycleFlags();
 
     final candidate = responseText.trim().isNotEmpty
         ? responseText
         : _combinedResponse;
+
+    if (!wasSynthesizing && !isError && candidate.trim().isNotEmpty) {
+      final rescuedCall = _extractToolCall(
+        candidate,
+        userPrompt: lastPrompt,
+      );
+      if (rescuedCall != null) {
+        responseText = candidate;
+        _combinedResponse = candidate;
+        isLoading = true;
+        isGenerating = true;
+        isContinuing = false;
+        _activeToolHandling = true;
+        notifyListeners();
+        unawaited(() async {
+          try {
+            await log(
+              "mesh",
+              "info",
+              "Rescued complete tool call after unexpected stream close.",
+              sendRemote: false,
+            );
+            if (myGenId != _streamGenerationId || _disposed) return;
+            await _handleToolCall(
+              rescuedCall,
+              originalPrompt: lastPrompt,
+            );
+          } catch (e, st) {
+            await log(
+              "mesh",
+              "error",
+              "Unhandled error in rescued _handleToolCall: $e\n$st",
+              sendRemote: false,
+            );
+            if (!_disposed) {
+              _resetTurnLifecycleFlags();
+              streamingMessageTime = null;
+              streamingUserMessageTime = null;
+              _completeActiveTraceWithError(e.toString());
+              notifyListeners();
+            }
+          } finally {
+            _activeToolHandling = false;
+          }
+        }());
+        return;
+      }
+    }
+
+    _resetTurnLifecycleFlags();
+
     final hasValidPartial = candidate.trim().isNotEmpty &&
         !M3xToolCallParser.looksLikeIncompleteToolCall(candidate) &&
         !_looksLikeInvalidToolJson(candidate);
@@ -7167,6 +8211,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               if (completedToolMap != null) {
                 isContinuing = false;
                 _activeToolHandling = true;
+                final sub = _aiSubscription;
+                _aiSubscription = null;
+                unawaited(sub?.cancel());
                 try {
                   if (_isSynthesizing) {
                     final synthPrompt = _currentUserPromptForSynthesis.isNotEmpty
@@ -7441,7 +8488,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
 
   int _toolTurnCount = 0;
-  String _lastToolCallSignature = "";
+  final Set<String> _executedToolCallSignatures = <String>{};
 
   Future<void> _commitSynthesisMessage(String message, {required String logNote}) async {
     _flushVoiceStreamFinal(message);
@@ -7503,6 +8550,43 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     }
   }
 
+  static dynamic _canonicalizeSignatureValue(dynamic value) {
+    if (value is String) {
+      return value.trim();
+    }
+    if (value is Map) {
+      final sortedKeys = value.keys.map((k) => k.toString()).toList()..sort();
+      return <String, dynamic>{
+        for (final key in sortedKeys)
+          key: _canonicalizeSignatureValue(value[key]),
+      };
+    }
+    if (value is List) {
+      return value.map(_canonicalizeSignatureValue).toList();
+    }
+    return value;
+  }
+
+  static String _canonicalToolSignature(
+    String tool,
+    String? app,
+    Map<String, dynamic> args,
+  ) {
+    final normTool = _canonicalizeToolName(tool).toLowerCase();
+    final normApp = (app ?? '').trim().toLowerCase();
+    final canonicalArgs = _canonicalizeSignatureValue(args);
+    return '$normApp|$normTool|${jsonEncode(canonicalArgs)}';
+  }
+
+  String _resolveEffectiveToolApp(M3xToolCall call) {
+    final matchedTool = toolRegistry.get(call.tool);
+    return (call.app != null && call.app!.isNotEmpty)
+        ? ((call.app!.contains('.') || matchedTool == null)
+            ? call.app!
+            : (matchedTool.packageName ?? call.app!))
+        : (matchedTool?.packageName ?? matchedTool?.app ?? _selfPackageId);
+  }
+
   Future<void> _handleSynthesisToolCall(
     Map<String, dynamic> nextToolMap,
     String effectivePrompt,
@@ -7517,9 +8601,23 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             app: rawCall.app,
             arguments: rawCall.arguments,
           );
-    final nextSig = "${nextCall.tool}:${jsonEncode(nextCall.arguments)}";
+    final effectiveApp = _resolveEffectiveToolApp(nextCall);
+    final internalMod = InternalToolsService.moduleForTool(nextCall.tool);
+    final Map<String, dynamic> effectiveArgs = internalMod != null
+        ? InternalToolsService.normalizeToolArgs(
+            nextCall.tool,
+            nextCall.arguments,
+            fallbackQuestion: effectivePrompt,
+          )
+        : nextCall.arguments;
+    final nextSig = _canonicalToolSignature(
+      nextCall.tool,
+      effectiveApp,
+      effectiveArgs,
+    );
+    final bool isDuplicate = _executedToolCallSignatures.contains(nextSig);
 
-    if (!_forcedFinalSynthesis && _toolTurnCount < 6 && nextSig != _lastToolCallSignature) {
+    if (!_forcedFinalSynthesis && _toolTurnCount < 6 && !isDuplicate) {
       _isSynthesizing = false;
       final normalizedMap = Map<String, dynamic>.from(nextToolMap);
       normalizedMap['tool'] = nextCall.tool;
@@ -7535,7 +8633,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       await log(
         "mesh",
         "warning",
-        "Suppressing follow-up tool call '${nextCall.tool}' (turns=$_toolTurnCount, duplicate=${nextSig == _lastToolCallSignature}); forcing tool-free synthesis.",
+        "Suppressing follow-up tool call '${nextCall.tool}' (turns=$_toolTurnCount, duplicate=$isDuplicate); forcing tool-free synthesis.",
       );
       await _triggerToolSynthesis(
         _lastToolCall ?? nextCall,
@@ -7565,7 +8663,6 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     bool isFollowUpTurn = false,
   }) async {
     final int myGenId = _streamGenerationId;
-    _toolTurnCount++;
     final rawCall = M3xToolCall.fromJson(toolMap);
     final canonName = _canonicalizeToolName(rawCall.tool);
     final call = canonName == rawCall.tool
@@ -7576,13 +8673,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             app: rawCall.app,
             arguments: rawCall.arguments,
           );
-    _lastToolCall = call;
-    final matchedTool = toolRegistry.get(call.tool);
-    final effectiveApp = (call.app != null && call.app!.isNotEmpty)
-        ? ((call.app!.contains('.') || matchedTool == null)
-            ? call.app!
-            : (matchedTool.packageName ?? call.app!))
-        : (matchedTool?.packageName ?? matchedTool?.app ?? _selfPackageId);
+    final effectiveApp = _resolveEffectiveToolApp(call);
     final canonEffectiveApp = canonicalExtensionId(effectiveApp);
 
     final effectiveOriginalPrompt = originalPrompt.isNotEmpty
@@ -7597,7 +8688,34 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           )
         : call.arguments;
 
-    _lastToolCallSignature = "${call.tool}:${jsonEncode(effectiveArgs)}";
+    final toolSig = _canonicalToolSignature(
+      call.tool,
+      effectiveApp,
+      effectiveArgs,
+    );
+    if (_executedToolCallSignatures.contains(toolSig)) {
+      await log(
+        "mesh",
+        "warning",
+        "Skipping duplicate tool call '${call.tool}' in current turn.",
+        sendRemote: false,
+      );
+      if (myGenId != _streamGenerationId || _disposed) return;
+      if (!_forcedFinalSynthesis &&
+          (_lastToolResultPayload.isNotEmpty || _lastToolFailed)) {
+        await _triggerToolSynthesis(
+          _lastToolCall ?? call,
+          _lastToolResultPayload,
+          userPrompt: effectiveOriginalPrompt,
+          forceFinalNoTools: true,
+          toolErrorMessage: _lastToolFailed ? _lastToolErrorText : null,
+        );
+      }
+      return;
+    }
+    _executedToolCallSignatures.add(toolSig);
+    _toolTurnCount++;
+    _lastToolCall = call;
 
     await log(
       "mesh",
@@ -7616,6 +8734,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     isLoading = true;
     isGenerating = true;
     _isSynthesizing = true;
+    _activeTurnTraceCollector?.onStatus(status);
     notifyListeners();
 
     _activeTurnTraceCollector?.onToolCall(
@@ -7626,23 +8745,67 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _activeTurnTraceCollector?.resetDisplayedTextBaseline();
     final Stopwatch toolSw = Stopwatch()..start();
 
-    final bool isPermitted = internalMod != null
-        ? isExtensionEnabled(internalMod.id)
-        : (canonEffectiveApp == _selfPackageId ||
-            isExtensionEnabled(canonEffectiveApp));
-    final toolResult = !isPermitted
-        ? M3xToolResult.error(
-            id: call.id,
-            code: -32001,
-            message:
-                "Extension '${internalMod?.id ?? effectiveApp}' is disabled in PAIOS settings.",
-          )
-        : await meshClient.callTool(
+    final McpServerConfig? mcpServer = (effectiveApp == 'paios_mcp' ||
+            call.tool == 'paios_mcp' ||
+            call.tool.startsWith('mcp_'))
+        ? _findMcpServerForToolCall(
             effectiveApp,
             call.tool,
-            effectiveArgs,
-            callId: call.id,
+            requestHint:
+                '${effectiveArgs['request'] ?? ''} $effectiveOriginalPrompt',
+          )
+        : null;
+
+    final M3xToolResult toolResult;
+    if (mcpServer != null) {
+      if (!mcpServer.enabled || mcpServer.enabledTools.isEmpty) {
+        toolResult = M3xToolResult.error(
+          id: call.id,
+          code: -32001,
+          message:
+              "MCP server '${mcpServer.name}' is disabled or has no enabled tools.",
+        );
+      } else {
+        final mcpResult = await _executeMcpOrchestratorTool(
+          mcpServer,
+          effectiveArgs,
+          fallbackRequest: effectiveOriginalPrompt,
+          myGenId: myGenId,
+        );
+        if (mcpResult.containsKey('error') &&
+            mcpResult['error'] != null &&
+            mcpResult['error'].toString().trim().isNotEmpty) {
+          toolResult = M3xToolResult.error(
+            id: call.id,
+            code: -32000,
+            message: mcpResult['error'].toString(),
           );
+        } else {
+          toolResult = M3xToolResult.success(
+            id: call.id,
+            result: mcpResult,
+          );
+        }
+      }
+    } else {
+      final bool isPermitted = internalMod != null
+          ? isExtensionEnabled(internalMod.id)
+          : (canonEffectiveApp == _selfPackageId ||
+              isExtensionEnabled(canonEffectiveApp));
+      toolResult = !isPermitted
+          ? M3xToolResult.error(
+              id: call.id,
+              code: -32001,
+              message:
+                  "Extension '${internalMod?.id ?? effectiveApp}' is disabled in PAIOS settings.",
+            )
+          : await meshClient.callTool(
+              effectiveApp,
+              call.tool,
+              effectiveArgs,
+              callId: call.id,
+            );
+    }
     toolSw.stop();
     if (myGenId != _streamGenerationId || _disposed) return;
 
@@ -7781,6 +8944,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final bool effectiveNoTools = forceFinalNoTools || forceCompactNoTools;
     _forcedFinalSynthesis = effectiveNoTools;
     status = _dictValueOrFallback('synthesizing_answer', 'Synthesizing answer...');
+    _activeTurnTraceCollector?.onStatus(status);
     isLoading = true;
     isGenerating = true;
     isContinuing = false;
@@ -7950,6 +9114,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             }
             if (nextToolMap != null) {
               _activeToolHandling = true;
+              final sub = _aiSubscription;
+              _aiSubscription = null;
+              unawaited(sub?.cancel());
               try {
                 await _handleSynthesisToolCall(nextToolMap, effectivePrompt);
               } finally {
@@ -8232,6 +9399,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _demoSubscription?.cancel();
     _aiSubscription?.cancel(); // Cancel stream
     unawaited(_localAiServer.stop());
+    _mcpClient.dispose();
     unawaited(gemini.dispose()); // Tell native code to clean up
     super.dispose();
   }

@@ -10,6 +10,8 @@ import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
 import 'package:geminilocal/pages/settings/ambient_server_dashboard.dart';
 import 'package:geminilocal/pages/support/elements.dart';
+import 'package:geminilocal/services/runtime_policy.dart';
+import 'package:m3x_geofence/m3x_geofence.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'engine.dart';
@@ -59,6 +61,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     final engine = _engine;
     if (!mounted ||
         engine == null ||
+        engine.isBubbleMode ||
         !engine.localServerAutoDashboard ||
         AmbientServerDashboardPage.isOpen ||
         !engine.isPhoneIdleForAmbientDashboard ||
@@ -73,6 +76,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
       if (!mounted ||
           nav == null ||
           currentEngine == null ||
+          currentEngine.isBubbleMode ||
           !currentEngine.localServerAutoDashboard ||
           AmbientServerDashboardPage.isOpen ||
           !currentEngine.isPhoneIdleForAmbientDashboard) {
@@ -276,6 +280,15 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
                       engine.flushPendingAssistantChatNavigation();
                     });
                   }
+                  if (engine.appStarted && engine.isBubbleMode) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      final nav = paiosNavigatorKey.currentState;
+                      if (nav != null && nav.canPop()) {
+                        nav.popUntil((route) => route.isFirst);
+                      }
+                    });
+                    return const ChatPage(embedded: true, isBubble: true);
+                  }
                   return AnimatedCrossFade(
                       alignment: Alignment.center,
                       duration: const Duration(milliseconds: 500),
@@ -290,7 +303,11 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
                         secondChild: SizedBox(
                           height: scaffoldHeight,
                           width: scaffoldWidth,
-                          child: ChatsPage(),
+                          child: M3xGeofenceGuard(
+                            enabled: engine.appStarted && !engine.firstLaunch,
+                            config: buildRuntimeGeofenceConfig(engine),
+                            child: ChatsPage(),
+                          ),
                         ),
                         crossFadeState: engine.firstLaunch? CrossFadeState.showFirst : CrossFadeState.showSecond,
                       ),

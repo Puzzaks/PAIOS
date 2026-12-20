@@ -72,18 +72,43 @@ class InternalExtensionModule {
   String get flutterPrefKey => InternalToolsService.flutterPrefKeyForModule(id);
 }
 
+/// Metadata for a public SearXNG instance discovered via searx.space.
+class SearxngInstanceInfo {
+  const SearxngInstanceInfo({
+    required this.url,
+    required this.host,
+    required this.uptimeDay,
+    required this.latencyMs,
+    required this.workingEngines,
+    this.analytics = false,
+  });
+
+  final String url;
+  final String host;
+  final double uptimeDay;
+  final int latencyMs;
+  final int workingEngines;
+  final bool analytics;
+}
+
 typedef OnlineCheckFn = Future<bool> Function();
 typedef HttpClientFactory = HttpClient Function();
 typedef ReaderAgentFn = Future<String> Function(String text, String question);
 
 /// Pure-Dart service providing PAIOS built-in extension metadata, module gating
 /// helpers, connectivity checks, and lightweight online lookup tools
-/// (Wikipedia, DuckDuckGo Instant Answer, Open-Meteo Weather).
+/// (Wikipedia, Web Search via SearXNG, Open-Meteo Weather).
 class InternalToolsService {
   static const String userAgent = 'PAIOS/1.7 (https://github.com/Puzzaks/PAIOS)';
   static const Duration defaultTimeout = Duration(seconds: 6);
   static const Duration onlineCheckTimeout = Duration(seconds: 2);
   static const Duration defaultReaderAgentTimeout = Duration(seconds: 25);
+  static const Duration searxSpaceCacheTtl = Duration(minutes: 15);
+  static const List<String> defaultSearxngSeedInstances = [
+    'https://search.inetol.net',
+    'https://priv.au',
+    'https://searx.be',
+  ];
 
   static const String moduleDocs = 'paios.docs';
   static const String moduleDevice = 'paios.device';
@@ -213,24 +238,24 @@ class InternalToolsService {
       id: moduleSearch,
       titleKey: 'ext_mod_ddg_title',
       descriptionKey: 'ext_mod_ddg_desc',
-      title: 'Web Search (DuckDuckGo)',
+      title: 'Web Search (SearXNG)',
       description:
-          'Optional online instant answers and quick definitions via DuckDuckGo.',
+          'Optional online web search via public or self-hosted SearXNG instances (with Wikipedia fallback).',
       defaultEnabled: false,
       requiresInternet: true,
       tools: [
         InternalToolSpec(
-          name: 'duckduckgo_search',
+          name: 'web_search',
           moduleId: moduleSearch,
           description:
-              'Queries DuckDuckGo Instant Answer for quick facts, definitions, and related snippets.',
+              'Search the live web for current events, facts, documentation, or URLs via SearXNG.',
           requiresInternet: true,
           parameters: {
             'type': 'object',
             'properties': {
               'query': {
                 'type': 'string',
-                'description': 'Search query for instant answers',
+                'description': 'Search query for the web',
               },
             },
             'required': ['query'],
@@ -279,6 +304,9 @@ class InternalToolsService {
 
   static InternalExtensionModule? moduleForTool(String toolName) {
     final normalized = toolName.trim().toLowerCase();
+    if (normalized == 'duckduckgo_search') {
+      return moduleById(moduleSearch);
+    }
     for (final mod in modules) {
       for (final tool in mod.tools) {
         if (tool.name == normalized) return mod;
@@ -324,6 +352,10 @@ class InternalToolsService {
   final Duration timeout;
   final Duration readerAgentTimeout;
   final bool Function(String moduleId)? _isModuleEnabled;
+  final String? Function()? _searxngInstanceUrlProvider;
+
+  List<SearxngInstanceInfo>? _cachedSearxInstances;
+  DateTime? _cachedSearxInstancesAt;
 
   InternalToolsService({
     HttpClientFactory? httpClientFactory,
@@ -331,9 +363,11 @@ class InternalToolsService {
     this.timeout = defaultTimeout,
     this.readerAgentTimeout = defaultReaderAgentTimeout,
     bool Function(String moduleId)? isModuleEnabled,
+    String? Function()? searxngInstanceUrlProvider,
   })  : _httpClientFactory = httpClientFactory ?? (() => HttpClient()),
         _onlineCheckFn = onlineCheckFn,
-        _isModuleEnabled = isModuleEnabled;
+        _isModuleEnabled = isModuleEnabled,
+        _searxngInstanceUrlProvider = searxngInstanceUrlProvider;
 
   bool isModuleEnabled(String moduleId) =>
       _isModuleEnabled?.call(moduleId) ?? true;
@@ -817,9 +851,491 @@ class InternalToolsService {
     }
   }
 
-  /// Queries DuckDuckGo Instant Answer API and returns compact JSON (~900 chars max).
-  Future<Map<String, dynamic>> duckDuckGoSearch(
+  /// Trims a search result payload map so its serialized JSON stays under [maxChars].
+  static void _compactSearchResult(
+    Map<String, dynamic> result, {
+    int maxChars = 900,
+  }) {
+    while (jsonEncode(result).length > maxChars) {
+      if (result.containsKey('results')) {
+        final items = result['results'];
+        if (items is List && items.length > 1) {
+          items.removeLast();
+          continue;
+        } else if (items is List && items.length == 1 && items.first is Map) {
+          final first = items.first as Map;
+          final snippet = first['snippet'];
+          if (snippet is String && snippet.length > 80) {
+            first['snippet'] = _truncate(snippet, snippet.length - 40);
+            continue;
+          }
+          if (first.containsKey('url')) {
+            first.remove('url');
+            continue;
+          }
+          result.remove('results');
+          continue;
+        } else {
+          result.remove('results');
+          continue;
+        }
+      }
+      if (result.containsKey('answer')) {
+        final current = result['answer'];
+        if (current is String && current.length > 100) {
+          result['answer'] = _truncate(current, current.length - 50);
+          continue;
+        }
+      }
+      if (result.containsKey('related')) {
+        final rel = result['related'];
+        if (rel is List && rel.length > 1) {
+          rel.removeLast();
+        } else {
+          result.remove('related');
+        }
+        continue;
+      }
+      if (result.containsKey('abstract')) {
+        final current = result['abstract'] as String;
+        if (current.length > 120) {
+          result['abstract'] = _truncate(current, current.length - 80);
+          continue;
+        }
+      }
+      if (result.containsKey('definition')) {
+        final current = result['definition'] as String;
+        if (current.length > 80) {
+          result['definition'] = _truncate(current, current.length - 60);
+          continue;
+        }
+        result.remove('definition');
+        continue;
+      }
+      if (result.containsKey('url')) {
+        result.remove('url');
+        continue;
+      }
+      break;
+    }
+  }
+
+  /// Fallback search using Wikipedia OpenSearch + top article summary, capped at <= 900 chars.
+  Future<Map<String, dynamic>?> _wikipediaOpenSearchFallback(
+    String trimmedQuery,
+  ) async {
+    try {
+      final openSearchUri = Uri.https(
+        'en.wikipedia.org',
+        '/w/api.php',
+        {
+          'action': 'opensearch',
+          'search': trimmedQuery,
+          'limit': '4',
+          'namespace': '0',
+          'format': 'json',
+        },
+      );
+      final openRes = await _get(openSearchUri);
+      if (openRes.statusCode != 200) return null;
+
+      final decoded = jsonDecode(openRes.body);
+      if (decoded is! List || decoded.length < 2) return null;
+
+      final rawTitles = decoded[1];
+      if (rawTitles is! List || rawTitles.isEmpty) return null;
+
+      final titles = rawTitles
+          .map((e) => e?.toString().trim() ?? '')
+          .where((t) => t.isNotEmpty)
+          .toList();
+      if (titles.isEmpty) return null;
+
+      final descriptions = decoded.length > 2 && decoded[2] is List
+          ? (decoded[2] as List)
+              .map((e) => e?.toString().trim() ?? '')
+              .toList()
+          : const <String>[];
+      final urls = decoded.length > 3 && decoded[3] is List
+          ? (decoded[3] as List)
+              .map((e) => e?.toString().trim() ?? '')
+              .toList()
+          : const <String>[];
+
+      final topTitle = titles.first;
+      final summary = await wikipediaSummary(topTitle, lang: 'en');
+
+      String heading = topTitle;
+      String abstractText = '';
+      String definition = '';
+      String url = urls.isNotEmpty ? urls.first : '';
+
+      if (summary['found'] == true) {
+        heading = summary['title']?.toString().trim().isNotEmpty == true
+            ? summary['title'].toString().trim()
+            : topTitle;
+        abstractText = summary['extract']?.toString().trim() ?? '';
+        definition = summary['description']?.toString().trim() ?? '';
+        if (summary['url']?.toString().trim().isNotEmpty == true) {
+          url = summary['url'].toString().trim();
+        }
+      } else if (descriptions.isNotEmpty && descriptions.first.isNotEmpty) {
+        abstractText = descriptions.first;
+      }
+
+      final related = <String>[];
+      for (var i = 1; i < titles.length && related.length < 3; i++) {
+        final t = titles[i];
+        final desc = i < descriptions.length ? descriptions[i] : '';
+        final entry = desc.isNotEmpty ? '$t — $desc' : t;
+        related.add(_truncate(entry, 140));
+      }
+
+      if (abstractText.isEmpty && definition.isEmpty && related.isEmpty) {
+        related.add(_truncate(topTitle, 140));
+      }
+
+      final result = <String, dynamic>{
+        'found': true,
+        'source': 'wikipedia_fallback',
+        if (heading.isNotEmpty) 'heading': _truncate(heading, 100),
+        if (abstractText.isNotEmpty) 'abstract': _truncate(abstractText, 420),
+        if (definition.isNotEmpty) 'definition': _truncate(definition, 180),
+        if (url.isNotEmpty) 'url': _truncate(url, 160),
+        if (related.isNotEmpty) 'related': related,
+      };
+      _compactSearchResult(result, maxChars: 900);
+      return result;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _normalizeInstanceUrl(String raw) {
+    var trimmed = raw.trim();
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  /// Fetches healthy public SearXNG instances from `https://searx.space/data/instances.json`,
+  /// cached in memory for 15 minutes unless [forceRefresh] is true.
+  Future<List<SearxngInstanceInfo>> fetchSearxSpaceInstances({
+    bool forceRefresh = false,
+  }) async {
+    final cached = _cachedSearxInstances;
+    final cachedAt = _cachedSearxInstancesAt;
+    if (!forceRefresh &&
+        cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < searxSpaceCacheTtl) {
+      return List<SearxngInstanceInfo>.unmodifiable(cached);
+    }
+
+    try {
+      final res = await _get(Uri.parse('https://searx.space/data/instances.json'));
+      if (res.statusCode != 200) {
+        return List<SearxngInstanceInfo>.unmodifiable(cached ?? const []);
+      }
+
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) {
+        return List<SearxngInstanceInfo>.unmodifiable(cached ?? const []);
+      }
+      final rawInstances = decoded['instances'];
+      if (rawInstances is! Map) {
+        return List<SearxngInstanceInfo>.unmodifiable(cached ?? const []);
+      }
+
+      final list = <SearxngInstanceInfo>[];
+      for (final entry in rawInstances.entries) {
+        final normalizedUrl = _normalizeInstanceUrl(entry.key.toString());
+        if (normalizedUrl == null || !normalizedUrl.startsWith('https://')) {
+          continue;
+        }
+        final meta = entry.value;
+        if (meta is! Map) continue;
+
+        final networkType = meta['network_type']?.toString().toLowerCase();
+        if (networkType != 'normal') continue;
+
+        final httpMap = meta['http'];
+        if (httpMap is! Map ||
+            httpMap['status_code'] != 200 ||
+            httpMap['error'] != null) {
+          continue;
+        }
+
+        if (meta['analytics'] != false) continue;
+
+        final timing = meta['timing'];
+        final searchTiming = timing is Map ? timing['search'] : null;
+        final searchError = searchTiming is Map ? searchTiming['error'] : null;
+        final workingEngines =
+            (searchTiming is Map && searchTiming['working_engines'] is num)
+                ? (searchTiming['working_engines'] as num).toInt()
+                : 0;
+        final successPct =
+            (searchTiming is Map && searchTiming['success_percentage'] is num)
+                ? (searchTiming['success_percentage'] as num).toDouble()
+                : null;
+
+        final searchHealthy = searchError == null &&
+            (successPct == null || successPct >= 50.0);
+        if (!searchHealthy &&
+            !(workingEngines > 0 && (successPct == null || successPct >= 50.0))) {
+          continue;
+        }
+
+        final uptimeMap = meta['uptime'];
+        final uptimeDay =
+            (uptimeMap is Map && uptimeMap['uptimeDay'] is num)
+                ? (uptimeMap['uptimeDay'] as num).toDouble()
+                : 0.0;
+
+        double? searchMedian;
+        if (searchTiming is Map && searchTiming['all'] is Map) {
+          final m = (searchTiming['all'] as Map)['median'];
+          if (m is num) searchMedian = m.toDouble();
+        }
+        double? initialValue;
+        final initialTiming = timing is Map ? timing['initial'] : null;
+        if (initialTiming is Map && initialTiming['all'] is Map) {
+          final v = (initialTiming['all'] as Map)['value'];
+          if (v is num) initialValue = v.toDouble();
+        }
+        final latencyMs = ((searchMedian ?? initialValue ?? 1.5) * 1000).round();
+
+        final host = Uri.parse(normalizedUrl).host;
+        list.add(
+          SearxngInstanceInfo(
+            url: normalizedUrl,
+            host: host,
+            uptimeDay: uptimeDay,
+            latencyMs: latencyMs,
+            workingEngines: workingEngines,
+            analytics: false,
+          ),
+        );
+      }
+
+      list.sort((a, b) {
+        final aHigh = a.uptimeDay >= 98.0;
+        final bHigh = b.uptimeDay >= 98.0;
+        if (aHigh != bHigh) return aHigh ? -1 : 1;
+        if (aHigh && bHigh) {
+          final byLatency = a.latencyMs.compareTo(b.latencyMs);
+          if (byLatency != 0) return byLatency;
+          return b.uptimeDay.compareTo(a.uptimeDay);
+        }
+        final byUptime = b.uptimeDay.compareTo(a.uptimeDay);
+        if (byUptime != 0) return byUptime;
+        return a.latencyMs.compareTo(b.latencyMs);
+      });
+
+      _cachedSearxInstances = list;
+      _cachedSearxInstancesAt = DateTime.now();
+      return List<SearxngInstanceInfo>.unmodifiable(list);
+    } catch (_) {
+      return List<SearxngInstanceInfo>.unmodifiable(cached ?? const []);
+    }
+  }
+
+  /// Tests a SearXNG instance URL for working JSON API support and measures latency.
+  Future<({bool ok, int latencyMs, int resultCount, String? error})>
+      testSearxngInstance(String baseUrl) async {
+    final normalized = _normalizeInstanceUrl(baseUrl);
+    if (normalized == null) {
+      return (
+        ok: false,
+        latencyMs: 0,
+        resultCount: 0,
+        error: 'Invalid URL (must start with http:// or https://)',
+      );
+    }
+
+    final uri = Uri.parse('$normalized/search').replace(
+      queryParameters: const {'q': 'flutter', 'format': 'json'},
+    );
+    final sw = Stopwatch()..start();
+    try {
+      final res = await _get(uri);
+      sw.stop();
+      if (res.statusCode == 403) {
+        return (
+          ok: false,
+          latencyMs: sw.elapsedMilliseconds,
+          resultCount: 0,
+          error: 'JSON API disabled (HTTP 403)',
+        );
+      }
+      if (res.statusCode == 429) {
+        return (
+          ok: false,
+          latencyMs: sw.elapsedMilliseconds,
+          resultCount: 0,
+          error: 'Rate limited (HTTP 429)',
+        );
+      }
+      if (res.statusCode != 200) {
+        return (
+          ok: false,
+          latencyMs: sw.elapsedMilliseconds,
+          resultCount: 0,
+          error: 'HTTP ${res.statusCode}',
+        );
+      }
+
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is! Map<String, dynamic> || decoded['results'] is! List) {
+          return (
+            ok: false,
+            latencyMs: sw.elapsedMilliseconds,
+            resultCount: 0,
+            error: 'Non-JSON response (HTML/bot check)',
+          );
+        }
+        final results = decoded['results'] as List;
+        return (
+          ok: true,
+          latencyMs: sw.elapsedMilliseconds,
+          resultCount: results.length,
+          error: null,
+        );
+      } catch (_) {
+        return (
+          ok: false,
+          latencyMs: sw.elapsedMilliseconds,
+          resultCount: 0,
+          error: 'Non-JSON response (HTML/bot check)',
+        );
+      }
+    } on TimeoutException {
+      sw.stop();
+      return (
+        ok: false,
+        latencyMs: sw.elapsedMilliseconds,
+        resultCount: 0,
+        error: 'Request timed out',
+      );
+    } catch (e) {
+      sw.stop();
+      return (
+        ok: false,
+        latencyMs: sw.elapsedMilliseconds,
+        resultCount: 0,
+        error: 'Network error: $e',
+      );
+    }
+  }
+
+  Future<({Map<String, dynamic>? result, bool markFailed})>
+      _querySearxngInstance(String baseUrl, String trimmedQuery) async {
+    try {
+      final uri = Uri.parse('$baseUrl/search').replace(
+        queryParameters: {'q': trimmedQuery, 'format': 'json'},
+      );
+      final res = await _get(uri);
+      if (res.statusCode == 403 || res.statusCode == 429) {
+        return (result: null, markFailed: true);
+      }
+      if (res.statusCode != 200) {
+        return (result: null, markFailed: res.statusCode >= 500);
+      }
+
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(res.body);
+      } catch (_) {
+        return (result: null, markFailed: true);
+      }
+      if (decoded is! Map<String, dynamic>) {
+        return (result: null, markFailed: true);
+      }
+
+      String answer = '';
+      final rawAnswers = decoded['answers'];
+      if (rawAnswers is List) {
+        for (final item in rawAnswers) {
+          final text = item is Map
+              ? (item['answer'] ?? item['content'] ?? '').toString().trim()
+              : (item?.toString().trim() ?? '');
+          if (text.isNotEmpty) {
+            answer = text;
+            break;
+          }
+        }
+      }
+
+      if (answer.isEmpty) {
+        final rawInfoboxes = decoded['infoboxes'];
+        if (rawInfoboxes is List) {
+          for (final box in rawInfoboxes) {
+            if (box is! Map) continue;
+            final content = box['content']?.toString().trim() ?? '';
+            final title = box['infobox']?.toString().trim() ?? '';
+            if (content.isNotEmpty) {
+              answer = title.isNotEmpty ? '$title: $content' : content;
+              break;
+            }
+          }
+        }
+      }
+
+      final compactResults = <Map<String, dynamic>>[];
+      final rawResults = decoded['results'];
+      if (rawResults is List) {
+        for (final item in rawResults) {
+          if (compactResults.length >= 4) break;
+          if (item is! Map) continue;
+          final title = item['title']?.toString().trim() ?? '';
+          final snippet =
+              (item['content'] ?? item['snippet'] ?? '').toString().trim();
+          final url = item['url']?.toString().trim() ?? '';
+          if (title.isEmpty && snippet.isEmpty) continue;
+          compactResults.add({
+            if (title.isNotEmpty) 'title': _truncate(title, 90),
+            if (snippet.isNotEmpty) 'snippet': _truncate(snippet, 160),
+            if (url.isNotEmpty) 'url': _truncate(url, 140),
+          });
+        }
+      }
+
+      if (answer.isEmpty && compactResults.isEmpty) {
+        return (result: null, markFailed: false);
+      }
+
+      final host = Uri.tryParse(baseUrl)?.host ?? baseUrl;
+      final payload = <String, dynamic>{
+        'found': true,
+        'source': 'searxng',
+        'instance': host,
+        'query': trimmedQuery,
+        if (answer.isNotEmpty) 'answer': _truncate(answer, 220),
+        if (compactResults.isNotEmpty) 'results': compactResults,
+      };
+      _compactSearchResult(payload, maxChars: 950);
+      return (result: payload, markFailed: false);
+    } catch (_) {
+      return (result: null, markFailed: true);
+    }
+  }
+
+  /// Searches the live web via a configured self-hosted SearXNG instance,
+  /// or falls back directly to Wikipedia OpenSearch when no custom instance is
+  /// configured (or if the configured instance fails / returns no results).
+  Future<Map<String, dynamic>> webSearch(
     String query, {
+    String? instanceUrl,
     bool? wikipediaEnabled,
   }) async {
     final trimmedQuery = query.trim();
@@ -834,125 +1350,41 @@ class InternalToolsService {
       return offlineErrorMap();
     }
 
-    try {
-      final uri = Uri.https(
-        'api.duckduckgo.com',
-        '/',
-        {
-          'q': trimmedQuery,
-          'format': 'json',
-          'no_html': '1',
-          'skip_disambig': '1',
-        },
-      );
-      final res = await _get(uri);
-      if (res.statusCode != 200) {
-        return {
-          'found': false,
-          'error': 'http_${res.statusCode}',
-          'message': 'DuckDuckGo search failed with status ${res.statusCode}.',
-        };
+    final rawConfigured =
+        (instanceUrl ?? _searxngInstanceUrlProvider?.call())?.trim();
+    final configuredBase =
+        (rawConfigured != null && rawConfigured.isNotEmpty)
+            ? _normalizeInstanceUrl(rawConfigured)
+            : null;
+
+    if (configuredBase != null) {
+      final attempt = await _querySearxngInstance(configuredBase, trimmedQuery);
+      if (attempt.result != null) {
+        return attempt.result!;
       }
-
-      final decoded = jsonDecode(res.body);
-      if (decoded is! Map<String, dynamic>) {
-        return {
-          'found': false,
-          'error': 'invalid_response',
-          'message': 'Unexpected DuckDuckGo response format.',
-        };
-      }
-
-      final heading = decoded['Heading']?.toString().trim() ?? '';
-      final abstractText = decoded['AbstractText']?.toString().trim() ?? '';
-      final answer = decoded['Answer']?.toString().trim() ?? '';
-      final definition = decoded['Definition']?.toString().trim() ?? '';
-      final abstractUrl = decoded['AbstractURL']?.toString().trim() ?? '';
-
-      final related = <String>[];
-      void collectRelated(dynamic list) {
-        if (list is! List || related.length >= 3) return;
-        for (final item in list) {
-          if (related.length >= 3) break;
-          if (item is! Map) continue;
-          final text = item['Text']?.toString().trim() ?? '';
-          if (text.isNotEmpty) {
-            related.add(_truncate(text, 180));
-            continue;
-          }
-          final nested = item['Topics'];
-          if (nested is List) {
-            collectRelated(nested);
-          }
-        }
-      }
-
-      collectRelated(decoded['RelatedTopics']);
-
-      if (abstractText.isEmpty &&
-          answer.isEmpty &&
-          definition.isEmpty &&
-          related.isEmpty) {
-        final canSuggestWiki = wikipediaEnabled ?? isModuleEnabled(moduleWikipedia);
-        return {
-          'found': false,
-          'query': trimmedQuery,
-          'message': canSuggestWiki
-              ? 'No instant answer found; try wikipedia_summary or rephrase query.'
-              : 'No instant answer found; try rephrasing your query.',
-        };
-      }
-
-      final result = <String, dynamic>{
-        'found': true,
-        if (heading.isNotEmpty) 'heading': _truncate(heading, 100),
-        if (answer.isNotEmpty) 'answer': _truncate(answer, 220),
-        if (abstractText.isNotEmpty) 'abstract': _truncate(abstractText, 420),
-        if (definition.isNotEmpty) 'definition': _truncate(definition, 220),
-        if (abstractUrl.isNotEmpty) 'url': _truncate(abstractUrl, 160),
-        if (related.isNotEmpty) 'related': related,
-      };
-
-      // Ensure total serialized payload stays under ~900 characters.
-      while (jsonEncode(result).length > 900) {
-        if (result.containsKey('related')) {
-          final rel = result['related'] as List<String>;
-          if (rel.length > 1) {
-            rel.removeLast();
-          } else {
-            result.remove('related');
-          }
-          continue;
-        }
-        if (result.containsKey('abstract')) {
-          final current = result['abstract'] as String;
-          if (current.length > 120) {
-            result['abstract'] = _truncate(current, current.length - 80);
-            continue;
-          }
-        }
-        if (result.containsKey('url')) {
-          result.remove('url');
-          continue;
-        }
-        break;
-      }
-
-      return result;
-    } on TimeoutException {
-      return {
-        'found': false,
-        'error': 'timeout',
-        'message': 'DuckDuckGo search timed out.',
-      };
-    } catch (e) {
-      return {
-        'found': false,
-        'error': 'request_failed',
-        'message': 'DuckDuckGo search failed: $e',
-      };
     }
+
+    final wikiFallback = await _wikipediaOpenSearchFallback(trimmedQuery);
+    if (wikiFallback != null) {
+      return wikiFallback;
+    }
+
+    final canSuggestWiki = wikipediaEnabled ?? isModuleEnabled(moduleWikipedia);
+    return {
+      'found': false,
+      'query': trimmedQuery,
+      'message': canSuggestWiki
+          ? 'No web search results found; try wikipedia_summary or rephrase query.'
+          : 'No web search results found; try rephrasing your query.',
+    };
   }
+
+  /// Backwards-compatible alias delegating to [webSearch].
+  Future<Map<String, dynamic>> duckDuckGoSearch(
+    String query, {
+    bool? wikipediaEnabled,
+  }) =>
+      webSearch(query, wikipediaEnabled: wikipediaEnabled);
 
   /// Maps a WMO weather interpretation code to a concise readable condition.
   static String describeWmoWeatherCode(int? code) {
@@ -1197,6 +1629,7 @@ class InternalToolsService {
         break;
       case 'wikipedia_summary':
       case 'wikipedia_details':
+      case 'web_search':
       case 'duckduckgo_search':
         if ((args['query']?.toString().trim() ?? '').isEmpty) {
           final alias = firstNonEmpty(
@@ -1261,8 +1694,9 @@ class InternalToolsService {
           lang: lang,
           readerAgent: readerAgent,
         );
+      case 'web_search':
       case 'duckduckgo_search':
-        return duckDuckGoSearch(normArgs['query']?.toString() ?? '');
+        return webSearch(normArgs['query']?.toString() ?? '');
       case 'weather_forecast':
         return weatherForecast(normArgs['location']?.toString() ?? '');
       default:
@@ -1356,20 +1790,49 @@ class InternalToolsService {
       }
     }
 
-    if (normalizedTool == 'duckduckgo_search') {
+    if (normalizedTool == 'web_search' ||
+        normalizedTool == 'duckduckgo_search') {
+      final source = decoded['source']?.toString().trim().toLowerCase() ?? '';
       final heading = decoded['heading']?.toString().trim() ?? '';
       final answer = decoded['answer']?.toString().trim() ?? '';
       final abstractText = decoded['abstract']?.toString().trim() ?? '';
       final definition = decoded['definition']?.toString().trim() ?? '';
       final url = decoded['url']?.toString().trim() ?? '';
+      final results = decoded['results'];
       final related = decoded['related'];
+      final sourceLabel = source == 'wikipedia_fallback'
+          ? 'Source: Wikipedia'
+          : 'Source: Web Search (SearXNG)';
       final lines = <String>[
-        heading.isNotEmpty ? 'Source: DuckDuckGo — $heading' : 'Source: DuckDuckGo',
+        heading.isNotEmpty ? '$sourceLabel — $heading' : sourceLabel,
       ];
       if (url.isNotEmpty) lines.add('Reference link: $url');
       if (answer.isNotEmpty) lines.add('Answer: $answer');
       if (abstractText.isNotEmpty) lines.add('Summary: $abstractText');
       if (definition.isNotEmpty) lines.add('Definition: $definition');
+      if (results is List && results.isNotEmpty) {
+        for (final item in results) {
+          if (item is! Map) continue;
+          final title = item['title']?.toString().trim() ?? '';
+          final snippet =
+              (item['snippet'] ?? item['content'] ?? '').toString().trim();
+          final itemUrl = item['url']?.toString().trim() ?? '';
+          final parts = <String>[];
+          if (title.isNotEmpty && snippet.isNotEmpty) {
+            parts.add('$title: $snippet');
+          } else if (title.isNotEmpty) {
+            parts.add(title);
+          } else if (snippet.isNotEmpty) {
+            parts.add(snippet);
+          }
+          if (itemUrl.isNotEmpty) {
+            parts.add('($itemUrl)');
+          }
+          if (parts.isNotEmpty) {
+            lines.add('• ${parts.join(' ')}');
+          }
+        }
+      }
       if (related is List && related.isNotEmpty) {
         for (final item in related) {
           final text = item?.toString().trim() ?? '';
