@@ -549,22 +549,56 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     }
   }
 
-  Future<void> _openStoreOrRepo(String pkg, String? fallbackUrl, {bool tryMarket = true}) async {
+  Future<void> _openStoreOrRepo(
+    String pkg,
+    String? fallbackUrl, {
+    String? githubUrl,
+    bool tryMarket = true,
+  }) async {
+    final engine = Provider.of<AIEngine>(context, listen: false);
     final canon = AIEngine.canonicalExtensionId(pkg);
+    final String appVersion =
+        engine.promptEngine.appInfo['version']?.toString().toLowerCase() ?? '';
+    final bool isGitHubFlavor = appVersion.contains('-github');
+    final String? trimmedGitHub =
+        (githubUrl != null && githubUrl.trim().isNotEmpty)
+            ? githubUrl.trim()
+            : null;
+    final String? trimmedUrl =
+        (fallbackUrl != null && fallbackUrl.trim().isNotEmpty)
+            ? fallbackUrl.trim()
+            : null;
+
+    if (isGitHubFlavor) {
+      final String? targetUrl = trimmedGitHub ?? trimmedUrl;
+      if (targetUrl != null) {
+        try {
+          await launchUrl(
+            Uri.parse(targetUrl),
+            mode: LaunchMode.externalApplication,
+          );
+          return;
+        } catch (_) {}
+      }
+    }
+
     if (tryMarket) {
       final marketUri = Uri.parse('market://details?id=$canon');
       try {
-        final launched = await launchUrl(marketUri, mode: LaunchMode.externalApplication);
+        final launched = await launchUrl(
+          marketUri,
+          mode: LaunchMode.externalApplication,
+        );
         if (launched) return;
       } catch (_) {}
     }
 
-    final urlStr = (fallbackUrl != null && fallbackUrl.trim().isNotEmpty)
-        ? fallbackUrl.trim()
-        : null;
-    if (urlStr == null) return;
+    if (trimmedUrl == null) return;
     try {
-      await launchUrl(Uri.parse(urlStr), mode: LaunchMode.externalApplication);
+      await launchUrl(
+        Uri.parse(trimmedUrl),
+        mode: LaunchMode.externalApplication,
+      );
     } catch (_) {}
   }
 
@@ -1185,7 +1219,12 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                   final isAvailable = status.toLowerCase() == 'available';
 
                                   return InkWell(
-                                    onTap: () => _openStoreOrRepo(pkg, proposal['url']?.toString(), tryMarket: isAvailable),
+                                    onTap: () => _openStoreOrRepo(
+                                      pkg,
+                                      proposal['url']?.toString(),
+                                      githubUrl: proposal['githubUrl']?.toString(),
+                                      tryMarket: isAvailable,
+                                    ),
                                     child: Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                                       child: Row(

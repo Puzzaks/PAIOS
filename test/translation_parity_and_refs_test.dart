@@ -16,7 +16,7 @@ void main() {
     ];
 
     test(
-      'languages.json and all 6 locale JSON files have 100% identical key sets (608 keys) and non-empty values',
+      'languages.json and all 6 locale JSON files have 100% identical key sets (621 keys) and non-empty values',
       () {
         final langFile = File('assets/translations/languages.json');
         expect(langFile.existsSync(), isTrue);
@@ -65,8 +65,8 @@ void main() {
         final enKeys = enMap.keys.toSet();
         expect(
           enKeys.length,
-          608,
-          reason: 'Expected exactly 608 translation keys in en.json',
+          621,
+          reason: 'Expected exactly 621 translation keys in en.json',
         );
 
         for (final localeId in expectedLocaleIds) {
@@ -87,8 +87,8 @@ void main() {
           );
           expect(
             keys.length,
-            608,
-            reason: '$localeId.json key count must equal 608',
+            621,
+            reason: '$localeId.json key count must equal 621',
           );
 
           for (final entry in map.entries) {

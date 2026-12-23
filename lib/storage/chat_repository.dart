@@ -142,6 +142,10 @@ class ChatRepository {
     String? author,
     DateTime? userTime,
     DateTime? aiTime,
+    int? ttftMs,
+    int? generationTimeMs,
+    int? tokenCount,
+    double? tokPerSec,
   }) async {
     final box = Hive.box('paios_storage');
     final effectiveImagePath = userImagePath ?? lastImagePath;
@@ -171,6 +175,10 @@ class ChatRepository {
       "message": responseText,
       if (trimmedThought != null && trimmedThought.isNotEmpty)
         "thoughtProcess": trimmedThought,
+      if (ttftMs != null) "ttftMs": ttftMs,
+      if (generationTimeMs != null) "generationTimeMs": generationTimeMs,
+      if (tokenCount != null) "tokenCount": tokenCount,
+      if (tokPerSec != null) "tokPerSec": tokPerSec,
     });
 
     lastPrompt = "";
@@ -202,6 +210,10 @@ class ChatRepository {
     String? imagePath,
     String? imageDescription,
     String? thoughtProcess,
+    int? ttftMs,
+    int? generationTimeMs,
+    int? tokenCount,
+    double? tokPerSec,
   }) async {
     final box = Hive.box('paios_storage');
     final trimmedAuthor = author?.trim();
@@ -220,6 +232,10 @@ class ChatRepository {
         "imageDescription": trimmedDescription,
       if (trimmedThought != null && trimmedThought.isNotEmpty)
         "thoughtProcess": trimmedThought,
+      if (ttftMs != null) "ttftMs": ttftMs,
+      if (generationTimeMs != null) "generationTimeMs": generationTimeMs,
+      if (tokenCount != null) "tokenCount": tokenCount,
+      if (tokPerSec != null) "tokPerSec": tokPerSec,
     });
 
     if (currentChat == "testing") {

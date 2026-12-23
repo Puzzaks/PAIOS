@@ -381,6 +381,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   // Cumulative generation stats across all continuation rounds (exposed to UI)
   int cumulativeGenerationMs = 0;
   int cumulativeTokenCount = 0;
+  int? _firstTokenMs;
 
   final Stopwatch _generationStopwatch = Stopwatch();
   bool _isCurrentSessionMultimodal = false;
@@ -1548,7 +1549,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     notifyListeners();
   }
   bool get effectiveEnableThinking =>
-      (isNanoV4Active || isThinkingModeAvailable) ? true : config.enableThinking;
+      (isNanoV4Active || isThinkingModeAvailable) ? config.enableThinking : false;
 
   String get activeModelName {
     final raw = modelInfo["baseModelName"]?.toString().trim();
@@ -1783,6 +1784,20 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   Future<void> setEnableThinking(bool value) async {
     config.enableThinking = value;
+    await config.saveModelConfig();
+    notifyListeners();
+  }
+
+  bool get showLiveThoughts => config.showLiveThoughts;
+  Future<void> setShowLiveThoughts(bool value) async {
+    config.showLiveThoughts = value;
+    await config.saveModelConfig();
+    notifyListeners();
+  }
+
+  bool get showPerformanceStats => config.showPerformanceStats;
+  Future<void> setShowPerformanceStats(bool value) async {
+    config.showPerformanceStats = value;
     await config.saveModelConfig();
     notifyListeners();
   }
@@ -4472,6 +4487,71 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     }
   }
 
+  static final RegExp _exportToolCallJsonRegex = RegExp(
+    r'''["'](?:tool|method)["']\s*:|["']action["']\s*:\s*["']tool(?:_)?call["']''',
+    caseSensitive: false,
+  );
+
+  static bool _isRawToolCallMessageForExport(String text) {
+    final trimmed = text.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('```')) return false;
+    if (_exportToolCallJsonRegex.hasMatch(trimmed)) return true;
+    return M3xToolCallParser.extract(trimmed) != null;
+  }
+
+  /// Formats the current conversation [context] into clean Markdown/text
+  /// (`User:\n...\n\nPAIOS:\n...`), filtering out internal `System` entries
+  /// and raw tool-call JSON turns.
+  String formatConversationForExport() {
+    final List<String> blocks = <String>[];
+    for (final entry in context) {
+      if (entry is! Map) continue;
+      final role = entry['user']?.toString().trim() ?? '';
+      final message = entry['message']?.toString().trim() ?? '';
+      if (message.isEmpty) continue;
+      if (role.toLowerCase() == 'system') continue;
+      if (role == 'Gemini' && _isRawToolCallMessageForExport(message)) {
+        continue;
+      }
+      final String label = switch (role) {
+        'User' => 'User',
+        'Gemini' => 'PAIOS',
+        _ => role.isNotEmpty ? role : 'PAIOS',
+      };
+      blocks.add('$label:\n$message');
+    }
+    return blocks.join('\n\n');
+  }
+
+  ({int? ttftMs, int? generationTimeMs, int? tokenCount, double? tokPerSec})
+      _consumeTurnPerformanceStats() {
+    final int stopwatchMs = _generationStopwatch.elapsedMilliseconds;
+    final int totalMs = stopwatchMs > 0 ? stopwatchMs : cumulativeGenerationMs;
+    final int totalTokens = isDemoMode
+        ? (cumulativeTokenCount > 0
+            ? cumulativeTokenCount
+            : (response.tokenCount?.toInt() ?? 0))
+        : (cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0));
+    final int? ttft = _firstTokenMs;
+    _firstTokenMs = null;
+
+    double? tokPerSec;
+    if (totalTokens > 0 && totalMs > 0) {
+      final int decodeMs =
+          (ttft != null && totalMs > ttft) ? (totalMs - ttft) : totalMs;
+      if (decodeMs > 0) {
+        tokPerSec = totalTokens / (decodeMs / 1000.0);
+      }
+    }
+
+    return (
+      ttftMs: ttft,
+      generationTimeMs: totalMs > 0 ? totalMs : null,
+      tokenCount: totalTokens > 0 ? totalTokens : null,
+      tokPerSec: tokPerSec,
+    );
+  }
+
   /// Saves the last exchange (user prompt + AI response) to Hive via ChatRepository.
   /// The response text lives on the engine; the repository handles everything else.
   Future<void> addToContext() async {
@@ -4484,6 +4564,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
     final aiTime = streamingMessageTime ?? DateTime.now();
     final userTime = streamingUserMessageTime ?? aiTime;
+    final perfStats = _consumeTurnPerformanceStats();
     responseText = "";
     _clearThoughtChunk();
     streamingMessageTime = null;
@@ -4494,6 +4575,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       author: assistantAuthorLabel,
       userTime: userTime,
       aiTime: aiTime,
+      ttftMs: perfStats.ttftMs,
+      generationTimeMs: perfStats.generationTimeMs,
+      tokenCount: perfStats.tokenCount,
+      tokPerSec: perfStats.tokPerSec,
     );
     if (_currentTurnSubmittedViaVoice) {
       await _tagRecentContextMessagesViaVoice(count: 2);
@@ -5230,6 +5315,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _combinedResponse = "";
     cumulativeGenerationMs = 0;
     cumulativeTokenCount = 0;
+    _firstTokenMs = null;
     streamingUserMessageTime = DateTime.now();
     streamingMessageTime = DateTime.now();
     status = _dictValueOrFallback('sending_prompt', 'Sending prompt...');
@@ -5271,6 +5357,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
     _generationStopwatch.reset();
     _generationStopwatch.start();
+    _firstTokenMs = null;
     _isCurrentSessionMultimodal = savedImagePath != null;
 
     final int turnIdx = _demoTurnCounter++;
@@ -5291,6 +5378,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           if (myGenId != _streamGenerationId || _disposed) return;
           switch (event.type) {
             case DemoStreamEventType.thought:
+              if (_firstTokenMs == null &&
+                  _generationStopwatch.isRunning &&
+                  (event.thought?.isNotEmpty ?? false)) {
+                _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
+              }
               isLoading = true;
               streamingMessageTime = DateTime.now();
               status = _dictValueOrFallback('thinking_in_progress', 'Thinking...');
@@ -5390,6 +5482,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               break;
 
             case DemoStreamEventType.text:
+              if (_firstTokenMs == null &&
+                  _generationStopwatch.isRunning &&
+                  event.text.isNotEmpty) {
+                _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
+              }
               isLoading = true;
               streamingMessageTime = DateTime.now();
               status = _dictValueOrFallback('streaming_response', 'Streaming response...');
@@ -5443,6 +5540,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                 _clearThoughtChunk();
                 streamingMessageTime = null;
                 streamingUserMessageTime = null;
+                final perfStats = _consumeTurnPerformanceStats();
                 await chatData.appendMessage(
                   user: 'Gemini',
                   author: assistantAuthorLabel,
@@ -5450,6 +5548,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                   thoughtProcess:
                       trimmedThought.isNotEmpty ? trimmedThought : null,
                   time: DateTime.now(),
+                  ttftMs: perfStats.ttftMs,
+                  generationTimeMs: perfStats.generationTimeMs,
+                  tokenCount: perfStats.tokenCount,
+                  tokPerSec: perfStats.tokPerSec,
                 );
                 _activeTurnTraceCollector?.complete(
                   rawUntrimmedText: rawUntrimmed,
@@ -5587,6 +5689,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _continuationZeroAddedRetried = false;
     cumulativeGenerationMs = 0;
     cumulativeTokenCount = 0;
+    _firstTokenMs = null;
     streamingUserMessageTime = DateTime.now();
     streamingMessageTime = DateTime.now();
     status = _dictValueOrFallback('sending_prompt', 'Sending prompt...');
@@ -5645,6 +5748,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       if (explicitMention != null) {
         _generationStopwatch.reset();
         _generationStopwatch.start();
+        _firstTokenMs = null;
         _isCurrentSessionMultimodal =
             attachedImageBytes != null || hasAttachedImage;
         streamingMessageTime = DateTime.now();
@@ -5738,6 +5842,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     // Set initial state for this new stream
     _generationStopwatch.reset();
     _generationStopwatch.start();
+    _firstTokenMs = null;
     _isCurrentSessionMultimodal = attachedImageBytes != null || hasAttachedImage;
 
     bool receivedTerminalEvent = false;
@@ -5829,6 +5934,12 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             break;
 
           case AiEventStatus.streaming:
+            if (_firstTokenMs == null &&
+                _generationStopwatch.isRunning &&
+                ((event.response?.text.isNotEmpty ?? false) ||
+                    (event.thought?.isNotEmpty ?? false))) {
+              _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
+            }
             isLoading = true;
             streamingMessageTime = DateTime.now();
             final String? finishReason = event.response?.finishReason;
@@ -8006,6 +8117,12 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             break;
 
           case AiEventStatus.streaming:
+            if (_firstTokenMs == null &&
+                _generationStopwatch.isRunning &&
+                ((event.response?.text.isNotEmpty ?? false) ||
+                    (event.thought?.isNotEmpty ?? false))) {
+              _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
+            }
             isLoading = true;
             streamingMessageTime = DateTime.now();
             status = _dictValueOrFallback('streaming_response', 'Streaming response...');
@@ -8413,12 +8530,17 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                 prompt.clear();
                 lastPrompt = "";
                 _currentSynthesisPrompt = "";
+                final perfStats = _consumeTurnPerformanceStats();
                 await chatData.appendMessage(
                   user: "Gemini",
                   author: assistantAuthorLabel,
                   message: committedText,
                   time: commitTime,
                   thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+                  ttftMs: perfStats.ttftMs,
+                  generationTimeMs: perfStats.generationTimeMs,
+                  tokenCount: perfStats.tokenCount,
+                  tokPerSec: perfStats.tokPerSec,
                 );
                 if (_currentTurnSubmittedViaVoice) {
                   await _tagRecentContextMessagesViaVoice(count: 1);
@@ -8476,12 +8598,17 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                 responseText = "";
                 final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
                 final commitTime = streamingMessageTime ?? DateTime.now();
+                final perfStats = _consumeTurnPerformanceStats();
                 await chatData.appendMessage(
                   user: "Gemini",
                   author: assistantAuthorLabel,
                   message: committedSynthesis,
                   time: commitTime,
                   thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+                  ttftMs: perfStats.ttftMs,
+                  generationTimeMs: perfStats.generationTimeMs,
+                  tokenCount: perfStats.tokenCount,
+                  tokPerSec: perfStats.tokPerSec,
                 );
                 prompt.clear();
                 lastPrompt = "";
@@ -8549,12 +8676,17 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             responseText = "";
             final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
             final commitTime = streamingMessageTime ?? DateTime.now();
+            final perfStats = _consumeTurnPerformanceStats();
             await chatData.appendMessage(
               user: "Gemini",
               author: assistantAuthorLabel,
               message: committedSynthesis,
               time: commitTime,
               thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+              ttftMs: perfStats.ttftMs,
+              generationTimeMs: perfStats.generationTimeMs,
+              tokenCount: perfStats.tokenCount,
+              tokPerSec: perfStats.tokPerSec,
             );
             prompt.clear();
             lastPrompt = "";
@@ -8638,12 +8770,17 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     prompt.clear();
     lastPrompt = "";
     _currentSynthesisPrompt = "";
+    final perfStats = _consumeTurnPerformanceStats();
     await chatData.appendMessage(
       user: "Gemini",
       author: assistantAuthorLabel,
       message: message,
       time: commitTime,
       thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+      ttftMs: perfStats.ttftMs,
+      generationTimeMs: perfStats.generationTimeMs,
+      tokenCount: perfStats.tokenCount,
+      tokPerSec: perfStats.tokPerSec,
     );
     if (_currentTurnSubmittedViaVoice) {
       await _tagRecentContextMessagesViaVoice(count: 1);
@@ -9186,6 +9323,12 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             break;
 
           case AiEventStatus.streaming:
+            if (_firstTokenMs == null &&
+                _generationStopwatch.isRunning &&
+                ((event.response?.text.isNotEmpty ?? false) ||
+                    (event.thought?.isNotEmpty ?? false))) {
+              _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
+            }
             isLoading = true;
             streamingMessageTime = DateTime.now();
             status = _dictValueOrFallback('streaming_response', 'Streaming response...');

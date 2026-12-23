@@ -160,7 +160,10 @@ class PromptRepository {
           }());
         }
         await Future.wait(tasks);
-        defaultPrompts = onlineIndex;
+        final Map<String, dynamic> mergedPrompts =
+            Map<String, dynamic>.from(defaultPrompts);
+        mergedPrompts.addAll(onlineIndex);
+        defaultPrompts = mergedPrompts;
         notifyEngine();
       }
     } catch (e) {

@@ -23,7 +23,9 @@ class AppConfig {
   bool autoArchiveAssistantChats = true;
   String modelReleaseStage = "stable";
   String modelPreference = "full";
-  bool enableThinking = false;
+  bool enableThinking = true;
+  bool showLiveThoughts = true;
+  bool showPerformanceStats = false;
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -78,6 +80,8 @@ class AppConfig {
     await box.put("modelReleaseStage", modelReleaseStage);
     await box.put("modelPreference", modelPreference);
     await box.put("enableThinking", enableThinking);
+    await box.put("showLiveThoughts", showLiveThoughts);
+    await box.put("showPerformanceStats", showPerformanceStats);
     await syncToPrefs(
       promptContent: promptContent,
       promptTitle: promptTitle,
@@ -94,6 +98,8 @@ class AppConfig {
       await box.put("modelReleaseStage", modelReleaseStage);
       await box.put("modelPreference", modelPreference);
       await box.put("enableThinking", enableThinking);
+      await box.put("showLiveThoughts", showLiveThoughts);
+      await box.put("showPerformanceStats", showPerformanceStats);
     }
     await syncToPrefs();
   }
@@ -115,6 +121,8 @@ class AppConfig {
       await prefs.setString("modelReleaseStage", modelReleaseStage);
       await prefs.setString("modelPreference", modelPreference);
       await prefs.setBool("enableThinking", enableThinking);
+      await prefs.setBool("showLiveThoughts", showLiveThoughts);
+      await prefs.setBool("showPerformanceStats", showPerformanceStats);
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
       }
@@ -166,7 +174,12 @@ class AppConfig {
     modelPreference = normalizePreference(
       box?.get("modelPreference", defaultValue: "full") ?? "full",
     );
-    enableThinking = box?.get("enableThinking", defaultValue: false) == true;
+    enableThinking =
+        (box?.get("enableThinking", defaultValue: true) ?? true) == true;
+    showLiveThoughts =
+        (box?.get("showLiveThoughts", defaultValue: true) ?? true) == true;
+    showPerformanceStats =
+        (box?.get("showPerformanceStats", defaultValue: false) ?? false) == true;
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;

@@ -8,6 +8,8 @@ import 'package:m3x_mesh/m3x_mesh.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
 import 'package:geminilocal/services/cloud_handoff_service.dart';
+import 'package:geminilocal/services/toast_service.dart';
+import 'package:share_plus/share_plus.dart';
 import 'platform_bridge_stub.dart'
     if (dart.library.io) 'platform_bridge_io.dart';
 
@@ -1040,6 +1042,43 @@ class text {
     );
   }
 
+  static bool _readControllerBool(
+    PaiosChatController? controller,
+    bool Function(dynamic target) reader,
+    bool fallback,
+  ) {
+    if (controller == null) return fallback;
+    try {
+      final dynamic value = reader(controller);
+      if (value is bool) return value;
+    } catch (_) {}
+    return fallback;
+  }
+
+  static String? _formatPerfStatsLabel(Map rawLine) {
+    final dynamic rawTtft = rawLine['ttftMs'];
+    final dynamic rawTokPerSec = rawLine['tokPerSec'];
+    final dynamic rawTokenCount = rawLine['tokenCount'];
+
+    final int? ttftMs = rawTtft is num ? rawTtft.toInt() : null;
+    final double? tokPerSec =
+        rawTokPerSec is num ? rawTokPerSec.toDouble() : null;
+    final int? tokenCount = rawTokenCount is num ? rawTokenCount.toInt() : null;
+
+    final List<String> parts = <String>[];
+    if (ttftMs != null && ttftMs >= 0) {
+      parts.add('TTFT ${(ttftMs / 1000.0).toStringAsFixed(2)}s');
+    }
+    if (tokPerSec != null && tokPerSec > 0) {
+      parts.add('${tokPerSec.toStringAsFixed(1)} tok/s');
+    }
+    if (tokenCount != null && tokenCount > 0) {
+      parts.add('${tokenCount}t');
+    }
+    if (parts.isEmpty) return null;
+    return parts.join(' • ');
+  }
+
   static Widget _buildAiMessageActions({
     required BuildContext context,
     required String aiText,
@@ -1053,9 +1092,11 @@ class text {
     required List<Map<String, dynamic>> priorTurns,
     bool isError = false,
     bool showSubtleHandoff = false,
+    String? perfStatsLabel,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final bool hasHandoffPrompt = userPrompt.trim().isNotEmpty;
+    final bool hasAiText = aiText.trim().isNotEmpty;
     final bool showProactivePill = hasHandoffPrompt &&
         CloudHandoffService.shouldSuggestCloudHandoff(
           aiText: aiText,
@@ -1074,17 +1115,16 @@ class text {
             isSpeakingThis
                 ? Icons.stop_circle_rounded
                 : Icons.volume_up_rounded,
-            size: 18,
+            size: 24,
             color: isSpeakingThis
                 ? scheme.primary
                 : scheme.onSurfaceVariant.withValues(alpha: 0.78),
           ),
           tooltip: tooltip,
-          visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.all(6),
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           style: IconButton.styleFrom(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            tapTargetSize: MaterialTapTargetSize.padded,
             backgroundColor: isSpeakingThis
                 ? scheme.primaryContainer.withValues(alpha: 0.55)
                 : Colors.transparent,
@@ -1101,23 +1141,78 @@ class text {
       );
     }
 
+    if (showSubtleHandoff && hasAiText) {
+      rowButtons.add(
+        IconButton(
+          key: ValueKey<String>('copy_response_btn_$messageIndex'),
+          icon: const Icon(Icons.copy_rounded),
+          iconSize: 24,
+          color: scheme.onSurfaceVariant,
+          tooltip: _dictOrDefault(
+            dict,
+            'chat_copy_response',
+            'Copy response',
+          ),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.padded,
+          ),
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: aiText));
+            HapticFeedback.selectionClick();
+            if (!context.mounted) return;
+            await showAppToast(
+              _dictOrDefault(
+                dict,
+                'chat_response_copied',
+                'Response copied to clipboard',
+              ),
+              context: context,
+            );
+          },
+        ),
+      );
+      rowButtons.add(
+        IconButton(
+          key: ValueKey<String>('share_message_btn_$messageIndex'),
+          icon: const Icon(Icons.share_rounded),
+          iconSize: 24,
+          color: scheme.onSurfaceVariant,
+          tooltip: _dictOrDefault(
+            dict,
+            'chat_share_message',
+            'Share message',
+          ),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.padded,
+          ),
+          onPressed: () async {
+            HapticFeedback.lightImpact();
+            await SharePlus.instance.share(ShareParams(text: aiText));
+          },
+        ),
+      );
+    }
+
     if (hasHandoffPrompt && showSubtleHandoff) {
       rowButtons.add(
         IconButton(
           key: ValueKey<String>('handoff_gemini_btn_$messageIndex'),
           icon: const Icon(Icons.auto_awesome_outlined),
-          iconSize: 18,
+          iconSize: 24,
           color: scheme.onSurfaceVariant,
           tooltip: _dictOrDefault(
             dict,
             'handoff_tooltip',
             'Ask Google Gemini',
           ),
-          visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.all(6),
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           style: IconButton.styleFrom(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            tapTargetSize: MaterialTapTargetSize.padded,
           ),
           onPressed: () {
             HapticFeedback.lightImpact();
@@ -1133,7 +1228,7 @@ class text {
       );
     }
 
-    if (rowButtons.isEmpty && !showProactivePill) {
+    if (rowButtons.isEmpty && !showProactivePill && perfStatsLabel == null) {
       return const SizedBox.shrink();
     }
 
@@ -1145,6 +1240,19 @@ class text {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (perfStatsLabel != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 6, top: 2, bottom: 2),
+                child: Text(
+                  perfStatsLabel,
+                  key: ValueKey<String>('ai_perf_stats_$messageIndex'),
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
+                      ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             if (rowButtons.isNotEmpty)
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -1276,8 +1384,15 @@ class text {
     int? speakingMessageIndex,
     void Function(String rawText, int messageIndex)? onSpeakMessage,
     VoidCallback? onStopSpeaking,
+    bool? showLiveThoughts,
+    bool? showPerformanceStats,
   }) {
     final PaiosChatController? controller = maybeReadChatController(context);
+
+    final bool effectiveShowLiveThoughts = showLiveThoughts ??
+        _readControllerBool(controller, (d) => d.showLiveThoughts, true);
+    final bool effectiveShowPerformanceStats = showPerformanceStats ??
+        _readControllerBool(controller, (d) => d.showPerformanceStats, false);
 
     final bool effectiveSpeechAvailable =
         isSpeechAvailable ?? (controller?.isSpeechAvailable ?? false);
@@ -1470,6 +1585,10 @@ class text {
             i > lastUserIdx;
         final bool isSpeakingThis =
             effectiveIsVoiceSpeaking && effectiveSpeakingIndex == i;
+        final String? perfStatsLabel =
+            (effectiveShowPerformanceStats && isCompletedHistoryAi)
+                ? _formatPerfStatsLabel(rawLine)
+                : null;
         final Widget bubble = ChatMessageBubble(
           showAvatar: false,
           thoughtProcessLabel: thoughtProcessLabel,
@@ -1487,11 +1606,11 @@ class text {
         splits.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: (showReadAloud || showHandoff)
+            child: (isCompletedHistoryAi || showReadAloud || showHandoff)
                 ? _TapRevealAiMessage(
                     key: ValueKey<String>('ai_message_reveal_$i'),
                     bubble: bubble,
-                    enableTapReveal: showHandoff,
+                    enableTapReveal: isCompletedHistoryAi || showHandoff,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
                       aiText: rawMsg,
@@ -1505,6 +1624,7 @@ class text {
                       priorTurns: handoffContext.priorTurns,
                       isError: isHistoryError,
                       showSubtleHandoff: isExpanded,
+                      perfStatsLabel: perfStatsLabel,
                     ),
                   )
                 : bubble,
@@ -1557,7 +1677,8 @@ class text {
       );
     }
 
-    final String trimmedLiveThought = effectiveThoughtChunk.trim();
+    final String trimmedLiveThought =
+        effectiveShowLiveThoughts ? effectiveThoughtChunk.trim() : '';
     final bool hasLiveThought = trimmedLiveThought.isNotEmpty;
     final bool hasAiChunk = aiChunk.isNotEmpty;
     final bool isWaitingInitial =
@@ -1638,6 +1759,12 @@ class text {
             activeHandoffContext.userPrompt.isNotEmpty;
         final bool isSpeakingActive = effectiveIsVoiceSpeaking &&
             effectiveSpeakingIndex == activeMessageIndex;
+        final String? activePerfStatsLabel = (effectiveShowPerformanceStats &&
+                isCompletedActiveBubble &&
+                activeMessageIndex < conversation.length &&
+                conversation[activeMessageIndex] is Map)
+            ? _formatPerfStatsLabel(conversation[activeMessageIndex] as Map)
+            : null;
         final Widget activeBubble = ChatMessageBubble(
           showAvatar: false,
           thoughtProcessLabel: thoughtProcessLabel,
@@ -1659,13 +1786,16 @@ class text {
           Padding(
             key: const ValueKey<String>('active_ai_bubble'),
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: (showActiveReadAloud || showActiveHandoff)
+            child: (isCompletedActiveBubble ||
+                    showActiveReadAloud ||
+                    showActiveHandoff)
                 ? _TapRevealAiMessage(
                     key: ValueKey<String>(
                       'ai_message_reveal_$activeMessageIndex',
                     ),
                     bubble: activeBubble,
-                    enableTapReveal: showActiveHandoff,
+                    enableTapReveal:
+                        isCompletedActiveBubble || showActiveHandoff,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
                       aiText: aiChunk,
@@ -1679,6 +1809,7 @@ class text {
                       priorTurns: activeHandoffContext.priorTurns,
                       isError: effectiveIsError,
                       showSubtleHandoff: isExpanded,
+                      perfStatsLabel: activePerfStatsLabel,
                     ),
                   )
                 : activeBubble,

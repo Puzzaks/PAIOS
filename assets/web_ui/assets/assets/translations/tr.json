@@ -606,5 +606,18 @@
     "mcp_oauth_web_unsupported": "Tarayıcı OAuth oturum açma yalnızca PAIOS Android uygulamasında desteklenir.",
     "handoff_web_copy_title": "Google Gemini için istemi kopyala",
     "handoff_web_copy_desc": "Tarayıcı panosu yerel HTTP bağlantılarında kısıtlıdır. Aşağıdaki istemi kopyalayıp Google Gemini'a yapıştırın.",
-    "handoff_open_gemini": "Google Gemini'ı Aç"
+    "handoff_open_gemini": "Google Gemini'ı Aç",
+    "settings_thinking_mode": "Düşünme modu",
+    "settings_thinking_mode_desc": "Yanıtlamadan önce cihaz üzerinde akıl yürütmeyi etkinleştirir (Gemini Nano v4). Daha hızlı yanıtlar için kapatın.",
+    "settings_show_live_thoughts": "Canlı düşünceleri göster",
+    "settings_show_live_thoughts_desc": "Oluşturma sırasında modelin akıl yürütme sürecini gerçek zamanlı olarak gösterir.",
+    "settings_show_perf_stats": "Performans istatistiklerini göster",
+    "settings_show_perf_stats_desc": "Tamamlanan yapay zeka yanıtlarının altında TTFT, kod çözme hızı (tok/s) ve belirteç sayısını gösterir.",
+    "chat_copy_response": "Yanıtı kopyala",
+    "chat_response_copied": "Yanıt panoya kopyalandı",
+    "chat_share_message": "Mesajı paylaş",
+    "chat_copy_conversation": "Sohbeti kopyala",
+    "chat_conversation_copied": "Sohbet panoya kopyalandı",
+    "chat_share_conversation": "Sohbeti paylaş",
+    "chat_conversation_empty": "Henüz kopyalanacak bir şey yok"
 }

@@ -606,5 +606,18 @@
     "mcp_oauth_web_unsupported": "仅 PAIOS Android 应用支持浏览器 OAuth 登录。",
     "handoff_web_copy_title": "复制 Google Gemini 提示词",
     "handoff_web_copy_desc": "浏览器在本地 HTTP 连接上会限制剪贴板访问。请复制下方的提示词并粘贴到 Google Gemini。",
-    "handoff_open_gemini": "打开 Google Gemini"
+    "handoff_open_gemini": "打开 Google Gemini",
+    "settings_thinking_mode": "思考模式",
+    "settings_thinking_mode_desc": "在回答前启用设备端推理（Gemini Nano v4）。关闭可获得更快的回复。",
+    "settings_show_live_thoughts": "显示实时思考过程",
+    "settings_show_live_thoughts_desc": "在生成回复时实时显示模型的推理过程。",
+    "settings_show_perf_stats": "显示性能统计",
+    "settings_show_perf_stats_desc": "在已完成的 AI 回复下方显示 TTFT、解码速度 (tok/s) 和令牌数量。",
+    "chat_copy_response": "复制回复",
+    "chat_response_copied": "回复已复制到剪贴板",
+    "chat_share_message": "分享消息",
+    "chat_copy_conversation": "复制对话",
+    "chat_conversation_copied": "对话已复制到剪贴板",
+    "chat_share_conversation": "分享对话",
+    "chat_conversation_empty": "目前没有可复制的内容"
 }

@@ -606,5 +606,18 @@
     "mcp_oauth_web_unsupported": "Die Browser-OAuth-Anmeldung wird nur in der PAIOS Android-App unterstützt.",
     "handoff_web_copy_title": "Prompt für Google Gemini kopieren",
     "handoff_web_copy_desc": "Die Browser-Zwischenablage ist bei lokalen HTTP-Verbindungen eingeschränkt. Kopiere den Prompt unten und füge ihn in Google Gemini ein.",
-    "handoff_open_gemini": "Google Gemini öffnen"
+    "handoff_open_gemini": "Google Gemini öffnen",
+    "settings_thinking_mode": "Denkmodus",
+    "settings_thinking_mode_desc": "Lokales Schlussfolgern vor dem Antworten aktivieren (Gemini Nano v4). Für schnellere Antworten deaktivieren.",
+    "settings_show_live_thoughts": "Live-Gedanken anzeigen",
+    "settings_show_live_thoughts_desc": "Den Gedankengang des Modells während der Generierung in Echtzeit anzeigen.",
+    "settings_show_perf_stats": "Leistungsstatistiken anzeigen",
+    "settings_show_perf_stats_desc": "TTFT, Dekodiergeschwindigkeit (tok/s) und Token-Anzahl unter fertigen KI-Antworten anzeigen.",
+    "chat_copy_response": "Antwort kopieren",
+    "chat_response_copied": "Antwort in die Zwischenablage kopiert",
+    "chat_share_message": "Nachricht teilen",
+    "chat_copy_conversation": "Unterhaltung kopieren",
+    "chat_conversation_copied": "Unterhaltung in die Zwischenablage kopiert",
+    "chat_share_conversation": "Unterhaltung teilen",
+    "chat_conversation_empty": "Noch nichts zum Kopieren"
 }

@@ -606,5 +606,18 @@
     "mcp_oauth_web_unsupported": "Вхід через OAuth у браузері підтримується лише в Android-застосунку PAIOS.",
     "handoff_web_copy_title": "Скопіюйте запит для Google Gemini",
     "handoff_web_copy_desc": "Доступ до буфера обміну в браузері обмежено для локальних HTTP-з'єднань. Скопіюйте запит нижче та вставте його в Google Gemini.",
-    "handoff_open_gemini": "Відкрити Google Gemini"
+    "handoff_open_gemini": "Відкрити Google Gemini",
+    "settings_thinking_mode": "Режим міркування",
+    "settings_thinking_mode_desc": "Увімкнути локальне міркування перед відповіддю (Gemini Nano v4). Вимкніть для швидших відповідей.",
+    "settings_show_live_thoughts": "Показувати думки в реальному часі",
+    "settings_show_live_thoughts_desc": "Відображати хід міркувань моделі в реальному часі під час генерації.",
+    "settings_show_perf_stats": "Показувати статистику продуктивності",
+    "settings_show_perf_stats_desc": "Відображати TTFT, швидкість декодування (tok/s) та кількість токенів під завершеними відповідями ШІ.",
+    "chat_copy_response": "Копіювати відповідь",
+    "chat_response_copied": "Відповідь скопійовано до буфера обміну",
+    "chat_share_message": "Поділитися повідомленням",
+    "chat_copy_conversation": "Копіювати розмову",
+    "chat_conversation_copied": "Розмову скопійовано до буфера обміну",
+    "chat_share_conversation": "Поділитися розмовою",
+    "chat_conversation_empty": "Ще немає чого копіювати"
 }

@@ -2136,6 +2136,7 @@ class MeshOverlayActivity : Activity() {
 
     private fun resolveActivePersonaContent(): String {
         val personaId = resolveActivePersona()
+        if (personaId == "system_blank") return ""
         var rawContent = ""
 
         if (personaId == "system_default") {

@@ -1,7 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:m3x_ui/m3x_ui.dart'
     show M3xAdaptiveContentFrame, MotionBlurContainer;
 import '../../engine.dart';
@@ -366,6 +368,68 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                                 _closeSettings(context);
                               },
                             ),
+                        ],
+                        if (activeChatId != "0") ...[
+                          CardContents.tap(
+                            title: engine.dict
+                                    .tryValue("chat_copy_conversation") ??
+                                "Copy conversation",
+                            subtitle: "",
+                            trailing: Icon(
+                              Icons.copy_rounded,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            action: () async {
+                              final String exported =
+                                  engine.formatConversationForExport().trim();
+                              if (exported.isEmpty) {
+                                await showAppToast(
+                                  engine.dict
+                                          .tryValue("chat_conversation_empty") ??
+                                      "Nothing to copy yet",
+                                  context: context,
+                                );
+                                return;
+                              }
+                              await Clipboard.setData(
+                                ClipboardData(text: exported),
+                              );
+                              HapticFeedback.selectionClick();
+                              if (!context.mounted) return;
+                              await showAppToast(
+                                engine.dict
+                                        .tryValue("chat_conversation_copied") ??
+                                    "Conversation copied to clipboard",
+                                context: context,
+                              );
+                            },
+                          ),
+                          CardContents.tap(
+                            title: engine.dict
+                                    .tryValue("chat_share_conversation") ??
+                                "Share conversation",
+                            subtitle: "",
+                            trailing: Icon(
+                              Icons.share_rounded,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            action: () async {
+                              final String exported =
+                                  engine.formatConversationForExport().trim();
+                              if (exported.isEmpty) {
+                                await showAppToast(
+                                  engine.dict
+                                          .tryValue("chat_conversation_empty") ??
+                                      "Nothing to copy yet",
+                                  context: context,
+                                );
+                                return;
+                              }
+                              HapticFeedback.lightImpact();
+                              await SharePlus.instance
+                                  .share(ShareParams(text: exported));
+                            },
+                          ),
                         ],
                         if (engine.context.isNotEmpty)
                           CardContents.longTap(
