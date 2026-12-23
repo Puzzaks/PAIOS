@@ -560,6 +560,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     final String appVersion =
         engine.promptEngine.appInfo['version']?.toString().toLowerCase() ?? '';
     final bool isGitHubFlavor = appVersion.contains('-github');
+    final bool isFDroidFlavor = appVersion.contains('-fdroid');
     final String? trimmedGitHub =
         (githubUrl != null && githubUrl.trim().isNotEmpty)
             ? githubUrl.trim()
@@ -570,6 +571,28 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
             : null;
 
     if (isGitHubFlavor) {
+      final String? targetUrl = trimmedGitHub ?? trimmedUrl;
+      if (targetUrl != null) {
+        try {
+          await launchUrl(
+            Uri.parse(targetUrl),
+            mode: LaunchMode.externalApplication,
+          );
+          return;
+        } catch (_) {}
+      }
+    }
+
+    if (isFDroidFlavor) {
+      if (tryMarket) {
+        try {
+          final launched = await launchUrl(
+            Uri.parse('market://details?id=$canon'),
+            mode: LaunchMode.externalApplication,
+          );
+          if (launched) return;
+        } catch (_) {}
+      }
       final String? targetUrl = trimmedGitHub ?? trimmedUrl;
       if (targetUrl != null) {
         try {

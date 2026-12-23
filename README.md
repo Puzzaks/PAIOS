@@ -21,6 +21,14 @@
     <img src=".assets/GHButton.png" alt="Download on GitHub" />
   </a>
 <br>
+  <!-- Community & Self-Hosted Repo Badges -->
+  <a href="https://puzzaks.github.io/fdroid/">
+    <img src="https://img.shields.io/badge/F--Droid-Puzzak_Repo-1976D2?style=for-the-badge&logo=f-droid&logoColor=white" height="28" alt="Add Puzzak F-Droid Repo" />
+  </a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Puzzaks/PAIOS">
+    <img src="https://img.shields.io/badge/Obtainium-Get_Updates-8A2BE2?style=for-the-badge&logo=android&logoColor=white" height="28" alt="Get it on Obtainium" />
+  </a>
+<br>
   <!-- Screenshots -->
   <img src=".assets/bundle_android.jpg" width="100%" alt="Phone Screenshot" />
 </div>

@@ -2,11 +2,14 @@
 param(
     [switch]$ApkOnly,
     [switch]$AabOnly,
+    [switch]$FDroidOnly,
+    [switch]$SkipFDroid,
     [string]$OutputDir = "build"
 )
 
-if ($ApkOnly -and $AabOnly) {
-    Write-Error "Error: -ApkOnly and -AabOnly cannot be used together."
+$exclusiveCount = (@($ApkOnly, $AabOnly, $FDroidOnly) | Where-Object { $_ }).Count
+if ($exclusiveCount -gt 1) {
+    Write-Error "Error: -ApkOnly, -AabOnly, and -FDroidOnly are mutually exclusive."
     exit 1
 }
 
@@ -46,11 +49,14 @@ if (-not (Test-Path $OutputDir)) {
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 }
 
-$TotalSteps = if ($ApkOnly -or $AabOnly) { 1 } else { 2 }
-$StepIndex = 0
+$BuildGitHub = -not $AabOnly -and -not $FDroidOnly
+$BuildFDroid = (-not $ApkOnly -and -not $AabOnly -and -not $SkipFDroid) -or $FDroidOnly
+$BuildAab    = -not $ApkOnly -and -not $FDroidOnly
+$TotalSteps  = (@($BuildGitHub, $BuildFDroid, $BuildAab) | Where-Object { $_ }).Count
+$StepIndex   = 0
 
 # 2. Build APK for GitHub
-if (-not $AabOnly) {
+if ($BuildGitHub) {
     $StepIndex++
     Write-Host "Step $StepIndex/$TotalSteps`: Building APK (GitHub)..."
     $ApkSuffix = "GitHub"
@@ -74,8 +80,32 @@ if (-not $AabOnly) {
     Write-Host "Saved APK to: $TargetApk"
 }
 
-# 3. Build AAB for Play Store
-if (-not $ApkOnly) {
+# 3. Build APK for F-Droid (self-hosted repo flavor)
+if ($BuildFDroid) {
+    $StepIndex++
+    Write-Host "Step $StepIndex/$TotalSteps`: Building APK (F-Droid)..."
+    $FDroidSuffix = "FDroid"
+    $FullFDroidName = "PAIOS_v" + $VersionName + "_" + $FDroidSuffix + ".apk"
+    $BuildNameFDroid = $VersionName + "-" + $FDroidSuffix
+
+    flutter build apk --release --build-name $BuildNameFDroid --build-number $VersionCode
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "F-Droid APK Build Failed (exit code $LASTEXITCODE)"
+        exit 1
+    }
+
+    $SourceApk = "build\app\outputs\flutter-apk\app-release.apk"
+    if (-not (Test-Path $SourceApk)) {
+        Write-Error "F-Droid APK Build succeeded but output not found at $SourceApk"
+        exit 1
+    }
+    $TargetFDroid = Join-Path $OutputDir $FullFDroidName
+    Copy-Item $SourceApk $TargetFDroid -Force
+    Write-Host "Saved F-Droid APK to: $TargetFDroid"
+}
+
+# 4. Build AAB for Play Store
+if ($BuildAab) {
     $StepIndex++
     Write-Host "Step $StepIndex/$TotalSteps`: Building AAB (Play Store)..."
     $AabSuffix = "PlayStore"
