@@ -4,13 +4,27 @@ import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
+import 'mcp_oauth_service.dart';
+
+/// Authorization mode for a remote MCP server connection.
+enum McpAuthType { none, bearer, apiKey, oauth }
+
+/// Where an API key credential is attached to outgoing MCP HTTP requests.
+enum McpApiKeyLocation { header, query }
+
 /// Exception thrown by [McpClientService] on transport, protocol, or JSON-RPC errors.
 class McpException implements Exception {
   final String message;
   final int? statusCode;
   final int? rpcCode;
+  final String? wwwAuthenticate;
 
-  const McpException(this.message, {this.statusCode, this.rpcCode});
+  const McpException(
+    this.message, {
+    this.statusCode,
+    this.rpcCode,
+    this.wwwAuthenticate,
+  });
 
   @override
   String toString() => 'McpException: $message';
@@ -199,7 +213,19 @@ class McpServerConfig {
   final String id;
   final String name;
   final String url;
+  final McpAuthType authType;
   final String? bearerToken;
+  final String? apiKeyName;
+  final String? apiKeyValue;
+  final McpApiKeyLocation apiKeyLocation;
+  final String? oauthClientId;
+  final String? oauthClientSecret;
+  final String? oauthAuthorizationEndpoint;
+  final String? oauthTokenEndpoint;
+  final String? oauthScope;
+  final String? oauthAccessToken;
+  final String? oauthRefreshToken;
+  final DateTime? oauthTokenExpiresAt;
   final bool enabled;
   final String description;
   final List<McpToolDefinition> tools;
@@ -210,13 +236,31 @@ class McpServerConfig {
     required this.id,
     required this.name,
     required this.url,
+    McpAuthType? authType,
     this.bearerToken,
+    this.apiKeyName,
+    this.apiKeyValue,
+    this.apiKeyLocation = McpApiKeyLocation.header,
+    this.oauthClientId,
+    this.oauthClientSecret,
+    this.oauthAuthorizationEndpoint,
+    this.oauthTokenEndpoint,
+    this.oauthScope,
+    this.oauthAccessToken,
+    this.oauthRefreshToken,
+    this.oauthTokenExpiresAt,
     this.enabled = true,
     this.description = '',
     this.tools = const <McpToolDefinition>[],
     this.lastSyncedAt,
     this.lastError,
-  });
+  }) : authType = authType ??
+            (bearerToken != null && bearerToken != ''
+                ? McpAuthType.bearer
+                : McpAuthType.none);
+
+  /// Whether this server currently holds a non-empty OAuth access token.
+  bool get hasOAuthToken => (oauthAccessToken ?? '').trim().isNotEmpty;
 
   /// Tool name exposed to the top-level orchestrator model for this server.
   String get orchestratorToolName =>
@@ -307,13 +351,52 @@ class McpServerConfig {
         'id': id,
         'name': name,
         'url': url,
+        'authType': authType.name,
         'bearerToken': bearerToken,
+        'apiKeyName': apiKeyName,
+        'apiKeyValue': apiKeyValue,
+        'apiKeyLocation': apiKeyLocation.name,
+        'oauthClientId': oauthClientId,
+        'oauthClientSecret': oauthClientSecret,
+        'oauthAuthorizationEndpoint': oauthAuthorizationEndpoint,
+        'oauthTokenEndpoint': oauthTokenEndpoint,
+        'oauthScope': oauthScope,
+        'oauthAccessToken': oauthAccessToken,
+        'oauthRefreshToken': oauthRefreshToken,
+        'oauthTokenExpiresAt': oauthTokenExpiresAt?.toIso8601String(),
         'enabled': enabled,
         'description': description,
         'tools': tools.map((t) => t.toJson()).toList(),
         'lastSyncedAt': lastSyncedAt?.toIso8601String(),
         'lastError': lastError,
       };
+
+  static McpAuthType _parseAuthType(dynamic raw, String? bearerToken) {
+    final normalized = raw?.toString().trim().toLowerCase();
+    if (normalized != null && normalized.isNotEmpty) {
+      for (final value in McpAuthType.values) {
+        if (value.name.toLowerCase() == normalized) {
+          return value;
+        }
+      }
+    }
+    if (bearerToken != null && bearerToken.trim().isNotEmpty) {
+      return McpAuthType.bearer;
+    }
+    return McpAuthType.none;
+  }
+
+  static McpApiKeyLocation _parseApiKeyLocation(dynamic raw) {
+    final normalized = raw?.toString().trim().toLowerCase();
+    if (normalized != null && normalized.isNotEmpty) {
+      for (final value in McpApiKeyLocation.values) {
+        if (value.name.toLowerCase() == normalized) {
+          return value;
+        }
+      }
+    }
+    return McpApiKeyLocation.header;
+  }
 
   factory McpServerConfig.fromJson(Map<String, dynamic> json) {
     final rawTools = json['tools'];
@@ -330,11 +413,34 @@ class McpServerConfig {
       parsedSyncedAt = DateTime.tryParse(rawSyncedAt);
     }
 
+    final rawOAuthExpiresAt = json['oauthTokenExpiresAt'];
+    DateTime? parsedOAuthExpiresAt;
+    if (rawOAuthExpiresAt is String && rawOAuthExpiresAt.isNotEmpty) {
+      parsedOAuthExpiresAt = DateTime.tryParse(rawOAuthExpiresAt);
+    }
+
+    final bearerToken = json['bearerToken']?.toString();
+    final authType = _parseAuthType(json['authType'], bearerToken);
+    final apiKeyLocation = _parseApiKeyLocation(json['apiKeyLocation']);
+
     return McpServerConfig(
       id: (json['id'] ?? '').toString(),
       name: (json['name'] ?? '').toString(),
       url: (json['url'] ?? '').toString(),
-      bearerToken: json['bearerToken']?.toString(),
+      authType: authType,
+      bearerToken: bearerToken,
+      apiKeyName: json['apiKeyName']?.toString(),
+      apiKeyValue: json['apiKeyValue']?.toString(),
+      apiKeyLocation: apiKeyLocation,
+      oauthClientId: json['oauthClientId']?.toString(),
+      oauthClientSecret: json['oauthClientSecret']?.toString(),
+      oauthAuthorizationEndpoint:
+          json['oauthAuthorizationEndpoint']?.toString(),
+      oauthTokenEndpoint: json['oauthTokenEndpoint']?.toString(),
+      oauthScope: json['oauthScope']?.toString(),
+      oauthAccessToken: json['oauthAccessToken']?.toString(),
+      oauthRefreshToken: json['oauthRefreshToken']?.toString(),
+      oauthTokenExpiresAt: parsedOAuthExpiresAt,
       enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
       description: (json['description'] ?? '').toString(),
       tools: parsedTools,
@@ -347,8 +453,31 @@ class McpServerConfig {
     String? id,
     String? name,
     String? url,
+    McpAuthType? authType,
     String? bearerToken,
     bool clearBearerToken = false,
+    String? apiKeyName,
+    bool clearApiKeyName = false,
+    String? apiKeyValue,
+    bool clearApiKeyValue = false,
+    McpApiKeyLocation? apiKeyLocation,
+    String? oauthClientId,
+    bool clearOAuthClientId = false,
+    String? oauthClientSecret,
+    bool clearOAuthClientSecret = false,
+    String? oauthAuthorizationEndpoint,
+    bool clearOAuthAuthorizationEndpoint = false,
+    String? oauthTokenEndpoint,
+    bool clearOAuthTokenEndpoint = false,
+    String? oauthScope,
+    bool clearOAuthScope = false,
+    String? oauthAccessToken,
+    bool clearOAuthAccessToken = false,
+    String? oauthRefreshToken,
+    bool clearOAuthRefreshToken = false,
+    DateTime? oauthTokenExpiresAt,
+    bool clearOAuthTokenExpiresAt = false,
+    bool clearOAuthTokens = false,
     bool? enabled,
     String? description,
     List<McpToolDefinition>? tools,
@@ -361,7 +490,32 @@ class McpServerConfig {
       id: id ?? this.id,
       name: name ?? this.name,
       url: url ?? this.url,
+      authType: authType ?? this.authType,
       bearerToken: clearBearerToken ? null : (bearerToken ?? this.bearerToken),
+      apiKeyName: clearApiKeyName ? null : (apiKeyName ?? this.apiKeyName),
+      apiKeyValue: clearApiKeyValue ? null : (apiKeyValue ?? this.apiKeyValue),
+      apiKeyLocation: apiKeyLocation ?? this.apiKeyLocation,
+      oauthClientId:
+          clearOAuthClientId ? null : (oauthClientId ?? this.oauthClientId),
+      oauthClientSecret: clearOAuthClientSecret
+          ? null
+          : (oauthClientSecret ?? this.oauthClientSecret),
+      oauthAuthorizationEndpoint: clearOAuthAuthorizationEndpoint
+          ? null
+          : (oauthAuthorizationEndpoint ?? this.oauthAuthorizationEndpoint),
+      oauthTokenEndpoint: clearOAuthTokenEndpoint
+          ? null
+          : (oauthTokenEndpoint ?? this.oauthTokenEndpoint),
+      oauthScope: clearOAuthScope ? null : (oauthScope ?? this.oauthScope),
+      oauthAccessToken: (clearOAuthAccessToken || clearOAuthTokens)
+          ? null
+          : (oauthAccessToken ?? this.oauthAccessToken),
+      oauthRefreshToken: (clearOAuthRefreshToken || clearOAuthTokens)
+          ? null
+          : (oauthRefreshToken ?? this.oauthRefreshToken),
+      oauthTokenExpiresAt: (clearOAuthTokenExpiresAt || clearOAuthTokens)
+          ? null
+          : (oauthTokenExpiresAt ?? this.oauthTokenExpiresAt),
       enabled: enabled ?? this.enabled,
       description: description ?? this.description,
       tools: tools ?? this.tools,
@@ -528,11 +682,13 @@ class McpClientService {
   final http.Client _client;
   final bool _ownsClient;
   final Duration timeout;
+  final Future<void> Function(McpServerConfig updated)? onServerUpdated;
   int _nextRequestId = 1;
 
   McpClientService({
     http.Client? client,
     this.timeout = const Duration(seconds: 15),
+    this.onServerUpdated,
   })  : _client = client ?? http.Client(),
         _ownsClient = client == null;
 
@@ -542,26 +698,128 @@ class McpClientService {
     }
   }
 
-  /// Sends a JSON-RPC 2.0 POST request to an MCP Streamable HTTP endpoint.
-  ///
-  /// Handles both `application/json` and `text/event-stream` responses and
-  /// extracts the `mcp-session-id` header when provided by the server.
-  Future<({Map<String, dynamic> body, String? sessionId})> _postRpc(
-    Uri uri,
-    Map<String, dynamic> payload, {
-    String? bearerToken,
+  /// Builds the target request [Uri] for [server], merging query-param API keys
+  /// while preserving any existing query parameters on `server.url`.
+  static Uri buildRequestUri(McpServerConfig server) {
+    final baseUri = Uri.parse(server.url);
+    if (server.authType == McpAuthType.apiKey &&
+        server.apiKeyLocation == McpApiKeyLocation.query) {
+      final keyName = (server.apiKeyName ?? '').trim();
+      final keyValue = (server.apiKeyValue ?? '').trim();
+      if (keyName.isNotEmpty && keyValue.isNotEmpty) {
+        final merged = Map<String, List<String>>.from(
+          baseUri.queryParametersAll.map(
+            (k, v) => MapEntry(k, List<String>.from(v)),
+          ),
+        );
+        merged[keyName] = <String>[keyValue];
+        return baseUri.replace(queryParameters: merged);
+      }
+    }
+    return baseUri;
+  }
+
+  /// Builds HTTP headers for an outgoing MCP request, attaching the configured
+  /// authorization credential and optional `mcp-session-id`.
+  static Map<String, String> buildRequestHeaders(
+    McpServerConfig server, {
     String? sessionId,
-  }) async {
+  }) {
     final headers = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/event-stream',
     };
-    if (bearerToken != null && bearerToken.trim().isNotEmpty) {
-      headers['Authorization'] = 'Bearer ${bearerToken.trim()}';
+    switch (server.authType) {
+      case McpAuthType.none:
+        break;
+      case McpAuthType.bearer:
+        final token = (server.bearerToken ?? '').trim();
+        if (token.isNotEmpty) {
+          headers['Authorization'] = 'Bearer $token';
+        }
+      case McpAuthType.apiKey:
+        if (server.apiKeyLocation == McpApiKeyLocation.header) {
+          final keyName = (server.apiKeyName ?? '').trim();
+          final keyValue = (server.apiKeyValue ?? '').trim();
+          if (keyName.isNotEmpty && keyValue.isNotEmpty) {
+            headers[keyName] = keyValue;
+          }
+        }
+      case McpAuthType.oauth:
+        final token = (server.oauthAccessToken ?? '').trim();
+        if (token.isNotEmpty) {
+          headers['Authorization'] = 'Bearer $token';
+        }
     }
     if (sessionId != null && sessionId.trim().isNotEmpty) {
       headers['mcp-session-id'] = sessionId.trim();
     }
+    return headers;
+  }
+
+  static bool _canRefreshOAuth(McpServerConfig server) =>
+      server.authType == McpAuthType.oauth &&
+      (server.oauthRefreshToken ?? '').trim().isNotEmpty &&
+      (server.oauthTokenEndpoint ?? '').trim().isNotEmpty;
+
+  static bool _isOAuthTokenExpiringSoon(McpServerConfig server) {
+    final expiresAt = server.oauthTokenExpiresAt;
+    if (expiresAt == null) return false;
+    return DateTime.now().isAfter(
+      expiresAt.subtract(const Duration(seconds: 60)),
+    );
+  }
+
+  Future<McpServerConfig> _refreshOAuthToken(McpServerConfig server) async {
+    final refreshed = await McpOAuthService.refreshToken(
+      tokenEndpoint: server.oauthTokenEndpoint!.trim(),
+      refreshToken: server.oauthRefreshToken!.trim(),
+      clientId: server.oauthClientId,
+      clientSecret: server.oauthClientSecret,
+      authorizationEndpoint: server.oauthAuthorizationEndpoint,
+      scope: server.oauthScope,
+      client: _client,
+    );
+    final updated = server.copyWith(
+      oauthAccessToken: refreshed.accessToken,
+      oauthRefreshToken: refreshed.refreshToken ?? server.oauthRefreshToken,
+      oauthTokenExpiresAt: refreshed.expiresAt,
+      clearOAuthTokenExpiresAt: refreshed.expiresAt == null,
+      oauthScope: refreshed.scope ?? server.oauthScope,
+    );
+    await onServerUpdated?.call(updated);
+    return updated;
+  }
+
+  /// Sends a JSON-RPC 2.0 POST request to an MCP Streamable HTTP endpoint.
+  ///
+  /// Handles both `application/json` and `text/event-stream` responses,
+  /// transparent OAuth 2.0 token refresh (proactive + reactive 401 retry), and
+  /// `mcp-session-id` propagation.
+  Future<({Map<String, dynamic> body, String? sessionId, McpServerConfig server})>
+      _postRpc(
+    McpServerConfig server,
+    Map<String, dynamic> payload, {
+    String? sessionId,
+    bool hasRetriedAuth = false,
+  }) async {
+    var activeServer = server;
+    if (!hasRetriedAuth &&
+        _canRefreshOAuth(activeServer) &&
+        (_isOAuthTokenExpiringSoon(activeServer) ||
+            !activeServer.hasOAuthToken)) {
+      try {
+        activeServer = await _refreshOAuthToken(activeServer);
+      } on McpOAuthException catch (e) {
+        throw McpException(
+          'OAuth token refresh failed: ${e.message}',
+          statusCode: 401,
+        );
+      }
+    }
+
+    final uri = buildRequestUri(activeServer);
+    final headers = buildRequestHeaders(activeServer, sessionId: sessionId);
 
     final http.Response response;
     try {
@@ -576,6 +834,27 @@ class McpClientService {
       throw McpException('MCP network error calling $uri: $e');
     }
 
+    if (response.statusCode == 401 &&
+        !hasRetriedAuth &&
+        _canRefreshOAuth(activeServer)) {
+      final wwwAuth = _extractHeader(response.headers, 'www-authenticate');
+      try {
+        activeServer = await _refreshOAuthToken(activeServer);
+      } on McpOAuthException catch (e) {
+        throw McpException(
+          'OAuth token refresh failed: ${e.message}',
+          statusCode: 401,
+          wwwAuthenticate: wwwAuth,
+        );
+      }
+      return _postRpc(
+        activeServer,
+        payload,
+        sessionId: sessionId,
+        hasRetriedAuth: true,
+      );
+    }
+
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final snippet = _safeDecodeBody(response).trim();
       final preview =
@@ -584,6 +863,7 @@ class McpClientService {
         'HTTP ${response.statusCode} from $uri'
         '${preview.isNotEmpty ? ': $preview' : ''}',
         statusCode: response.statusCode,
+        wwwAuthenticate: _extractHeader(response.headers, 'www-authenticate'),
       );
     }
 
@@ -592,7 +872,11 @@ class McpClientService {
 
     final rawBody = _safeDecodeBody(response).trim();
     if (rawBody.isEmpty) {
-      return (body: <String, dynamic>{}, sessionId: returnedSessionId);
+      return (
+        body: <String, dynamic>{},
+        sessionId: returnedSessionId,
+        server: activeServer,
+      );
     }
 
     final contentType =
@@ -617,12 +901,15 @@ class McpClientService {
       );
     }
 
-    return (body: parsedBody, sessionId: returnedSessionId);
+    return (
+      body: parsedBody,
+      sessionId: returnedSessionId,
+      server: activeServer,
+    );
   }
 
-  /// Performs the MCP `initialize` handshake and returns server metadata and session ID.
-  Future<McpInitializeResult> initialize(McpServerConfig server) async {
-    final uri = Uri.parse(server.url);
+  Future<({McpInitializeResult init, McpServerConfig server})>
+      _initializeInternal(McpServerConfig server) async {
     final payload = <String, dynamic>{
       'jsonrpc': '2.0',
       'id': _nextRequestId++,
@@ -637,11 +924,7 @@ class McpClientService {
       },
     };
 
-    final rpc = await _postRpc(
-      uri,
-      payload,
-      bearerToken: server.bearerToken,
-    );
+    final rpc = await _postRpc(server, payload);
 
     final result = rpc.body['result'];
     final resultMap = result is Map
@@ -656,23 +939,32 @@ class McpClientService {
     final serverVersion = (infoMap['version'] ?? '').toString();
     final rawInstructions = resultMap['instructions']?.toString().trim();
 
-    return McpInitializeResult(
-      serverName: serverName,
-      serverVersion: serverVersion,
-      instructions:
-          (rawInstructions != null && rawInstructions.isNotEmpty)
-              ? rawInstructions
-              : null,
-      sessionId: rpc.sessionId,
+    return (
+      init: McpInitializeResult(
+        serverName: serverName,
+        serverVersion: serverVersion,
+        instructions: (rawInstructions != null && rawInstructions.isNotEmpty)
+            ? rawInstructions
+            : null,
+        sessionId: rpc.sessionId,
+      ),
+      server: rpc.server,
     );
+  }
+
+  /// Performs the MCP `initialize` handshake and returns server metadata and session ID.
+  Future<McpInitializeResult> initialize(McpServerConfig server) async {
+    final res = await _initializeInternal(server);
+    return res.init;
   }
 
   /// Initializes the server and discovers its full tool list via `tools/list`,
   /// preserving existing per-tool `enabled` flags when refreshing.
   Future<({McpInitializeResult init, List<McpToolDefinition> tools})>
       discoverServer(McpServerConfig server) async {
-    final init = await initialize(server);
-    final uri = Uri.parse(server.url);
+    final initRes = await _initializeInternal(server);
+    final init = initRes.init;
+    var activeServer = initRes.server;
     final existingEnabled = <String, bool>{
       for (final tool in server.tools) tool.name: tool.enabled,
     };
@@ -694,11 +986,11 @@ class McpClientService {
       };
 
       final rpc = await _postRpc(
-        uri,
+        activeServer,
         payload,
-        bearerToken: server.bearerToken,
         sessionId: activeSessionId,
       );
+      activeServer = rpc.server;
       activeSessionId = rpc.sessionId ?? activeSessionId;
 
       final result = rpc.body['result'];
@@ -734,13 +1026,14 @@ class McpClientService {
     required Map<String, dynamic> arguments,
     String? sessionId,
   }) async {
+    var activeServer = server;
     String? activeSessionId = sessionId;
     if (activeSessionId == null) {
-      final init = await initialize(server);
-      activeSessionId = init.sessionId;
+      final initRes = await _initializeInternal(activeServer);
+      activeServer = initRes.server;
+      activeSessionId = initRes.init.sessionId;
     }
 
-    final uri = Uri.parse(server.url);
     final payload = <String, dynamic>{
       'jsonrpc': '2.0',
       'id': _nextRequestId++,
@@ -752,9 +1045,8 @@ class McpClientService {
     };
 
     final rpc = await _postRpc(
-      uri,
+      activeServer,
       payload,
-      bearerToken: server.bearerToken,
       sessionId: activeSessionId,
     );
 

@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleOAuthReturnIntent(intent)
         handleAssistantOpenIntent(intent)
         registerHeadlessMeshHandler(applicationContext)
     }
@@ -90,7 +91,19 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleOAuthReturnIntent(intent)
         handleAssistantOpenIntent(intent)
+    }
+
+    private fun handleOAuthReturnIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val data = intent.data ?: return
+        if (data.scheme.equals("paios", ignoreCase = true) &&
+            data.host.equals("oauth", ignoreCase = true)
+        ) {
+            android.util.Log.i("MainActivity", "Returned to PAIOS from OAuth callback: ${data.path}")
+            intent.data = null
+        }
     }
 
     private fun handleAssistantOpenIntent(intent: Intent?) {

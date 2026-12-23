@@ -72,14 +72,20 @@
     - Hardened `build_releases.ps1` (`-ApkOnly` / `-AabOnly`) and `publish_nightly.ps1` (`dev` branch push, GitHub Nightly Prereleases, Google Play Internal Testing upload).
  - [ ] **Ephemeral Context**
     - Implementing a "Short-Term Memory" buffer for heavy data (files/logs) that doesn't pollute the long-term chat history.
- - [x] **Remote MCP (Streamable HTTP) & On-Device Sub-Agent Pipeline** `1.10.0`
-    - Streamable HTTP (`2025-03-26`) remote MCP client, 3-stage Orchestrator → Tool Router → Map-Reduce Distiller sub-agent pipeline, lexical auto-routing + `@server` mention autocomplete, 1-shot self-healing argument retry, and PTK-style full-screen Add MCP Server page with filtered presets.
+ - [x] **Remote MCP (Streamable HTTP), OAuth 2.0 / API Key Auth & On-Device Sub-Agent Pipeline** `1.10.0`, `1.10.1`
+    - Streamable HTTP (`2025-03-26`) remote MCP client with flexible auth (`None`, `Bearer`, `API Key` in Header/Query Params, and `OAuth 2.0` PKCE browser sign-in with RFC 9728/8414/7591 + Home Assistant auto-discovery & token refresh), 3-stage Orchestrator → Tool Router → Map-Reduce Distiller sub-agent pipeline, lexical auto-routing + `@server` mention autocomplete, 1-shot self-healing argument retry, and PTK-style Add/Edit MCP Server page with filtered presets.
  - [x] **Floating Chat Bubbles (`BubbleMetadata`)** `1.10.0`
     - Play-Store-safe Android Notification Bubbles (`MessagingStyle` + `ShortcutInfo` + shared `FlutterEngineCache`) rendering the real `ChatPage(isBubble: true)` over other apps with full MCP, `@mentions`, thinking blocks, and foreground AICore eligibility.
  - [ ] **Curated MCP Server Directory & Setup Presets** *(Planned `1.11.0`)*
     - PTK-style curated catalog of verified remote MCP servers surfaced both during onboarding/setup ("you can try these") and in the Add MCP Server screen, automatically hiding servers already added.
  - [ ] **In-Character PAIOS → Cloud Gemini Handoff Composer** *(Planned `1.11.0`)*
     - Instead of forwarding a static prompt template, let on-device Gemini Nano (via a lightweight `escalate_to_cloud` tool or on-tap composer) draft a playful, in-character handoff note to Cloud Gemini (*"Hey Gemini, I'm PAIOS running on-device — I hit my limit on this one, here's the exact context and what the user needs..."*) so escalating feels like PAIOS calling in its big brother.
+ - [x] **Extensions UI: `paios_mcp` Virtual Host Filter** `1.10.1`
+    - Filtered virtual `paios_mcp` out of **Connected Extensions** since Remote MCP servers are managed directly in their own dedicated section.
+ - [x] **Chat Bubble Action Row: Tap-to-Reveal Sparkle** `1.10.1`
+    - Kept the subtle Cloud Gemini sparkle icon hidden by default under AI messages and revealed it on message tap (alongside timestamps); still evaluating whether the TTS voiceover button should follow suit.
+ - [x] **Web UI: Fix "I know a guy…" Cloud Gemini Handoff & Split-Pane SnackBars** `1.10.1`
+    - Preserved browser user-gesture launch, added a selectable copy dialog fallback for non-HTTPS LAN HTTP origins, and isolated split-pane `ScaffoldMessenger` instances.
 
 ## Phase 3 `Model-agnosticizm` 1/4
  - [ ] **Custom models**

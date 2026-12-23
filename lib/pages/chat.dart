@@ -1153,38 +1153,12 @@ class ChatPageState extends State<ChatPage> {
                                                     if (!context.mounted) {
                                                       return;
                                                     }
-                                                    if (outcome == 'web') {
-                                                      ScaffoldMessenger.of(
-                                                              context)
-                                                          .showSnackBar(
-                                                        SnackBar(
-                                                          content: Text(
-                                                            engine.dict.value(
-                                                              "handoff_web_copied",
-                                                            ),
-                                                          ),
-                                                          behavior:
-                                                              SnackBarBehavior
-                                                                  .floating,
-                                                        ),
-                                                      );
-                                                    } else if (outcome ==
-                                                        'failed') {
-                                                      ScaffoldMessenger.of(
-                                                              context)
-                                                          .showSnackBar(
-                                                        SnackBar(
-                                                          content: Text(
-                                                            engine.dict.value(
-                                                              "handoff_failed",
-                                                            ),
-                                                          ),
-                                                          behavior:
-                                                              SnackBarBehavior
-                                                                  .floating,
-                                                        ),
-                                                      );
-                                                    }
+                                                    await handleGeminiHandoffOutcome(
+                                                      context: context,
+                                                      dict: engine.dict,
+                                                      outcome: outcome,
+                                                      payload: payload,
+                                                    );
                                                   },
                                                 ),
                                               if (aiCoreUnavailable &&

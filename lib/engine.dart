@@ -236,7 +236,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     isModuleEnabled: isExtensionEnabled,
     searxngInstanceUrlProvider: () => searxngInstanceUrl,
   );
-  final McpClientService _mcpClient = McpClientService();
+  late final McpClientService _mcpClient = McpClientService(
+    onServerUpdated: _handleMcpServerUpdated,
+  );
   late final McpSubagentPipeline _mcpPipeline =
       McpSubagentPipeline(_mcpClient);
   List<McpServerConfig> _mcpServers = <McpServerConfig>[];
@@ -980,7 +982,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       return internalMod.defaultEnabled;
     }
     final canon = canonicalExtensionId(appPackage);
-    if (canon == _selfPackageId) return true;
+    if (canon == _selfPackageId || canon == 'paios_mcp') return true;
     if (!Hive.isBoxOpen('paios_storage')) return false;
     final box = Hive.box('paios_storage');
     final key = 'mesh_extension_${canon}_enabled';
@@ -3023,6 +3025,18 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     } catch (_) {}
   }
 
+  Future<void> _handleMcpServerUpdated(McpServerConfig updated) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == updated.id);
+    if (idx == -1) return;
+    final next = List<McpServerConfig>.from(_mcpServers);
+    next[idx] = updated;
+    _mcpServers = next;
+    await _saveMcpServersToHive();
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   @override
   List<({String id, String name, String description})>
       get enabledMcpMentionTargets => _mcpServers
@@ -3302,34 +3316,61 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     }
   }
 
+  static String? _trimOrNull(String? value) {
+    final trimmed = value?.trim();
+    return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
   /// Adds a remote MCP server, discovers its tools, summarizes its capabilities,
   /// persists it to Hive, and registers its single orchestrator tool.
   Future<McpServerConfig> addMcpServer({
     required String url,
     String? name,
     String? bearerToken,
+    McpAuthType? authType,
+    String? apiKeyName,
+    String? apiKeyValue,
+    McpApiKeyLocation apiKeyLocation = McpApiKeyLocation.header,
+    String? oauthClientId,
+    String? oauthClientSecret,
+    String? oauthAuthorizationEndpoint,
+    String? oauthTokenEndpoint,
+    String? oauthScope,
+    String? oauthAccessToken,
+    String? oauthRefreshToken,
+    DateTime? oauthTokenExpiresAt,
   }) async {
     final normalizedUrl = _normalizeMcpServerUrl(url);
-    final trimmedName = name?.trim();
-    final trimmedToken = bearerToken?.trim();
+    final trimmedName = _trimOrNull(name);
+    final trimmedToken = _trimOrNull(bearerToken);
+    final effectiveAuthType = authType ??
+        (trimmedToken != null ? McpAuthType.bearer : McpAuthType.none);
     final id = _deriveUniqueMcpServerId(name: trimmedName, url: normalizedUrl);
-    final initialName = (trimmedName != null && trimmedName.isNotEmpty)
-        ? trimmedName
-        : (Uri.tryParse(normalizedUrl)?.host ?? id);
+    final initialName = trimmedName ?? (Uri.tryParse(normalizedUrl)?.host ?? id);
 
     final draft = McpServerConfig(
       id: id,
       name: initialName,
       url: normalizedUrl,
-      bearerToken:
-          (trimmedToken != null && trimmedToken.isNotEmpty) ? trimmedToken : null,
+      authType: effectiveAuthType,
+      bearerToken: trimmedToken,
+      apiKeyName: _trimOrNull(apiKeyName),
+      apiKeyValue: _trimOrNull(apiKeyValue),
+      apiKeyLocation: apiKeyLocation,
+      oauthClientId: _trimOrNull(oauthClientId),
+      oauthClientSecret: _trimOrNull(oauthClientSecret),
+      oauthAuthorizationEndpoint: _trimOrNull(oauthAuthorizationEndpoint),
+      oauthTokenEndpoint: _trimOrNull(oauthTokenEndpoint),
+      oauthScope: _trimOrNull(oauthScope),
+      oauthAccessToken: _trimOrNull(oauthAccessToken),
+      oauthRefreshToken: _trimOrNull(oauthRefreshToken),
+      oauthTokenExpiresAt: oauthTokenExpiresAt,
       enabled: true,
     );
 
     final discovered = await _mcpClient.discoverServer(draft);
-    final resolvedName = (trimmedName != null && trimmedName.isNotEmpty)
-        ? trimmedName
-        : (discovered.init.serverName.trim().isNotEmpty
+    final resolvedName = trimmedName ??
+        (discovered.init.serverName.trim().isNotEmpty
             ? discovered.init.serverName.trim()
             : initialName);
 
@@ -3354,6 +3395,84 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     return saved;
   }
 
+  /// Updates an existing MCP server by `id`, persists it to Hive, optionally
+  /// re-discovers tools and regenerates its capability summary, and syncs tool
+  /// registrations.
+  Future<McpServerConfig> updateMcpServer(
+    McpServerConfig updated, {
+    bool rediscover = true,
+  }) async {
+    final idx = _mcpServers.indexWhere((s) => s.id == updated.id);
+    if (idx == -1) {
+      throw StateError('MCP server "${updated.id}" not found.');
+    }
+
+    final previous = _mcpServers[idx];
+    final normalizedUrl = _normalizeMcpServerUrl(updated.url);
+    final candidate = updated.copyWith(url: normalizedUrl);
+
+    if (!rediscover) {
+      final next = List<McpServerConfig>.from(_mcpServers);
+      next[idx] = candidate;
+      _mcpServers = next;
+      await _saveMcpServersToHive();
+      _syncMcpToolRegistrations();
+      notifyListeners();
+      return candidate;
+    }
+
+    final staged = List<McpServerConfig>.from(_mcpServers);
+    staged[idx] = candidate;
+    _mcpServers = staged;
+
+    try {
+      final discovered = await _mcpClient.discoverServer(candidate);
+      final latestIdx = _mcpServers.indexWhere((s) => s.id == candidate.id);
+      final latest = latestIdx != -1 ? _mcpServers[latestIdx] : candidate;
+      final resolvedName = latest.name.trim().isNotEmpty
+          ? latest.name.trim()
+          : (discovered.init.serverName.trim().isNotEmpty
+              ? discovered.init.serverName.trim()
+              : latest.id);
+
+      var populated = latest.copyWith(
+        name: resolvedName,
+        tools: discovered.tools,
+        lastSyncedAt: DateTime.now(),
+        clearLastError: true,
+      );
+
+      final summary = await _mcpPipeline.summarizeServerCapabilities(
+        populated,
+        serverInstructions: discovered.init.instructions,
+        runModel:
+            _canRunIsolatedSubagentModel ? runIsolatedSubagentPrompt : null,
+      );
+      populated = populated.copyWith(description: summary);
+
+      final next = List<McpServerConfig>.from(_mcpServers);
+      final targetIdx = next.indexWhere((s) => s.id == candidate.id);
+      if (targetIdx != -1) {
+        next[targetIdx] = populated;
+      } else {
+        next.add(populated);
+      }
+      _mcpServers = next;
+      await _saveMcpServersToHive();
+      _syncMcpToolRegistrations();
+      notifyListeners();
+      return populated;
+    } catch (_) {
+      final rollback = List<McpServerConfig>.from(_mcpServers);
+      final targetIdx = rollback.indexWhere((s) => s.id == previous.id);
+      if (targetIdx != -1) {
+        rollback[targetIdx] = previous;
+        _mcpServers = rollback;
+      }
+      rethrow;
+    }
+  }
+
   /// Re-discovers tools on an existing MCP server while preserving per-tool
   /// `enabled` flags, updating `lastSyncedAt` / `lastError` and empty description.
   Future<McpServerConfig> refreshMcpServer(String serverId) async {
@@ -3364,12 +3483,14 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final existing = _mcpServers[idx];
     try {
       final discovered = await _mcpClient.discoverServer(existing);
-      var updated = existing.copyWith(
-        name: existing.name.trim().isNotEmpty
-            ? existing.name
+      final latestIdx = _mcpServers.indexWhere((s) => s.id == serverId);
+      final latest = latestIdx != -1 ? _mcpServers[latestIdx] : existing;
+      var updated = latest.copyWith(
+        name: latest.name.trim().isNotEmpty
+            ? latest.name
             : (discovered.init.serverName.trim().isNotEmpty
                 ? discovered.init.serverName.trim()
-                : existing.id),
+                : latest.id),
         tools: discovered.tools,
         lastSyncedAt: DateTime.now(),
         clearLastError: true,
@@ -3384,16 +3505,23 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         updated = updated.copyWith(description: summary);
       }
       final next = List<McpServerConfig>.from(_mcpServers);
-      next[idx] = updated;
+      final targetIdx = next.indexWhere((s) => s.id == serverId);
+      if (targetIdx != -1) {
+        next[targetIdx] = updated;
+      }
       _mcpServers = next;
       await _saveMcpServersToHive();
       _syncMcpToolRegistrations();
       notifyListeners();
       return updated;
     } catch (e) {
-      final failed = existing.copyWith(lastError: e.toString());
+      final latestIdx = _mcpServers.indexWhere((s) => s.id == serverId);
+      final latest = latestIdx != -1 ? _mcpServers[latestIdx] : existing;
+      final failed = latest.copyWith(lastError: e.toString());
       final next = List<McpServerConfig>.from(_mcpServers);
-      next[idx] = failed;
+      if (latestIdx != -1) {
+        next[latestIdx] = failed;
+      }
       _mcpServers = next;
       await _saveMcpServersToHive();
       _syncMcpToolRegistrations();
