@@ -109,6 +109,8 @@
     - Allow the AI to use scripts to interact with other devices and use better tools like smart home integration
  - [ ] **Extensions "market"**
     - Create a way for users to create extensions and publish them for other users to use
+ - [ ] **`m3x_mesh` ↔ Android `AppFunctions` Optional Bridge**
+    - Add an opt-in Android Jetpack `androidx.appfunctions` bridge to `m3x_mesh` so third-party developers and Puzzak apps can build once for `m3x_mesh` and optionally expose safe actions to Android 16/17+ system Automation / AppFunctions as well.
  - [ ] **Voice chat**
     - Real-time, low-latency voice interaction (running locally). Possibly, ability to join chats on social media apps or act on behalf of user
  - [ ] **And much, much more**
