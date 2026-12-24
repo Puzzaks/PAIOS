@@ -11,8 +11,8 @@ This document is the **single source of ground truth** for Google ML Kit GenAI o
 
 | Component | Official Maven Artifact Coordinate | Primary Responsibility |
 | :--- | :--- | :--- |
-| **Prompt Client SDK** | `com.google.mlkit:genai-prompt:1.0.0-beta4` | Direct Model Access, `Generation.getClient()`, status checks, unary/streaming inference |
-| **Schema & Tools** | `com.google.mlkit:genai-schema:1.0.0-beta4` | `FunctionDeclaration`, `FunctionSchema`, `Schema.object()`, JSON Schema constraints |
+| **Prompt Client SDK** | `com.google.mlkit:genai-prompt:1.0.0-beta5` | Direct Model Access, `Generation.getClient()`, status checks, unary/streaming inference |
+| **Schema & Tools** | `com.google.mlkit:genai-schema:1.0.0-beta5` | `FunctionDeclaration`, `FunctionSchema`, `Schema.object()`, JSON Schema constraints |
 | **App Functions** | `androidx.appfunctions:appfunctions:1.0.0-alpha01` | `@AppFunctionDeclaration`, `@AppFunctionSerializable` for system agent tool integration |
 | **AICore System Daemon** | `com.google.android.aicore` | Privileged Android Mainline system daemon managing model weights and NPU execution |
 
@@ -30,11 +30,12 @@ This document is the **single source of ground truth** for Google ML Kit GenAI o
 | **MediaTek Dimensity 9300+** | NeuroPilot APU | Android 15 (API 35) | Early Access Program |
 
 ### Hard System Invariants:
-1. **Memory Budget**: Minimum 8 GB physical RAM. (12 GB+ required for interleaved multimodal inference).
-2. **Context Window Limit**: Exactly 4,096 tokens on Gemini Nano V1–V3 (expanding up to 8,192 tokens on Gemini Nano V4+).
-3. **Hardware Context Overflow (`-100` / `CONTEXT_OVERFLOW`)**: Occurs if prompt tokens + max output tokens exceed 4,096. Client must implement sliding context pruning.
-4. **Model Busy (`-101` / `MODEL_BUSY`)**: NPU is processing a higher-priority task. Client must backoff with 150ms–500ms exponential jitter.
-5. **Native Watchdog Limit**: Continuous generation terminates after 25 seconds of continuous NPU execution.
+1. **App SDK vs. AICore OS Floor**: `android/app/build.gradle.kts` sets `minSdk = 33` (Android 13+) and `targetSdk = 36`; on-device Gemini Nano / AICore execution requires Android 14+ (API 34+) per device/OEM support in the matrix above.
+2. **Memory Budget**: Minimum 8 GB physical RAM. (12 GB+ required for interleaved multimodal inference).
+3. **Context Window Limit**: Exactly 4,096 tokens on Gemini Nano V1–V3 (expanding up to 8,192 tokens on Gemini Nano V4+).
+4. **Hardware Context Overflow (`-100` / `CONTEXT_OVERFLOW`)**: Occurs if prompt tokens + max output tokens exceed 4,096. Client must implement sliding context pruning.
+5. **Model Busy (`9` / `BUSY`) vs. Incompatible (`-101` / `AICORE_INCOMPATIBLE`)**: In `genai-prompt:1.0.0-beta5`, `ErrorCode.BUSY (9)` indicates NPU contention (backoff with 150ms–500ms exponential jitter), whereas `-101` indicates `AICORE_INCOMPATIBLE`.
+6. **Native Watchdog Limit**: Continuous generation terminates after 25 seconds of continuous NPU execution.
 
 ---
 

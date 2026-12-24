@@ -5,7 +5,8 @@
     "package": "page.puzzak.ptk",
     "icon": "dns_rounded",
     "status": "Available",
-    "url": "https://play.google.com/store/apps/details?id=page.puzzak.ptk"
+    "url": "https://play.google.com/store/apps/details?id=page.puzzak.ptk",
+    "githubUrl": "https://github.com/Puzzaks/PTK/releases/latest"
   },
   {
     "name": "Alerts",
@@ -13,7 +14,8 @@
     "package": "page.puzzak.alerts",
     "icon": "alert",
     "status": "Available",
-    "url": "https://play.google.com/store/apps/details?id=page.puzzak.alerts"
+    "url": "https://play.google.com/store/apps/details?id=page.puzzak.alerts",
+    "githubUrl": "https://github.com/Puzzaks/alerts/releases/latest"
   },
   {
     "id": "paios_voice_extension",
@@ -23,6 +25,7 @@
     "packageName": "page.puzzak.speech",
     "icon": "record_voice_over_rounded",
     "status": "Available",
-    "url": "https://github.com/Puzzaks/PAIOS/wiki/M3x-Mesh-and-Extensions"
+    "url": "https://play.google.com/store/apps/details?id=page.puzzak.speech",
+    "githubUrl": "https://github.com/Puzzaks/speech/releases/latest"
   }
 ]

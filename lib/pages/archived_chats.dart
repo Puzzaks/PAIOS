@@ -97,20 +97,25 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                   CardContents.tap(
                     title: engine.dict.value("chat_settings"),
                     subtitle: engine.dict.value("change_name"),
-                    action: () {
+                    action: () async {
                       Navigator.pop(sheetContext);
-                      engine.currentChat = key;
-                      engine.context = jsonDecode(chat["history"] ?? "[]");
-                      engine.contextSize =
-                          int.tryParse(chat["tokens"]?.toString() ?? "0") ?? 0;
+                      if (engine.isBusy) {
+                        await showAppToast(
+                          engine.dict.value("still_generating"),
+                          context: this.context,
+                        );
+                        return;
+                      }
+                      await engine.selectChat(key);
+                      if (!mounted) return;
                       showModalBottomSheet<void>(
-                        context: context,
+                        context: this.context,
                         barrierLabel: chat["name"],
                         isScrollControlled: false,
                         enableDrag: true,
                         useSafeArea: true,
                         showDragHandle: true,
-                        builder: (_) => const ChatSettingsPage(),
+                        builder: (_) => ChatSettingsPage(chatId: key),
                       );
                     },
                   ),
@@ -125,6 +130,13 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                     },
                     longAction: () async {
                       Navigator.pop(sheetContext);
+                      if (engine.isBusy && engine.currentChat == key) {
+                        await showAppToast(
+                          engine.dict.value("still_generating"),
+                          context: this.context,
+                        );
+                        return;
+                      }
                       await engine.chatData.deleteChat(key);
                       if (!mounted) return;
                       await showAppToast(
@@ -224,7 +236,16 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                 subtitle:
                     "${engine.dict.value("updated")} ${formatTimeAgo(chat["updated"], engine.dict)}, ${engine.dict.value("messages")}: ${_chatMessageCount(chat)}",
                 action: () async {
-                  await engine.selectChat(key);
+                  if (engine.isBusy && engine.currentChat != key) {
+                    await showAppToast(
+                      engine.dict.value("still_generating"),
+                      context: context,
+                    );
+                    return;
+                  }
+                  if (engine.currentChat != key) {
+                    await engine.selectChat(key);
+                  }
                   if (!context.mounted) return;
                   Navigator.push(
                     context,

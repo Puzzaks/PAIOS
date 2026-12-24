@@ -13,7 +13,7 @@ class _RecordedToolCall {
 }
 
 class _FakeMcpClientService extends McpClientService {
-  final Future<String> Function(
+  final Future<({String text, bool isError})> Function(
     String toolName,
     Map<String, dynamic> arguments,
   ) onCallTool;
@@ -23,11 +23,12 @@ class _FakeMcpClientService extends McpClientService {
   _FakeMcpClientService({required this.onCallTool});
 
   @override
-  Future<String> callTool(
+  Future<McpToolCallResult> callToolDetailed(
     McpServerConfig server, {
     required String toolName,
     required Map<String, dynamic> arguments,
     String? sessionId,
+    bool closeSessionOnComplete = true,
   }) async {
     calls.add(
       _RecordedToolCall(
@@ -35,7 +36,29 @@ class _FakeMcpClientService extends McpClientService {
         arguments: Map<String, dynamic>.from(arguments),
       ),
     );
-    return onCallTool(toolName, arguments);
+    final res = await onCallTool(toolName, arguments);
+    return McpToolCallResult(
+      text: res.text,
+      isError: res.isError,
+      updatedServer: server,
+      sessionId: sessionId,
+    );
+  }
+
+  @override
+  Future<String> callTool(
+    McpServerConfig server, {
+    required String toolName,
+    required Map<String, dynamic> arguments,
+    String? sessionId,
+  }) async {
+    final res = await callToolDetailed(
+      server,
+      toolName: toolName,
+      arguments: arguments,
+      sessionId: sessionId,
+    );
+    return res.text;
   }
 }
 
@@ -128,12 +151,22 @@ void main() {
       final client = _FakeMcpClientService(
         onCallTool: (toolName, args) async {
           if (args['repoName'] == 'PAIOS by Puzzak') {
-            return 'Invalid repoName format: "PAIOS by Puzzak". Expected format is "owner/repo", e.g. "facebook/react".';
+            return (
+              text:
+                  'Invalid repoName format: "PAIOS by Puzzak". Expected format is "owner/repo", e.g. "facebook/react".',
+              isError: true,
+            );
           }
           if (args['repoName'] == 'Puzzaks/PAIOS') {
-            return 'PAIOS is an on-device local AI Flutter app by Puzzak.';
+            return (
+              text: 'PAIOS is an on-device local AI Flutter app by Puzzak.',
+              isError: false,
+            );
           }
-          return 'Unexpected repoName: ${args['repoName']}';
+          return (
+            text: 'Unexpected repoName: ${args['repoName']}',
+            isError: true,
+          );
         },
       );
       addTearDown(client.dispose);
@@ -199,7 +232,10 @@ void main() {
           'Invalid repoName format: "PAIOS by Puzzak". Expected format is "owner/repo", e.g. "facebook/react".';
 
       final client = _FakeMcpClientService(
-        onCallTool: (toolName, args) async => formatError,
+        onCallTool: (toolName, args) async => (
+          text: formatError,
+          isError: true,
+        ),
       );
       addTearDown(client.dispose);
 
@@ -232,7 +268,10 @@ void main() {
           'Invalid repoName format: "PAIOS by Puzzak". Expected format is "owner/repo".';
 
       final client = _FakeMcpClientService(
-        onCallTool: (toolName, args) async => formatError,
+        onCallTool: (toolName, args) async => (
+          text: formatError,
+          isError: true,
+        ),
       );
       addTearDown(client.dispose);
 
@@ -264,7 +303,10 @@ void main() {
           'Invalid repoName format: bad value. Expected format is "owner/repo".';
 
       final client = _FakeMcpClientService(
-        onCallTool: (toolName, args) async => formatError,
+        onCallTool: (toolName, args) async => (
+          text: formatError,
+          isError: true,
+        ),
       );
       addTearDown(client.dispose);
 

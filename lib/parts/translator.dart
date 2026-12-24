@@ -24,6 +24,8 @@ class Dictionary {
   String path = "";
   String url = "";
   static const Duration _httpTimeout = Duration(seconds: 5);
+  Future<void> Function(String, String, String)? _lastLog;
+  VoidCallback? _lastOnUpdated;
 
   @visibleForTesting
   http.Client? customHttpClient;
@@ -371,13 +373,17 @@ class Dictionary {
   /// 2. When [deferInactiveLanguages] is `true`, loads the active [locale],
   ///    `'en'` (and `'zh'` when `locale == 'zh-Hans'`) immediately, deferring
   ///    inactive bundled languages to the background.
-  /// 3. Silently upgrades translations from GitHub in the background and invokes
-  ///    [onUpdated] once downloaded.
+  /// 3. When online resource auto-sync is explicitly enabled ([autoSync] or
+  ///    Hive `"autoSyncOnlineResources"`), silently upgrades translations from
+  ///    GitHub in the background and invokes [onUpdated] once downloaded.
   Future<void> setup({
     Future<void> Function(String, String, String)? log,
     VoidCallback? onUpdated,
     bool deferInactiveLanguages = false,
+    bool? autoSync,
   }) async {
+    _lastLog = log;
+    _lastOnUpdated = onUpdated;
     final Box<dynamic>? box =
         Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
 
@@ -456,8 +462,13 @@ class Dictionary {
       unawaited(_loadDeferredLanguages(toDefer, box, onUpdated));
     }
 
-    // 3. Fire non-blocking background GitHub refresh so app startup never blocks on HTTP
-    if ((!kDebugMode || allowRemoteInDebug) && url.isNotEmpty && box != null) {
+    // 3. Fire opt-in non-blocking background GitHub refresh so app startup never blocks on HTTP
+    final bool shouldAutoSync = autoSync ??
+        (box?.get("autoSyncOnlineResources", defaultValue: false) == true);
+    if (shouldAutoSync &&
+        (!kDebugMode || allowRemoteInDebug) &&
+        url.isNotEmpty &&
+        box != null) {
       unawaited(
         _refreshFromRemoteInBackground(
           box: box,
@@ -468,16 +479,37 @@ class Dictionary {
     }
   }
 
+  /// Manually syncs translations from GitHub when triggered by the user
+  /// (e.g. via the "Sync Now" action in Settings).
+  Future<bool> syncNow({
+    Future<void> Function(String, String, String)? log,
+    VoidCallback? onUpdated,
+  }) async {
+    if (url.isEmpty) return false;
+    final Box<dynamic>? box =
+        Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
+    return _refreshFromRemoteInBackground(
+      box: box,
+      log: log ?? _lastLog,
+      onUpdated: onUpdated ?? _lastOnUpdated,
+    );
+  }
+
   @visibleForTesting
   Future<void> refreshFromRemoteForTest({
     required Box<dynamic> box,
     Future<void> Function(String, String, String)? log,
     VoidCallback? onUpdated,
-  }) =>
-      _refreshFromRemoteInBackground(box: box, log: log, onUpdated: onUpdated);
+  }) async {
+    await _refreshFromRemoteInBackground(
+      box: box,
+      log: log,
+      onUpdated: onUpdated,
+    );
+  }
 
-  Future<void> _refreshFromRemoteInBackground({
-    required Box<dynamic> box,
+  Future<bool> _refreshFromRemoteInBackground({
+    required Box<dynamic>? box,
     Future<void> Function(String, String, String)? log,
     VoidCallback? onUpdated,
   }) async {
@@ -513,8 +545,8 @@ class Dictionary {
             }
           }
           languages = mergedRemoteLangs;
-          await box.put("cached_languages_json", jsonEncode(mergedRemoteLangs));
-          if (!box.containsKey("language")) {
+          await box?.put("cached_languages_json", jsonEncode(mergedRemoteLangs));
+          if (box == null || !box.containsKey("language")) {
             await decideLanguage();
           }
 
@@ -553,7 +585,7 @@ class Dictionary {
                       current[key] = safeVal;
                     });
                     dictionary[langId] = current;
-                    await box.put(
+                    await box?.put(
                       "cached_dict_$langId",
                       jsonEncode(sanitizedRemote),
                     );
@@ -573,13 +605,16 @@ class Dictionary {
             }
             onUpdated?.call();
           }
+          return true;
         }
       }
+      return false;
     } catch (e) {
       if (log != null) {
         await log("dict", "info",
             "Offline or timeout during background dictionary check; using cached/bundled strings ($e)");
       }
+      return false;
     }
   }
 

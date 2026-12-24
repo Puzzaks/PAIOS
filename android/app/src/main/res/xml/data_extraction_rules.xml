@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Always exclude secure storage, Keystore-backed prefs, MCP secrets, caches, and no_backup data -->
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="sharedpref" path="paios_mcp_secrets.xml" />
+        <exclude domain="sharedpref" path="androidx.security.crypto.EncryptedSharedPreferences.xml" />
+        <exclude domain="root" path="cache" />
+        <exclude domain="root" path="code_cache" />
+        <exclude domain="root" path="no_backup" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Always exclude secure storage, Keystore-backed prefs, MCP secrets, caches, and no_backup data -->
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="sharedpref" path="paios_mcp_secrets.xml" />
+        <exclude domain="sharedpref" path="androidx.security.crypto.EncryptedSharedPreferences.xml" />
+        <exclude domain="root" path="cache" />
+        <exclude domain="root" path="code_cache" />
+        <exclude domain="root" path="no_backup" />
+    </device-transfer>
+</data-extraction-rules>

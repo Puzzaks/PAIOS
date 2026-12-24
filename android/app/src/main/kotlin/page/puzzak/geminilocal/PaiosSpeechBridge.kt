@@ -695,10 +695,16 @@ object PaiosSpeechBridge {
             )
             val effectivePreferOffline = isLocaleOffline(effectiveLocale, cachedOfflineSttTags)
 
-            // Prefer canonical SYSTEM_DEFAULT (no explicit ComponentName) FIRST on Android 17+,
-            // falling back to explicit SYSTEM_SERVICE (e.g. com.google.android.tts / GSA)
-            // and ON_DEVICE on error or 2500ms ready-timeout.
+            // Honor PAIOS's offline-first privacy guarantee by trying ON_DEVICE first when
+            // available, falling back automatically to SYSTEM_DEFAULT -> SYSTEM_SERVICE on
+            // creation error, retryable recognition error, or 2500ms ready-timeout (preserving
+            // Android 17+ compatibility).
             val backends = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(appCtx)
+                ) {
+                    add(RecognizerBackend.ON_DEVICE)
+                }
                 if (!isDefaultRecognizerSelf(appCtx) &&
                     SpeechRecognizer.isRecognitionAvailable(appCtx)
                 ) {
@@ -706,11 +712,6 @@ object PaiosSpeechBridge {
                 }
                 if (resolveSystemRecognitionService(appCtx) != null) {
                     add(RecognizerBackend.SYSTEM_SERVICE)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    SpeechRecognizer.isOnDeviceRecognitionAvailable(appCtx)
-                ) {
-                    add(RecognizerBackend.ON_DEVICE)
                 }
             }
 
@@ -862,7 +863,12 @@ object PaiosSpeechBridge {
                         (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
                             error == SpeechRecognizer.ERROR_CLIENT ||
                             error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
-                            error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED)
+                            error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                            (backend == RecognizerBackend.ON_DEVICE &&
+                                (error == SpeechRecognizer.ERROR_SERVER ||
+                                    error == SpeechRecognizer.ERROR_NETWORK ||
+                                    error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                                    error == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)))
                     if (isRetryableFailure) {
                         advanceToNextBackend("error=$error (${mapRecognitionError(error)})")
                         return

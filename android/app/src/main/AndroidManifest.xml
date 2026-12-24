@@ -11,7 +11,11 @@
     <application
         android:label="PAIOS"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="true"
+        android:backupAgent=".PaiosBackupAgent"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules">
         <!-- Note: Google AICore is a system application service (declared under <queries> below),
              NOT an OS shared library (<uses-library>). Forcing <uses-library android:name="com.google.android.aicore" />
              causes Android PackageManager to fail package installation with INSTALL_FAILED_MISSING_SHARED_LIBRARY.
@@ -38,6 +42,12 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="paios" android:host="oauth"/>
+            </intent-filter>
         </activity>
         <activity
             android:name=".MeshOverlayActivity"
@@ -46,6 +56,7 @@
             android:taskAffinity="page.puzzak.paios.overlay"
             android:excludeFromRecents="true"
             android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
@@ -105,7 +116,7 @@
             android:name="flutterEmbedding"
             android:value="2" />
         <meta-data
-            android:name="google_analytics_collection_enabled"
+            android:name="firebase_analytics_collection_enabled"
             android:value="false" />
         <meta-data
             android:name="firebase_crashlytics_collection_enabled"
@@ -149,6 +160,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
         </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>

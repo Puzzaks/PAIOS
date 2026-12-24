@@ -201,7 +201,8 @@ class CloudHandoffService {
   /// share sheet or web) or copies it to the clipboard and opens Gemini on the
   /// web for other platforms.
   ///
-  /// Returns `'gemini'`, `'chooser'`, `'web'`, or `'failed'`.
+  /// Returns `'gemini'`, `'chooser'`, `'web'`, `'web_no_clipboard'`, or
+  /// `'failed'`.
   static Future<String> handoffToGemini({required String payload}) async {
     final String trimmed = payload.trim();
     if (trimmed.isEmpty) return 'failed';
@@ -236,14 +237,53 @@ class CloudHandoffService {
     return _handoffViaWeb(trimmed);
   }
 
+  /// Opens Google Gemini on the web in an external browser/tab.
+  static Future<bool> openGeminiWeb() async {
+    try {
+      return await launchUrl(
+        _geminiWebUri,
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<String> _handoffViaWeb(String text) async {
+    // Initiate launchUrl synchronously before any await so web browsers
+    // preserve the user activation gesture and do not popup-block Gemini.
+    Future<bool> launchFuture;
+    try {
+      launchFuture = launchUrl(
+        _geminiWebUri,
+        mode: LaunchMode.externalApplication,
+      ).catchError((_) => false);
+    } catch (_) {
+      launchFuture = Future<bool>.value(false);
+    }
+
+    bool copied = false;
     try {
       await Clipboard.setData(ClipboardData(text: text));
-      await launchUrl(_geminiWebUri, mode: LaunchMode.externalApplication);
-      return 'web';
+      copied = true;
     } catch (_) {
-      return 'failed';
+      copied = false;
     }
+
+    bool launched = false;
+    try {
+      launched = await launchFuture;
+    } catch (_) {
+      launched = false;
+    }
+
+    if (copied) {
+      return 'web';
+    }
+    if (launched) {
+      return 'web_no_clipboard';
+    }
+    return 'failed';
   }
 
   static bool _isRawToolJson(String text) {

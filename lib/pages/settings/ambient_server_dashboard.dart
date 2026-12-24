@@ -29,33 +29,34 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
   static const MethodChannel _serverChannel =
       MethodChannel('page.puzzak.paios/server');
 
-  static const List<String> _weekdays = <String>[
-    'Monday',
-    'Tuesday',
-    'Wednesday',
-    'Thursday',
-    'Friday',
-    'Saturday',
-    'Sunday',
+  static const List<String> _weekdayKeys = <String>[
+    'ambient_weekday_1',
+    'ambient_weekday_2',
+    'ambient_weekday_3',
+    'ambient_weekday_4',
+    'ambient_weekday_5',
+    'ambient_weekday_6',
+    'ambient_weekday_7',
   ];
 
-  static const List<String> _months = <String>[
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
+  static const List<String> _monthKeys = <String>[
+    'ambient_month_1',
+    'ambient_month_2',
+    'ambient_month_3',
+    'ambient_month_4',
+    'ambient_month_5',
+    'ambient_month_6',
+    'ambient_month_7',
+    'ambient_month_8',
+    'ambient_month_9',
+    'ambient_month_10',
+    'ambient_month_11',
+    'ambient_month_12',
   ];
 
   AIEngine? _engine;
   bool _dimmed = false;
+  bool _isPulsing = false;
   DateTime _now = DateTime.now();
   Timer? _clockTimer;
   late final AnimationController _pulseController;
@@ -84,7 +85,7 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 950),
-    )..repeat(reverse: true);
+    );
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final now = DateTime.now();
       if (mounted &&
@@ -137,10 +138,35 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
   String _formattedClock(DateTime dt) =>
       '${_twoDigits(dt.hour)}:${_twoDigits(dt.minute)}';
 
-  String _formattedDate(DateTime dt) {
-    final weekday = _weekdays[(dt.weekday - 1).clamp(0, 6)];
-    final month = _months[(dt.month - 1).clamp(0, 11)];
-    return '$weekday, $month ${dt.day}, ${dt.year}';
+  void _syncPulseAnimation(bool shouldPulse) {
+    if (_isPulsing == shouldPulse) return;
+    _isPulsing = shouldPulse;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_isPulsing) {
+        if (!_pulseController.isAnimating) {
+          _pulseController.repeat(reverse: true);
+        }
+      } else {
+        if (_pulseController.isAnimating) {
+          _pulseController.stop();
+        }
+        if (_pulseController.value != 0.0) {
+          _pulseController.reset();
+        }
+      }
+    });
+  }
+
+  String _formattedDate(DateTime dt, AIEngine engine) {
+    final weekday = engine.dict.value(_weekdayKeys[(dt.weekday - 1).clamp(0, 6)]);
+    final month = engine.dict.value(_monthKeys[(dt.month - 1).clamp(0, 11)]);
+    return engine.dict
+        .value('ambient_date_format')
+        .replaceAll('%weekday%', weekday)
+        .replaceAll('%month%', month)
+        .replaceAll('%day%', '${dt.day}')
+        .replaceAll('%year%', '${dt.year}');
   }
 
   IconData _iconForClientLabel(String label) {
@@ -165,6 +191,7 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
     required bool isRunning,
     required bool isHandling,
     required ColorScheme scheme,
+    required AIEngine engine,
   }) {
     final String label;
     final Color dotColor;
@@ -172,17 +199,17 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
     final Color fgColor;
 
     if (!isRunning) {
-      label = 'Stopped';
+      label = engine.dict.value('local_server_stopped');
       dotColor = Colors.white38;
       bgColor = const Color(0xFF161616);
       fgColor = Colors.white70;
     } else if (isHandling) {
-      label = 'Generating';
+      label = engine.dict.value('local_server_generating');
       dotColor = scheme.tertiary;
       bgColor = scheme.tertiary.withValues(alpha: 0.18);
       fgColor = scheme.tertiary;
     } else {
-      label = 'Serving';
+      label = engine.dict.value('ambient_status_serving');
       dotColor = const Color(0xFF4ADE80);
       bgColor = const Color(0xFF4ADE80).withValues(alpha: 0.16);
       fgColor = const Color(0xFF86EFAC);
@@ -324,6 +351,7 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                 final server = engine.localAiServer;
                 final bool isRunning = engine.localServerRunning;
                 final bool isHandling = server.isHandlingRequest;
+                _syncPulseAnimation(isRunning && isHandling);
                 final String activeModelId = server.activeVariantModelId;
                 final List<LocalServerClientInfo> clients =
                     server.recentClients;
@@ -347,13 +375,15 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                 isRunning: isRunning,
                                 isHandling: isHandling,
                                 scheme: darkScheme,
+                                engine: engine,
                               ),
                               const Spacer(),
                               IconButton(
                                 onPressed: _toggleDimScreen,
                                 tooltip: _dimmed
-                                    ? 'Restore brightness'
-                                    : 'Dim screen',
+                                    ? engine.dict
+                                        .value('ambient_restore_brightness')
+                                    : engine.dict.value('ambient_dim_screen'),
                                 icon: Icon(
                                   _dimmed
                                       ? Icons.brightness_low_rounded
@@ -380,9 +410,9 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                   size: 18,
                                   color: Colors.white70,
                                 ),
-                                label: const Text(
-                                  'Exit',
-                                  style: TextStyle(
+                                label: Text(
+                                  engine.dict.value('ambient_exit'),
+                                  style: const TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -432,7 +462,7 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                       ),
                                       const SizedBox(height: 6),
                                       Text(
-                                        _formattedDate(_now),
+                                        _formattedDate(_now, engine),
                                         style: const TextStyle(
                                           color: Colors.white54,
                                           fontSize: 15,
@@ -512,7 +542,12 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                                   BorderRadius.circular(10),
                                             ),
                                             child: Text(
-                                              'Port :${engine.localServerPort}',
+                                              engine.dict
+                                                  .value('ambient_port_label')
+                                                  .replaceAll(
+                                                    '%port%',
+                                                    '${engine.localServerPort}',
+                                                  ),
                                               style: const TextStyle(
                                                 color: Colors.white70,
                                                 fontFamily: 'monospace',
@@ -562,8 +597,26 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                               child: Text(
                                                 activeClient != null &&
                                                         activeClient.isNotEmpty
-                                                    ? 'Handling $endpoint • $activeClient'
-                                                    : 'Handling $endpoint',
+                                                    ? engine.dict
+                                                        .value(
+                                                          'ambient_handling_client',
+                                                        )
+                                                        .replaceAll(
+                                                          '%endpoint%',
+                                                          endpoint,
+                                                        )
+                                                        .replaceAll(
+                                                          '%client%',
+                                                          activeClient,
+                                                        )
+                                                    : engine.dict
+                                                        .value(
+                                                          'ambient_handling_endpoint',
+                                                        )
+                                                        .replaceAll(
+                                                          '%endpoint%',
+                                                          endpoint,
+                                                        ),
                                                 style: TextStyle(
                                                   color: darkScheme.tertiary,
                                                   fontSize: 14,
@@ -591,8 +644,12 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                             Expanded(
                                               child: Text(
                                                 isRunning
-                                                    ? 'Ready & waiting for incoming requests'
-                                                    : 'Local AI Server is currently stopped',
+                                                    ? engine.dict.value(
+                                                        'ambient_ready_waiting',
+                                                      )
+                                                    : engine.dict.value(
+                                                        'ambient_server_stopped_desc',
+                                                      ),
                                                 style: const TextStyle(
                                                   color: Colors.white60,
                                                   fontSize: 13,
@@ -617,7 +674,9 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                           Expanded(
                                             child: _buildMetricCard(
                                               icon: Icons.swap_vert_rounded,
-                                              label: 'Requests Served',
+                                              label: engine.dict.value(
+                                                'ambient_requests_served',
+                                              ),
                                               value:
                                                   '${engine.localServerRequestsServed}',
                                               accentColor: darkScheme.primary,
@@ -627,9 +686,19 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                           Expanded(
                                             child: _buildMetricCard(
                                               icon: Icons.speed_rounded,
-                                              label: 'Last Speed',
+                                              label: engine.dict.value(
+                                                'ambient_last_speed',
+                                              ),
                                               value: lastSpeed != null
-                                                  ? '${lastSpeed.toStringAsFixed(1)} tok/s'
+                                                  ? engine.dict
+                                                      .value(
+                                                        'ambient_tok_per_sec',
+                                                      )
+                                                      .replaceAll(
+                                                        '%speed%',
+                                                        lastSpeed
+                                                            .toStringAsFixed(1),
+                                                      )
                                                   : '—',
                                               accentColor: darkScheme.tertiary,
                                             ),
@@ -639,7 +708,9 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                       const SizedBox(height: 10),
                                       _buildMetricCard(
                                         icon: Icons.devices_rounded,
-                                        label: 'Connected Clients',
+                                        label: engine.dict.value(
+                                          'local_server_connected_clients',
+                                        ),
                                         value: '${clients.length}',
                                         accentColor: darkScheme.secondary,
                                       ),
@@ -651,7 +722,9 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                       Expanded(
                                         child: _buildMetricCard(
                                           icon: Icons.swap_vert_rounded,
-                                          label: 'Requests Served',
+                                          label: engine.dict.value(
+                                            'ambient_requests_served',
+                                          ),
                                           value:
                                               '${engine.localServerRequestsServed}',
                                           accentColor: darkScheme.primary,
@@ -661,9 +734,17 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                       Expanded(
                                         child: _buildMetricCard(
                                           icon: Icons.speed_rounded,
-                                          label: 'Last Speed',
+                                          label: engine.dict.value(
+                                            'ambient_last_speed',
+                                          ),
                                           value: lastSpeed != null
-                                              ? '${lastSpeed.toStringAsFixed(1)} tok/s'
+                                              ? engine.dict
+                                                  .value('ambient_tok_per_sec')
+                                                  .replaceAll(
+                                                    '%speed%',
+                                                    lastSpeed
+                                                        .toStringAsFixed(1),
+                                                  )
                                               : '—',
                                           accentColor: darkScheme.tertiary,
                                         ),
@@ -672,7 +753,9 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                       Expanded(
                                         child: _buildMetricCard(
                                           icon: Icons.devices_rounded,
-                                          label: 'Connected Clients',
+                                          label: engine.dict.value(
+                                            'local_server_connected_clients',
+                                          ),
                                           value: '${clients.length}',
                                           accentColor: darkScheme.secondary,
                                         ),
@@ -696,17 +779,19 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      const Row(
+                                      Row(
                                         children: [
-                                          Icon(
+                                          const Icon(
                                             Icons.hub_rounded,
                                             size: 16,
                                             color: Colors.white70,
                                           ),
-                                          SizedBox(width: 8),
+                                          const SizedBox(width: 8),
                                           Text(
-                                            'Recent Connected Clients',
-                                            style: TextStyle(
+                                            engine.dict.value(
+                                              'ambient_recent_clients',
+                                            ),
+                                            style: const TextStyle(
                                               color: Colors.white70,
                                               fontSize: 13,
                                               fontWeight: FontWeight.w700,
@@ -717,9 +802,11 @@ class _AmbientServerDashboardPageState extends State<AmbientServerDashboardPage>
                                       ),
                                       const SizedBox(height: 12),
                                       if (clients.isEmpty)
-                                        const Text(
-                                          'No clients connected yet',
-                                          style: TextStyle(
+                                        Text(
+                                          engine.dict.value(
+                                            'ambient_no_clients_yet',
+                                          ),
+                                          style: const TextStyle(
                                             color: Colors.white38,
                                             fontSize: 13,
                                             fontStyle: FontStyle.italic,

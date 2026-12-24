@@ -23,6 +23,7 @@ class RemotePaiosController extends ChangeNotifier
   };
 
   late final String _remoteBaseUrl;
+  String? _apiToken;
   final Dictionary _dict = Dictionary(
     path: 'assets/translations',
     url: '',
@@ -91,10 +92,40 @@ class RemotePaiosController extends ChangeNotifier
   StreamHttpResponse? _sseResponse;
   StreamSubscription<String>? _sseSubscription;
 
-  RemotePaiosController({String? baseUrlOverride}) {
+  RemotePaiosController({
+    String? baseUrlOverride,
+    String? apiTokenOverride,
+  }) {
     _remoteBaseUrl = baseUrlOverride != null && baseUrlOverride.trim().isNotEmpty
         ? _normalizeBaseUrl(baseUrlOverride)
         : _detectBaseUrl();
+    final explicitToken = apiTokenOverride?.trim();
+    _apiToken = (explicitToken != null && explicitToken.isNotEmpty)
+        ? explicitToken
+        : _detectApiToken();
+  }
+
+  String? get apiToken => _apiToken;
+
+  void setApiToken(String? token) {
+    final trimmed = token?.trim();
+    _apiToken = (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
+  Map<String, String> get _requestHeaders => <String, String>{
+        ..._clientHeaders,
+        if (_apiToken != null && _apiToken!.isNotEmpty)
+          'Authorization': 'Bearer $_apiToken',
+      };
+
+  static String? _detectApiToken() {
+    try {
+      final token = Uri.base.queryParameters['token']?.trim();
+      if (token != null && token.isNotEmpty) {
+        return token;
+      }
+    } catch (_) {}
+    return null;
   }
 
   static String _detectBaseUrl() {
@@ -457,7 +488,7 @@ class RemotePaiosController extends ChangeNotifier
       final resp = await http
           .get(
             Uri.parse('$_remoteBaseUrl/paios/v1/config'),
-            headers: _clientHeaders,
+            headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 5));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
@@ -561,7 +592,7 @@ class RemotePaiosController extends ChangeNotifier
       final resp = await http
           .get(
             Uri.parse('$_remoteBaseUrl/health'),
-            headers: _clientHeaders,
+            headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 4));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
@@ -656,7 +687,7 @@ class RemotePaiosController extends ChangeNotifier
       final resp = await http
           .get(
             Uri.parse('$_remoteBaseUrl/paios/v1/chats'),
-            headers: _clientHeaders,
+            headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 8));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
@@ -809,7 +840,7 @@ class RemotePaiosController extends ChangeNotifier
       final resp = await http
           .get(
             Uri.parse('$_remoteBaseUrl/paios/v1/chats/$encodedId'),
-            headers: _clientHeaders,
+            headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 10));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
@@ -910,7 +941,7 @@ class RemotePaiosController extends ChangeNotifier
         method: 'GET',
         url: '$_remoteBaseUrl/paios/v1/events',
         headers: <String, String>{
-          ..._clientHeaders,
+          ..._requestHeaders,
           'Accept': 'text/event-stream',
           'Cache-Control': 'no-cache',
         },
@@ -1348,7 +1379,7 @@ class RemotePaiosController extends ChangeNotifier
         method: 'POST',
         url: '$_remoteBaseUrl/v1/chat/completions',
         headers: <String, String>{
-          ..._clientHeaders,
+          ..._requestHeaders,
           'Content-Type': 'application/json',
           'Accept': 'text/event-stream, application/json',
         },
@@ -1512,6 +1543,18 @@ class RemotePaiosController extends ChangeNotifier
     _streamingUserMessageTime = null;
     _streamingMessageTime = null;
     _safeNotify();
+    try {
+      await http
+          .post(
+            Uri.parse('$_remoteBaseUrl/paios/v1/control'),
+            headers: <String, String>{
+              ..._requestHeaders,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(const <String, dynamic>{'action': 'cancel'}),
+          )
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
   }
 
   // ---------------------------------------------------------------------------

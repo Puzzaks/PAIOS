@@ -303,6 +303,63 @@ class Prompt{
     return contextData;
   }
 
+  String _buildAvailableToolsSection(
+    List<M3xTool> tools, {
+    required int schemaBudget,
+  }) {
+    final hasWikipediaTools = tools.any(
+      (t) => t.name == 'wikipedia_summary' || t.name == 'wikipedia_details',
+    );
+    final hasMcpTools = tools.any((t) => t.app == 'paios_mcp');
+    final toolsBuffer = StringBuffer()
+      ..write("\n\n### [AVAILABLE TOOLS]")
+      ..write(
+        "\nUse a tool when the user asks for live, external, or domain-specific data or an app action covered below; otherwise reply directly in plain text. Never call query_aicore_documentation for facts the user shared in [CHAT HISTORY].",
+      )
+      ..write(
+        '\nWhen calling a tool, start your reply immediately with { and respond with ONLY a raw JSON object using double quotes (NO introductory text, self-introduction, or explanation before {):',
+      )
+      ..write('\n{"tool": "<tool>", "app": "<app>", "args": {}}')
+      ..write(
+        '\nIf a tool takes no parameters, set "args": {} (never leave "args": empty).',
+      )
+      ..write(
+        '\nAlways fill ALL required arguments in "args" (never leave empty "args": {} when parameters are required).',
+      )
+      ..write(
+        hasWikipediaTools
+            ? ' Prefer wikipedia_summary for general "What is X?" explanations; use wikipedia_details only when looking up a specific fact inside a Wikipedia article.'
+            : '',
+      )
+      ..write(
+        hasMcpTools
+            ? ' Tools with app "paios_mcp" connect to Remote MCP (Model Context Protocol) tool servers. Prefer matching "paios_mcp" tools for live, up-to-date, or domain-specific queries covered by their description or topics instead of answering from memory.'
+            : '',
+      )
+      ..write("\n\nTools:");
+    int addedTools = 0;
+    int entriesChars = 0;
+    for (final tool in tools) {
+      final appStr = tool.app != null ? ' (app: "${tool.app}")' : '';
+      final singleLineDesc =
+          tool.description.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final compactDesc = boundHeadAtBoundary(
+        singleLineDesc,
+        tool.app == 'paios_mcp' ? 180 : 120,
+      );
+      final compactArgs = _compactToolSchema(tool.parameters);
+      final entry =
+          "\n - ${tool.name}$appStr: $compactDesc | args: $compactArgs";
+      if (addedTools > 0 && entriesChars + entry.length > schemaBudget) {
+        break;
+      }
+      toolsBuffer.write(entry);
+      entriesChars += entry.length;
+      addedTools++;
+    }
+    return toolsBuffer.toString();
+  }
+
   Future<String> generate(
     String userprompt,
     List chatlog,
@@ -345,6 +402,48 @@ class Prompt{
         bare += "\n\n$_attachedImageCue";
       }
       return bare;
+    }
+
+    // ── Blank / Minimal System Prompt (zero hidden persona or guidelines) ────
+    if (userprompt.trim().isEmpty) {
+      final List<String> sections = <String>[];
+
+      final contextualData = _buildContextualData(
+        addTime: addTime,
+        shareLocale: shareLocale,
+        currentLocale: currentLocale,
+      ).trimLeft();
+      if (contextualData.isNotEmpty) {
+        sections.add(contextualData);
+      }
+
+      if (includeTools && tools != null && tools.isNotEmpty) {
+        sections.add(
+          _buildAvailableToolsSection(
+            tools,
+            schemaBudget: schemaBudget,
+          ).trimLeft(),
+        );
+      }
+
+      final historyLines = _buildBoundedHistoryLines(
+        chatlog,
+        maxHistoryChars: historyBudget,
+        compactHistoryTools: compactHistoryTools,
+      );
+      if (historyLines.isNotEmpty) {
+        final historyBuf = StringBuffer("### [CHAT HISTORY]");
+        for (final line in historyLines) {
+          historyBuf.write(line);
+        }
+        sections.add(historyBuf.toString());
+      }
+
+      if (hasAttachedImage) {
+        sections.add(_attachedImageCue);
+      }
+
+      return sections.join("\n\n");
     }
 
     // ── 1. System instructions block ─────────────────────────────────────────
@@ -392,57 +491,10 @@ class Prompt{
 
     // ── 4. Available tools (only when enabled and non-empty) ─────────────────
     if (includeTools && tools != null && tools.isNotEmpty) {
-      final hasWikipediaTools = tools.any(
-        (t) => t.name == 'wikipedia_summary' || t.name == 'wikipedia_details',
+      output += _buildAvailableToolsSection(
+        tools,
+        schemaBudget: schemaBudget,
       );
-      final hasMcpTools = tools.any((t) => t.app == 'paios_mcp');
-      final toolsBuffer = StringBuffer()
-        ..write("\n\n### [AVAILABLE TOOLS]")
-        ..write(
-          "\nUse a tool when the user asks for live, external, or domain-specific data or an app action covered below; otherwise reply directly in plain text. Never call query_aicore_documentation for facts the user shared in [CHAT HISTORY].",
-        )
-        ..write(
-          '\nWhen calling a tool, start your reply immediately with { and respond with ONLY a raw JSON object using double quotes (NO introductory text, self-introduction, or explanation before {):',
-        )
-        ..write('\n{"tool": "<tool>", "app": "<app>", "args": {}}')
-        ..write(
-          '\nIf a tool takes no parameters, set "args": {} (never leave "args": empty).',
-        )
-        ..write(
-          '\nAlways fill ALL required arguments in "args" (never leave empty "args": {} when parameters are required).',
-        )
-        ..write(
-          hasWikipediaTools
-              ? ' Prefer wikipedia_summary for general "What is X?" explanations; use wikipedia_details only when looking up a specific fact inside a Wikipedia article.'
-              : '',
-        )
-        ..write(
-          hasMcpTools
-              ? ' Tools with app "paios_mcp" connect to Remote MCP (Model Context Protocol) tool servers. Prefer matching "paios_mcp" tools for live, up-to-date, or domain-specific queries covered by their description or topics instead of answering from memory.'
-              : '',
-        )
-        ..write("\n\nTools:");
-      int addedTools = 0;
-      int entriesChars = 0;
-      for (final tool in tools) {
-        final appStr = tool.app != null ? ' (app: "${tool.app}")' : '';
-        final singleLineDesc =
-            tool.description.replaceAll(RegExp(r'\s+'), ' ').trim();
-        final compactDesc = boundHeadAtBoundary(
-          singleLineDesc,
-          tool.app == 'paios_mcp' ? 180 : 120,
-        );
-        final compactArgs = _compactToolSchema(tool.parameters);
-        final entry =
-            "\n - ${tool.name}$appStr: $compactDesc | args: $compactArgs";
-        if (addedTools > 0 && entriesChars + entry.length > schemaBudget) {
-          break;
-        }
-        toolsBuffer.write(entry);
-        entriesChars += entry.length;
-        addedTools++;
-      }
-      output += toolsBuffer.toString();
     }
 
     // ── 5. Chat history ───────────────────────────────────────────────────────

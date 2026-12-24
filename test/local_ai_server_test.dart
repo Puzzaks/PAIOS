@@ -11,11 +11,13 @@ import 'package:hive/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<({int statusCode, List<int> bytes, HttpHeaders headers})> _httpGetBytes(
-  Uri uri,
-) async {
+  Uri uri, {
+  Map<String, String>? headers,
+}) async {
   final client = HttpClient();
   try {
     final req = await client.getUrl(uri);
+    headers?.forEach((k, v) => req.headers.set(k, v));
     final res = await req.close();
     final bytes = <int>[];
     await for (final chunk in res) {
@@ -52,10 +54,14 @@ Future<({int statusCode, String rawText, HttpHeaders headers})> _httpGetRaw(
 }
 
 Future<({int statusCode, Map<String, dynamic> json, HttpHeaders headers})>
-    _httpGetJson(Uri uri) async {
+    _httpGetJson(
+  Uri uri, {
+  Map<String, String>? headers,
+}) async {
   final client = HttpClient();
   try {
     final req = await client.getUrl(uri);
+    headers?.forEach((k, v) => req.headers.set(k, v));
     final res = await req.close();
     final body = await utf8.decoder.bind(res).join();
     final decoded =
@@ -73,12 +79,17 @@ Future<({int statusCode, Map<String, dynamic> json, HttpHeaders headers})>
 }
 
 Future<({int statusCode, Map<String, dynamic> json, HttpHeaders headers})>
-    _httpPostJson(Uri uri, Map<String, dynamic> payload) async {
+    _httpPostJson(
+  Uri uri,
+  Map<String, dynamic> payload, {
+  Map<String, String>? headers,
+}) async {
   final client = HttpClient();
   try {
     final req = await client.postUrl(uri);
     req.headers.contentType =
         ContentType('application', 'json', charset: 'utf-8');
+    headers?.forEach((k, v) => req.headers.set(k, v));
     req.write(jsonEncode(payload));
     final res = await req.close();
     final body = await utf8.decoder.bind(res).join();
@@ -98,13 +109,15 @@ Future<({int statusCode, Map<String, dynamic> json, HttpHeaders headers})>
 
 Future<({int statusCode, String rawText, HttpHeaders headers})> _httpPostRaw(
   Uri uri,
-  Map<String, dynamic> payload,
-) async {
+  Map<String, dynamic> payload, {
+  Map<String, String>? headers,
+}) async {
   final client = HttpClient();
   try {
     final req = await client.postUrl(uri);
     req.headers.contentType =
         ContentType('application', 'json', charset: 'utf-8');
+    headers?.forEach((k, v) => req.headers.set(k, v));
     req.write(jsonEncode(payload));
     final res = await req.close();
     final body = await utf8.decoder.bind(res).join();
@@ -126,6 +139,17 @@ void main() {
     late Directory tempDir;
     late AIEngine engine;
     const localAiChannel = MethodChannel('flutter_local_ai');
+
+    Map<String, String> authHeaders([
+      PaiosLocalAiServer? target,
+      Map<String, String>? extra,
+    ]) {
+      final token = (target ?? engine.localAiServer).apiToken;
+      return <String, String>{
+        HttpHeaders.authorizationHeader: 'Bearer $token',
+        if (extra != null) ...extra,
+      };
+    }
 
     setUp(() async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -168,13 +192,29 @@ void main() {
       expect(port, greaterThan(0));
       expect(engine.localServerUrls, contains('http://127.0.0.1:$port/v1'));
 
+      final unauthStatusRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/paios/v1/status'),
+      );
+      expect(unauthStatusRes.statusCode, HttpStatus.unauthorized);
+
+      final unauthModelsRes = await _httpGetJson(
+        Uri.parse('http://127.0.0.1:$port/v1/models'),
+      );
+      expect(unauthModelsRes.statusCode, HttpStatus.unauthorized);
+
+      final origin = 'http://127.0.0.1:$port';
       final statusRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/status'),
+        headers: authHeaders(null, <String, String>{'Origin': origin}),
       );
       expect(statusRes.statusCode, HttpStatus.ok);
       expect(
         statusRes.headers.value('access-control-allow-origin'),
-        '*',
+        origin,
+      );
+      expect(
+        statusRes.headers.value('vary')?.toLowerCase(),
+        contains('origin'),
       );
       expect(statusRes.json['ok'], isTrue);
       expect(statusRes.json['running'], isTrue);
@@ -187,6 +227,7 @@ void main() {
 
       final modelsRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/v1/models'),
+        headers: authHeaders(),
       );
       expect(modelsRes.statusCode, HttpStatus.ok);
       expect(modelsRes.json['object'], 'list');
@@ -201,16 +242,20 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:$port/v1/chat/completions');
 
       // 1. Non-streaming (stream: false)
-      final syncRes = await _httpPostJson(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': false,
-        'messages': <Map<String, String>>[
-          <String, String>{
-            'role': 'user',
-            'content': 'Summarize adaptive layout clarity in PAIOS.',
-          },
-        ],
-      });
+      final syncRes = await _httpPostJson(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': false,
+          'messages': <Map<String, String>>[
+            <String, String>{
+              'role': 'user',
+              'content': 'Summarize adaptive layout clarity in PAIOS.',
+            },
+          ],
+        },
+        headers: authHeaders(),
+      );
       expect(syncRes.statusCode, HttpStatus.ok);
       expect(syncRes.json['object'], 'chat.completion');
       final choices = syncRes.json['choices'] as List<dynamic>;
@@ -229,16 +274,20 @@ void main() {
       expect(trace['deleted_tail_text'], '');
 
       // 2. Streaming SSE (stream: true)
-      final sseRes = await _httpPostRaw(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': true,
-        'messages': <Map<String, String>>[
-          <String, String>{
-            'role': 'user',
-            'content': 'Generate a quick demo summary.',
-          },
-        ],
-      });
+      final sseRes = await _httpPostRaw(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': true,
+          'messages': <Map<String, String>>[
+            <String, String>{
+              'role': 'user',
+              'content': 'Generate a quick demo summary.',
+            },
+          ],
+        },
+        headers: authHeaders(),
+      );
       expect(sseRes.statusCode, HttpStatus.ok);
       expect(
         sseRes.headers.contentType?.mimeType,
@@ -283,16 +332,20 @@ void main() {
       final port = engine.localServerPort;
       final endpoint = Uri.parse('http://127.0.0.1:$port/v1/chat/completions');
 
-      final sseRes = await _httpPostRaw(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': true,
-        'messages': <Map<String, String>>[
-          <String, String>{
-            'role': 'user',
-            'content': 'Check the weather forecast in Kyiv using a tool.',
-          },
-        ],
-      });
+      final sseRes = await _httpPostRaw(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': true,
+          'messages': <Map<String, String>>[
+            <String, String>{
+              'role': 'user',
+              'content': 'Check the weather forecast in Kyiv using a tool.',
+            },
+          ],
+        },
+        headers: authHeaders(),
+      );
       expect(sseRes.statusCode, HttpStatus.ok);
       expect(sseRes.headers.contentType?.mimeType, 'text/event-stream');
       expect(
@@ -347,19 +400,27 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:$port/v1/completions');
 
       // 1. Missing or empty prompt -> 400 invalid_request_error
-      final missingPromptRes = await _httpPostJson(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-      });
+      final missingPromptRes = await _httpPostJson(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+        },
+        headers: authHeaders(),
+      );
       expect(missingPromptRes.statusCode, HttpStatus.badRequest);
       expect(
         (missingPromptRes.json['error'] as Map?)?['type'],
         'invalid_request_error',
       );
 
-      final emptyPromptRes = await _httpPostJson(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'prompt': '   ',
-      });
+      final emptyPromptRes = await _httpPostJson(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'prompt': '   ',
+        },
+        headers: authHeaders(),
+      );
       expect(emptyPromptRes.statusCode, HttpStatus.badRequest);
       expect(
         (emptyPromptRes.json['error'] as Map?)?['type'],
@@ -367,11 +428,15 @@ void main() {
       );
 
       // 2. Non-streaming (stream: false) with list prompt
-      final syncRes = await _httpPostJson(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': false,
-        'prompt': <String>['Complete this line:', 'PAIOS local server test.'],
-      });
+      final syncRes = await _httpPostJson(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': false,
+          'prompt': <String>['Complete this line:', 'PAIOS local server test.'],
+        },
+        headers: authHeaders(),
+      );
       expect(syncRes.statusCode, HttpStatus.ok);
       expect(syncRes.json['id']?.toString(), startsWith('cmpl-paios-'));
       expect(syncRes.json['object'], 'text_completion');
@@ -394,12 +459,16 @@ void main() {
       );
 
       // 3. Non-streaming with stop sequence truncation
-      final stopRes = await _httpPostJson(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': false,
-        'prompt': 'Generate demo text.',
-        'stop': 'ipsum',
-      });
+      final stopRes = await _httpPostJson(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': false,
+          'prompt': 'Generate demo text.',
+          'stop': 'ipsum',
+        },
+        headers: authHeaders(),
+      );
       expect(stopRes.statusCode, HttpStatus.ok);
       final stoppedText =
           ((stopRes.json['choices'] as List).first as Map)['text']?.toString() ??
@@ -408,11 +477,15 @@ void main() {
       expect(stoppedText.toLowerCase(), isNot(contains('ipsum')));
 
       // 4. Streaming SSE (stream: true)
-      final sseRes = await _httpPostRaw(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': true,
-        'prompt': 'Stream a legacy text completion.',
-      });
+      final sseRes = await _httpPostRaw(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': true,
+          'prompt': 'Stream a legacy text completion.',
+        },
+        headers: authHeaders(),
+      );
       expect(sseRes.statusCode, HttpStatus.ok);
       expect(
         sseRes.headers.contentType?.mimeType,
@@ -458,12 +531,16 @@ void main() {
       final evalUri = Uri.parse('http://127.0.0.1:$port/paios/v1/eval');
 
       // 1. Weather/tool prompt triggers tool_calls in trace
-      final toolEval = await _httpPostJson(evalUri, <String, dynamic>{
-        'prompt': 'Check the weather forecast in Kyiv using a tool.',
-        'session_id': 'qa_tool_session',
-        'reset_session': true,
-        'stream_events': false,
-      });
+      final toolEval = await _httpPostJson(
+        evalUri,
+        <String, dynamic>{
+          'prompt': 'Check the weather forecast in Kyiv using a tool.',
+          'session_id': 'qa_tool_session',
+          'reset_session': true,
+          'stream_events': false,
+        },
+        headers: authHeaders(),
+      );
       expect(toolEval.statusCode, HttpStatus.ok);
       expect(toolEval.json['session_id'], 'qa_tool_session');
       expect(toolEval.json['is_demo_mode'], isTrue);
@@ -479,20 +556,28 @@ void main() {
       expect(toolCalls, isNotEmpty);
 
       // 2. Multi-turn session_id persistence across turns
-      final turn1 = await _httpPostJson(evalUri, <String, dynamic>{
-        'prompt': 'First turn in persistent session.',
-        'session_id': 'multi_turn_qa',
-        'reset_session': true,
-      });
+      final turn1 = await _httpPostJson(
+        evalUri,
+        <String, dynamic>{
+          'prompt': 'First turn in persistent session.',
+          'session_id': 'multi_turn_qa',
+          'reset_session': true,
+        },
+        headers: authHeaders(),
+      );
       expect(turn1.statusCode, HttpStatus.ok);
       final chatKey1 = turn1.json['chat_key']?.toString() ?? '';
       expect(chatKey1.isNotEmpty, isTrue);
 
-      final turn2 = await _httpPostJson(evalUri, <String, dynamic>{
-        'prompt': 'Second turn in the same persistent session.',
-        'session_id': 'multi_turn_qa',
-        'reset_session': false,
-      });
+      final turn2 = await _httpPostJson(
+        evalUri,
+        <String, dynamic>{
+          'prompt': 'Second turn in the same persistent session.',
+          'session_id': 'multi_turn_qa',
+          'reset_session': false,
+        },
+        headers: authHeaders(),
+      );
       expect(turn2.statusCode, HttpStatus.ok);
       final chatKey2 = turn2.json['chat_key']?.toString() ?? '';
       expect(chatKey2, chatKey1);
@@ -613,6 +698,10 @@ void main() {
         try {
           final uri = Uri.parse('http://127.0.0.1:${server.port}$path');
           final req = await client.openUrl(method, uri);
+          req.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer ${server.apiToken}',
+          );
           if (userAgent != null) {
             req.headers.set(HttpHeaders.userAgentHeader, userAgent);
           }
@@ -759,6 +848,7 @@ void main() {
       // 1. List endpoint: skips '0' and 'testing', pinned first then updated desc, omits history
       final listRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats'),
+        headers: authHeaders(),
       );
       expect(listRes.statusCode, HttpStatus.ok);
       final chats = listRes.json['chats'] as List<dynamic>;
@@ -783,6 +873,7 @@ void main() {
       // 2. Detail endpoint for existing chat (JSON string history -> decoded List)
       final detailRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_old'),
+        headers: authHeaders(),
       );
       expect(detailRes.statusCode, HttpStatus.ok);
       final chat = detailRes.json['chat'] as Map<String, dynamic>;
@@ -796,6 +887,7 @@ void main() {
       // 3. Detail endpoint for existing chat with List history
       final listHistoryRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_new'),
+        headers: authHeaders(),
       );
       expect(listHistoryRes.statusCode, HttpStatus.ok);
       expect(
@@ -806,6 +898,7 @@ void main() {
       // 4. Detail endpoint for nonexistent chat -> 404
       final missingRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/nonexistent_id'),
+        headers: authHeaders(),
       );
       expect(missingRes.statusCode, HttpStatus.notFound);
       expect(missingRes.json['error'], isA<Map>());
@@ -903,6 +996,7 @@ void main() {
       // 2. Dedicated GET /paios/v1/theme returns the live themeSnapshot
       final themeRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/theme'),
+        headers: authHeaders(),
       );
       expect(themeRes.statusCode, HttpStatus.ok);
       final theme = themeRes.json['theme'] as Map<String, dynamic>;
@@ -985,6 +1079,7 @@ void main() {
       // 1. GET /paios/v1/chats/<id> adds imageUrl only for existing image files and does not mutate Hive
       final detailRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img'),
+        headers: authHeaders(),
       );
       expect(detailRes.statusCode, HttpStatus.ok);
       final history =
@@ -1001,6 +1096,7 @@ void main() {
       // 2. Valid image index returns 200 with image/png bytes
       final imgRes = await _httpGetBytes(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/0'),
+        headers: authHeaders(),
       );
       expect(imgRes.statusCode, HttpStatus.ok);
       expect(imgRes.headers.contentType?.mimeType, 'image/png');
@@ -1009,26 +1105,31 @@ void main() {
       // 3. Missing/invalid cases return 404
       final noImageRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/1'),
+        headers: authHeaders(),
       );
       expect(noImageRes.statusCode, HttpStatus.notFound);
 
       final missingFileRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/2'),
+        headers: authHeaders(),
       );
       expect(missingFileRes.statusCode, HttpStatus.notFound);
 
       final oobRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/99'),
+        headers: authHeaders(),
       );
       expect(oobRes.statusCode, HttpStatus.notFound);
 
       final badIndexRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/chat_img/image/abc'),
+        headers: authHeaders(),
       );
       expect(badIndexRes.statusCode, HttpStatus.notFound);
 
       final missingChatRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats/nope/image/0'),
+        headers: authHeaders(),
       );
       expect(missingChatRes.statusCode, HttpStatus.notFound);
     });
@@ -1038,17 +1139,21 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:$port/v1/chat/completions');
 
       // 1. New Web UI session gets a clean title (not "Local API (web_...)")
-      final webRes = await _httpPostJson(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': false,
-        'session_id': 'web_session_42',
-        'messages': <Map<String, String>>[
-          <String, String>{
-            'role': 'user',
-            'content': 'Explain adaptive layout clarity in PAIOS',
-          },
-        ],
-      });
+      final webRes = await _httpPostJson(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': false,
+          'session_id': 'web_session_42',
+          'messages': <Map<String, String>>[
+            <String, String>{
+              'role': 'user',
+              'content': 'Explain adaptive layout clarity in PAIOS',
+            },
+          ],
+        },
+        headers: authHeaders(),
+      );
       expect(webRes.statusCode, HttpStatus.ok);
       final webChatId = webRes.json['paios_chat_id']?.toString() ?? '';
       expect(webChatId.isNotEmpty, isTrue);
@@ -1075,17 +1180,21 @@ void main() {
         ]),
       };
 
-      final contRes = await _httpPostJson(endpoint, <String, dynamic>{
-        'model': 'paios-local',
-        'stream': false,
-        'session_id': 'phone_chat_123',
-        'messages': <Map<String, String>>[
-          <String, String>{
-            'role': 'user',
-            'content': 'Follow-up from Web UI',
-          },
-        ],
-      });
+      final contRes = await _httpPostJson(
+        endpoint,
+        <String, dynamic>{
+          'model': 'paios-local',
+          'stream': false,
+          'session_id': 'phone_chat_123',
+          'messages': <Map<String, String>>[
+            <String, String>{
+              'role': 'user',
+              'content': 'Follow-up from Web UI',
+            },
+          ],
+        },
+        headers: authHeaders(),
+      );
       expect(contRes.statusCode, HttpStatus.ok);
       expect(contRes.json['paios_chat_id'], 'phone_chat_123');
       final updatedPhoneChat =
@@ -1110,6 +1219,10 @@ void main() {
       try {
         final req = await client.getUrl(
           Uri.parse('http://127.0.0.1:$port/paios/v1/events'),
+        );
+        req.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${engine.localAiServer.apiToken}',
         );
         final res = await req.close();
         expect(res.statusCode, HttpStatus.ok);
@@ -1169,9 +1282,9 @@ void main() {
         externalClientHits++;
       };
 
-      const webUiHeaders = <String, String>{
+      final webUiHeaders = authHeaders(null, const <String, String>{
         'X-PAIOS-Client': 'PAIOS Web UI',
-      };
+      });
 
       final chatsRes = await _httpGetRaw(
         Uri.parse('http://127.0.0.1:$port/paios/v1/chats'),
@@ -1220,6 +1333,7 @@ void main() {
       // 1. Initial GET /paios/v1/config returns unified config and does not fire external client callback
       final initialRes = await _httpGetJson(
         Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+        headers: authHeaders(),
       );
       expect(initialRes.statusCode, HttpStatus.ok);
       expect(externalClientHits, 0);
@@ -1237,6 +1351,10 @@ void main() {
       try {
         final req = await client.getUrl(
           Uri.parse('http://127.0.0.1:$port/paios/v1/events'),
+        );
+        req.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${engine.localAiServer.apiToken}',
         );
         final res = await req.close();
         expect(res.statusCode, HttpStatus.ok);
@@ -1274,6 +1392,7 @@ void main() {
 
         final bgConfigRes = await _httpGetJson(
           Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+          headers: authHeaders(),
         );
         expect(bgConfigRes.statusCode, HttpStatus.ok);
         expect(bgConfigRes.json['isBackgrounded'], isTrue);
@@ -1293,6 +1412,7 @@ void main() {
         engine.setAppInBackground(false);
         final fgConfigRes = await _httpGetJson(
           Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+          headers: authHeaders(),
         );
         expect(fgConfigRes.statusCode, HttpStatus.ok);
         expect(fgConfigRes.json['isBackgrounded'], isFalse);
@@ -1312,6 +1432,10 @@ void main() {
         );
         req.headers.contentType =
             ContentType('application', 'json', charset: 'utf-8');
+        req.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${engine.localAiServer.apiToken}',
+        );
         req.headers.set('X-PAIOS-Client', 'PAIOS Web UI');
         req.write(jsonEncode(<String, dynamic>{
           'model': 'paios-local',
@@ -1370,6 +1494,7 @@ void main() {
             },
           ],
         },
+        headers: authHeaders(),
       );
 
       expect(res.statusCode, HttpStatus.ok);
@@ -1380,6 +1505,7 @@ void main() {
         Uri.parse(
           'http://127.0.0.1:$port/paios/v1/chats/${Uri.encodeComponent(chatId)}',
         ),
+        headers: authHeaders(),
       );
       expect(detailRes.statusCode, HttpStatus.ok);
       final chat = detailRes.json['chat'] as Map<String, dynamic>;
@@ -1398,6 +1524,7 @@ void main() {
 
       final imgRes = await _httpGetBytes(
         Uri.parse('http://127.0.0.1:$port$imageUrl'),
+        headers: authHeaders(),
       );
       expect(imgRes.statusCode, HttpStatus.ok);
       expect(imgRes.bytes, expectedBytes);
@@ -1423,6 +1550,10 @@ void main() {
           );
           req.headers.contentType =
               ContentType('application', 'json', charset: 'utf-8');
+          req.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer ${engine.localAiServer.apiToken}',
+          );
           req.headers.set('X-PAIOS-Client', 'PAIOS Web UI');
           req.write(jsonEncode(body));
           final res = await req.close();
@@ -1475,6 +1606,10 @@ void main() {
         final req = await client.getUrl(
           Uri.parse('http://127.0.0.1:$port/paios/v1/events'),
         );
+        req.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${engine.localAiServer.apiToken}',
+        );
         final res = await req.close();
         expect(res.statusCode, HttpStatus.ok);
 
@@ -1502,6 +1637,7 @@ void main() {
         engine.downsampleImages = true;
         final trueRes = await _httpGetJson(
           Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+          headers: authHeaders(),
         );
         expect(trueRes.statusCode, HttpStatus.ok);
         expect(trueRes.json['downsampleImages'], isTrue);
@@ -1512,6 +1648,7 @@ void main() {
         );
         final falseRes = await _httpGetJson(
           Uri.parse('http://127.0.0.1:$port/paios/v1/config'),
+          headers: authHeaders(),
         );
         expect(falseRes.statusCode, HttpStatus.ok);
         expect(falseRes.json['downsampleImages'], isFalse);
@@ -1550,6 +1687,7 @@ void main() {
               },
             ],
           },
+          headers: authHeaders(),
         );
 
         await blockedCompleter.future.timeout(const Duration(seconds: 5));
@@ -1593,6 +1731,7 @@ void main() {
               },
             ],
           },
+          headers: authHeaders(),
         );
         sw.stop();
 

@@ -10,6 +10,7 @@ class ResourceRepository {
   final VoidCallback notifyEngine;
   final Future<void> Function(String, String, String)? logEvent;
   static const Duration _httpTimeout = Duration(seconds: 5);
+  String _lastSyncUrl = "";
 
   List<Map<String, dynamic>> resources = [];
 
@@ -38,7 +39,8 @@ class ResourceRepository {
     return (items: items, sanitized: sanitized);
   }
 
-  Future<void> initFromHive(String url) async {
+  Future<void> initFromHive(String url, {bool? autoSync}) async {
+    _lastSyncUrl = url;
     final Box<dynamic>? box =
         Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
 
@@ -64,15 +66,27 @@ class ResourceRepository {
       } catch (_) {}
     }
 
-    // Step 2: Non-blocking background network refresh and cache update
-    if (!kDebugMode && url.isNotEmpty && box != null) {
+    // Step 2: Opt-in non-blocking background network refresh and cache update
+    final bool shouldAutoSync = autoSync ??
+        (box?.get("autoSyncOnlineResources", defaultValue: false) == true);
+    if (shouldAutoSync && !kDebugMode && url.isNotEmpty && box != null) {
       unawaited(_refreshResourcesInBackground(url, box));
     }
   }
 
-  Future<void> _refreshResourcesInBackground(
+  /// Manually syncs additional resources from GitHub when triggered by the
+  /// user (e.g. via the "Sync Now" action in Settings).
+  Future<bool> syncNow({String? url}) async {
+    final targetUrl = (url != null && url.isNotEmpty) ? url : _lastSyncUrl;
+    if (targetUrl.isEmpty) return false;
+    final Box<dynamic>? box =
+        Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
+    return _refreshResourcesInBackground(targetUrl, box);
+  }
+
+  Future<bool> _refreshResourcesInBackground(
     String url,
-    Box<dynamic> box,
+    Box<dynamic>? box,
   ) async {
     try {
       if (logEvent != null) {
@@ -90,12 +104,14 @@ class ResourceRepository {
         final decoded = jsonDecode(body) as List;
         final sanitized = _sanitizeResources(decoded);
         resources = sanitized.items;
-        await box.put(
+        await box?.put(
           "cached_resources_json",
           sanitized.sanitized ? jsonEncode(resources) : body,
         );
         notifyEngine();
+        return true;
       }
+      return false;
     } catch (e) {
       if (logEvent != null) {
         await logEvent!(
@@ -104,6 +120,7 @@ class ResourceRepository {
           "Offline or timeout during background resource refresh; using cached/bundled resources ($e)",
         );
       }
+      return false;
     }
   }
 

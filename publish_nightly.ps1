@@ -623,28 +623,9 @@ if (-not $DryRun) {
 }
 
 # ==============================================================================
-# Step 4: Build APK & AAB via build_releases.ps1
+# Step 4: Git dev branch, commit & tag verification (BEFORE building artifacts)
 # ==============================================================================
-Write-Step "4/7 Building release artifacts"
-$BuildScript = Join-Path $ProjectRoot "build_releases.ps1"
-if ($SkipBuild) {
-    Write-Host "Skipping build (-SkipBuild specified)."
-} elseif ($DryRun) {
-    Write-DryRun "Would invoke: `"$BuildScript`" (producing $ApkPath and $AabPath)"
-} else {
-    if (-not (Test-Path $BuildScript)) {
-        throw "Build script not found at '$BuildScript'."
-    }
-    & $BuildScript
-    if ($LASTEXITCODE -ne 0) {
-        throw "build_releases.ps1 failed with exit code $LASTEXITCODE."
-    }
-}
-
-# ==============================================================================
-# Step 5: Git dev branch workflow
-# ==============================================================================
-Write-Step "5/7 Git 'dev' branch & tag workflow"
+Write-Step "4/7 Git 'dev' branch & tag workflow"
 if ($SkipGit) {
     Write-Host "Skipping Git workflow (-SkipGit specified)."
 } else {
@@ -737,29 +718,36 @@ if ($SkipGit) {
     }
 
     if ($DryRun) {
-        Write-DryRun "Would ensure tag '$Tag' exists at HEAD, push 'origin dev', and push 'origin $Tag'."
+        Write-DryRun "Would ensure tag '$Tag' exists at HEAD (failing if an existing tag points elsewhere), push 'origin dev', and push 'origin $Tag'."
     } else {
         & $GitExe -C $ProjectRoot rev-parse -q --verify "refs/tags/$Tag" | Out-Null
         if ($LASTEXITCODE -ne 0) {
             & $GitExe -C $ProjectRoot tag -a $Tag -m "PAIOS v$VersionName Nightly ($VersionCode)"
             if ($LASTEXITCODE -ne 0) { throw "git tag '$Tag' failed." }
         } else {
-            Write-Host "Tag '$Tag' already exists locally."
+            $tagCommit = (& $GitExe -C $ProjectRoot rev-parse "$Tag^{commit}").Trim()
+            if ($LASTEXITCODE -ne 0) { throw "Failed to resolve commit for existing tag '$Tag'." }
+            $headCommit = (& $GitExe -C $ProjectRoot rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "Failed to resolve HEAD commit." }
+            if ($tagCommit -ne $headCommit) {
+                throw "Tag '$Tag' already exists locally at '$tagCommit', which does not match HEAD ('$headCommit'). Bump the build number or fix the tag before publishing."
+            }
+            Write-Host "Tag '$Tag' already exists locally and points to HEAD ($headCommit)."
         }
 
         $env:GIT_TERMINAL_PROMPT = "0"
         $env:GCM_INTERACTIVE = "never"
-        $step5GhExe = Resolve-Executable -Name "gh" -FallbackPaths @(
+        $step4GhExe = Resolve-Executable -Name "gh" -FallbackPaths @(
             "$env:ProgramFiles\GitHub CLI\gh.exe",
             "$env:LOCALAPPDATA\Programs\GitHub CLI\gh.exe"
         )
-        if ($step5GhExe) {
+        if ($step4GhExe) {
             $prevPref = $ErrorActionPreference
             try {
                 $ErrorActionPreference = "Continue"
-                $null = & $step5GhExe auth status 2>&1
+                $null = & $step4GhExe auth status 2>&1
                 if ($LASTEXITCODE -eq 0) {
-                    $null = & $step5GhExe auth setup-git 2>&1
+                    $null = & $step4GhExe auth setup-git 2>&1
                 }
             } finally {
                 $ErrorActionPreference = $prevPref
@@ -770,6 +758,25 @@ if ($SkipGit) {
         if ($LASTEXITCODE -ne 0) { throw "git push origin dev failed." }
         & $GitExe -C $ProjectRoot push origin $Tag
         if ($LASTEXITCODE -ne 0) { throw "git push origin $Tag failed." }
+    }
+}
+
+# ==============================================================================
+# Step 5: Build APK & AAB via build_releases.ps1 (from committed & tagged HEAD)
+# ==============================================================================
+Write-Step "5/7 Building release artifacts"
+$BuildScript = Join-Path $ProjectRoot "build_releases.ps1"
+if ($SkipBuild) {
+    Write-Host "Skipping build (-SkipBuild specified)."
+} elseif ($DryRun) {
+    Write-DryRun "Would invoke: `"$BuildScript`" (producing $ApkPath and $AabPath)"
+} else {
+    if (-not (Test-Path $BuildScript)) {
+        throw "Build script not found at '$BuildScript'."
+    }
+    & $BuildScript
+    if ($LASTEXITCODE -ne 0) {
+        throw "build_releases.ps1 failed with exit code $LASTEXITCODE."
     }
 }
 

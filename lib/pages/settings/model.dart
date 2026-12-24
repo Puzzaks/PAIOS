@@ -728,6 +728,49 @@ class ModelSettingsState extends State<ModelSettings> {
               },
               value: engine.downsampleImages,
             ),
+            if (engine.isNanoV4Active || engine.isThinkingModeAvailable) ...[
+              CardContents.turn(
+                title: engine.dict.tryValue("settings_thinking_mode") ??
+                    "Thinking mode",
+                subtitle: engine.dict.tryValue("settings_thinking_mode_desc") ??
+                    "Enable on-device reasoning before answering (Gemini Nano v4). Turn off for faster responses.",
+                action: () {
+                  engine.setEnableThinking(!engine.enableThinking);
+                },
+                switcher: (value) {
+                  engine.setEnableThinking(value);
+                },
+                value: engine.enableThinking,
+              ),
+              if (engine.enableThinking)
+                CardContents.turn(
+                  title: engine.dict.tryValue("settings_show_live_thoughts") ??
+                      "Show live thoughts",
+                  subtitle: engine.dict
+                          .tryValue("settings_show_live_thoughts_desc") ??
+                      "Display the model's reasoning trace in real time while generating.",
+                  action: () {
+                    engine.setShowLiveThoughts(!engine.showLiveThoughts);
+                  },
+                  switcher: (value) {
+                    engine.setShowLiveThoughts(value);
+                  },
+                  value: engine.showLiveThoughts,
+                ),
+            ],
+            CardContents.turn(
+              title: engine.dict.tryValue("settings_show_perf_stats") ??
+                  "Show performance stats",
+              subtitle: engine.dict.tryValue("settings_show_perf_stats_desc") ??
+                  "Display TTFT, decode speed (tok/s), and token count beneath completed AI replies.",
+              action: () {
+                engine.setShowPerformanceStats(!engine.showPerformanceStats);
+              },
+              switcher: (value) {
+                engine.setShowPerformanceStats(value);
+              },
+              value: engine.showPerformanceStats,
+            ),
           ]),
           text.info(
             title: engine.dict.value("welcome_available"),

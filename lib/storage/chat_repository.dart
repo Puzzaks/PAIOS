@@ -19,6 +19,35 @@ class ChatRepository {
   String Function() getDefaultPromptId;
 
   bool isLoadingTitle = false;
+  bool chatsLoadedSuccessfully = false;
+
+  bool _hasNonEmptyPersistedChats(Box box) {
+    final existing = box.get("chats");
+    if (existing is String) {
+      final trimmed = existing.trim();
+      return trimmed.isNotEmpty && trimmed != "{}";
+    }
+    if (existing is Map) {
+      return existing.isNotEmpty;
+    }
+    return false;
+  }
+
+  Future<bool> _persistChatsMap() async {
+    if (!Hive.isBoxOpen('paios_storage')) return false;
+    final box = Hive.box('paios_storage');
+    if (!chatsLoadedSuccessfully && _hasNonEmptyPersistedChats(box)) {
+      await logEvent(
+        "storage",
+        "warning",
+        "Refusing to overwrite non-empty Hive chats because chatsLoadedSuccessfully is false",
+      );
+      return false;
+    }
+    await box.put("chats", jsonEncode(chats));
+    chatsLoadedSuccessfully = true;
+    return true;
+  }
 
   ChatRepository({
     required this.notifyEngine,
@@ -122,16 +151,60 @@ class ChatRepository {
   }
 
   Future<void> initFromHive() async {
+    chatsLoadedSuccessfully = false;
     if (!Hive.isBoxOpen('paios_storage')) return;
     final box = Hive.box('paios_storage');
-    if (box.containsKey("context")) {
-      context = jsonDecode(box.get("context", defaultValue: "[]"));
-      contextSize = box.get("contextSize", defaultValue: 0);
+
+    try {
+      if (box.containsKey("context")) {
+        final rawContext = box.get("context", defaultValue: "[]");
+        final decodedContext =
+            rawContext is String ? jsonDecode(rawContext) : rawContext;
+        if (decodedContext is List) {
+          context = decodedContext;
+        }
+        final rawSize = box.get("contextSize", defaultValue: 0);
+        contextSize = rawSize is int
+            ? rawSize
+            : int.tryParse(rawSize?.toString() ?? "0") ?? 0;
+      }
+    } catch (e) {
+      await logEvent("init", "error", "Failed to decode saved context: $e");
     }
-    if (box.containsKey("chats")) {
-      chats = jsonDecode(box.get("chats", defaultValue: "{}"));
+
+    try {
+      if (!box.containsKey("chats")) {
+        chats = {};
+        chatsLoadedSuccessfully = true;
+      } else {
+        final rawChats = box.get("chats");
+        if (rawChats == null) {
+          chats = {};
+          chatsLoadedSuccessfully = true;
+        } else {
+          final decodedChats =
+              rawChats is String ? jsonDecode(rawChats) : rawChats;
+          if (decodedChats is Map) {
+            chats = Map<String, dynamic>.from(decodedChats);
+            chatsLoadedSuccessfully = true;
+          } else {
+            await logEvent(
+              "init",
+              "error",
+              "Saved chats payload has unexpected type: ${decodedChats.runtimeType}",
+            );
+          }
+        }
+      }
+    } catch (e) {
+      await logEvent("init", "error", "Failed to decode saved chats: $e");
     }
-    await logEvent("init", "info", chats.isEmpty ? "No chats found" : "Found chats: ${chats.length}");
+
+    await logEvent(
+      "init",
+      "info",
+      chats.isEmpty ? "No chats found" : "Found chats: ${chats.length}",
+    );
   }
 
   Future<void> addToContext(
@@ -142,8 +215,11 @@ class ChatRepository {
     String? author,
     DateTime? userTime,
     DateTime? aiTime,
+    int? ttftMs,
+    int? generationTimeMs,
+    int? tokenCount,
+    double? tokPerSec,
   }) async {
-    final box = Hive.box('paios_storage');
     final effectiveImagePath = userImagePath ?? lastImagePath;
     final effectiveImageDescription =
         (userImageDescription ?? lastImageDescription)?.trim();
@@ -171,6 +247,10 @@ class ChatRepository {
       "message": responseText,
       if (trimmedThought != null && trimmedThought.isNotEmpty)
         "thoughtProcess": trimmedThought,
+      if (ttftMs != null) "ttftMs": ttftMs,
+      if (generationTimeMs != null) "generationTimeMs": generationTimeMs,
+      if (tokenCount != null) "tokenCount": tokenCount,
+      if (tokPerSec != null) "tokPerSec": tokPerSec,
     });
 
     lastPrompt = "";
@@ -182,8 +262,11 @@ class ChatRepository {
       return;
     }
 
-    await box.put("context", jsonEncode(context));
-    await box.put("contextSize", contextSize);
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put("context", jsonEncode(context));
+      await box.put("contextSize", contextSize);
+    }
 
     if (currentChat == "0") {
       currentChat = DateTime.now().millisecondsSinceEpoch.toString();
@@ -202,8 +285,11 @@ class ChatRepository {
     String? imagePath,
     String? imageDescription,
     String? thoughtProcess,
+    int? ttftMs,
+    int? generationTimeMs,
+    int? tokenCount,
+    double? tokPerSec,
   }) async {
-    final box = Hive.box('paios_storage');
     final trimmedAuthor = author?.trim();
     final trimmedDescription = imageDescription?.trim();
     final trimmedThought = thoughtProcess?.trim();
@@ -220,6 +306,10 @@ class ChatRepository {
         "imageDescription": trimmedDescription,
       if (trimmedThought != null && trimmedThought.isNotEmpty)
         "thoughtProcess": trimmedThought,
+      if (ttftMs != null) "ttftMs": ttftMs,
+      if (generationTimeMs != null) "generationTimeMs": generationTimeMs,
+      if (tokenCount != null) "tokenCount": tokenCount,
+      if (tokPerSec != null) "tokPerSec": tokPerSec,
     });
 
     if (currentChat == "testing") {
@@ -227,8 +317,11 @@ class ChatRepository {
       return;
     }
 
-    await box.put("context", jsonEncode(context));
-    await box.put("contextSize", contextSize);
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put("context", jsonEncode(context));
+      await box.put("contextSize", contextSize);
+    }
 
     if (currentChat == "0") {
       currentChat = DateTime.now().millisecondsSinceEpoch.toString();
@@ -242,48 +335,72 @@ class ChatRepository {
     if (chats.containsKey(chatID) && !(chatID == "0")) {
       await _purgeChatImages(chatID);
       chats.remove(chatID);
-      final box = Hive.box('paios_storage');
-      await box.put("chats", jsonEncode(chats));
+      await _persistChatsMap();
       notifyEngine();
       await logEvent("application", "info", "Deleting chat");
     }
   }
 
   Future<void> saveChats() async {
-    final box = Hive.box('paios_storage');
-    await box.put("chats", jsonEncode(chats));
+    await _persistChatsMap();
     notifyEngine();
   }
 
   Future<void> saveChat(List conversation, {String chatID = "0"}) async {
     if (chatID == "testing") return;
 
-    final box = Hive.box('paios_storage');
+    // Immediately snapshot conversation & context size BEFORE any await so a
+    // concurrent context.clear() can never persist an empty history.
+    final List<Map<String, dynamic>> snapshot = conversation
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+    final int snapshotContextSize = contextSize;
+
     if (chatID == "0") {
       chatID = DateTime.now().millisecondsSinceEpoch.toString();
     }
 
-    if (conversation.isNotEmpty) {
+    if (snapshot.isNotEmpty) {
       if (chats.containsKey(chatID)) {
         if (!chats[chatID]!.containsKey("name")) {
           await Future.delayed(const Duration(milliseconds: 500));
-          await requestTitle(conversation[0]["message"]).then((newTitle) {
-            chats[chatID]!["name"] = newTitle;
+          final firstMsg = snapshot[0]["message"]?.toString() ?? "";
+          await requestTitle(firstMsg).then((newTitle) {
+            if (chats.containsKey(chatID)) {
+              chats[chatID]!["name"] = newTitle;
+            }
           });
         }
-        chats[chatID]!["history"] = jsonEncode(conversation).toString();
-        chats[chatID]!["messageCount"] = conversation.length;
-        chats[chatID]!["updated"] = DateTime.now().millisecondsSinceEpoch.toString();
-        chats[chatID]!["tokens"] = contextSize.toString();
-        await logEvent("application", "info", "Saving chat. Length: ${contextSize.toString()}");
+        if (chats.containsKey(chatID)) {
+          chats[chatID]!["history"] = jsonEncode(snapshot);
+          chats[chatID]!["messageCount"] = snapshot.length;
+          chats[chatID]!["updated"] =
+              DateTime.now().millisecondsSinceEpoch.toString();
+          chats[chatID]!["tokens"] = snapshotContextSize.toString();
+        }
+        await logEvent(
+          "application",
+          "info",
+          "Saving chat. Length: ${snapshotContextSize.toString()}",
+        );
       } else {
+        // Carry over pre-chat overrides configured while currentChat == "0"
+        // and remove the temporary "0" entry so settings don't bleed into the
+        // next new chat.
+        Map<String, dynamic>? draftOverrides;
+        if (chats.containsKey("0") && chats["0"] is Map) {
+          draftOverrides = Map<String, dynamic>.from(chats["0"] as Map);
+          chats.remove("0");
+        }
+
         isLoadingTitle = true;
         notifyEngine();
 
         await Future.delayed(const Duration(milliseconds: 500));
         String newTitle = "Still loading";
         String composeConversation = "";
-        for (var line in conversation) {
+        for (var line in snapshot) {
           composeConversation = "$composeConversation\n - ${line["message"]}";
         }
         await requestTitle(composeConversation).then((result) {
@@ -292,21 +409,23 @@ class ChatRepository {
 
         isLoadingTitle = false;
 
+        final nowMs = DateTime.now().millisecondsSinceEpoch.toString();
         chats[chatID] = {
+          if (draftOverrides != null) ...draftOverrides,
           "name": newTitle,
-          "tokens": contextSize.toString(),
-          "messageCount": conversation.length,
-          "pinned": false,
-          "isArchived": false,
-          "promptId": getDefaultPromptId(),
-          "history": jsonEncode(conversation).toString(),
-          "created": DateTime.now().millisecondsSinceEpoch.toString(),
-          "updated": DateTime.now().millisecondsSinceEpoch.toString(),
+          "tokens": snapshotContextSize.toString(),
+          "messageCount": snapshot.length,
+          "pinned": draftOverrides?["pinned"] ?? false,
+          "isArchived": draftOverrides?["isArchived"] ?? false,
+          "promptId": draftOverrides?["promptId"] ?? getDefaultPromptId(),
+          "history": jsonEncode(snapshot),
+          "created": nowMs,
+          "updated": nowMs,
         };
         await logEvent("application", "info", "Saving new chat");
       }
     }
-    await box.put("chats", jsonEncode(chats));
+    await _persistChatsMap();
     notifyEngine();
   }
 
@@ -331,8 +450,7 @@ class ChatRepository {
       return;
     }
     chats[chatID]?["isArchived"] = true;
-    final box = Hive.box('paios_storage');
-    await box.put("chats", jsonEncode(chats));
+    await _persistChatsMap();
     notifyEngine();
     await logEvent("application", "info", "Archived chat $chatID");
   }
@@ -342,8 +460,7 @@ class ChatRepository {
     chats[chatID]?["isArchived"] = false;
     // Moves it to the top of all chats by setting updatedAt = DateTime.now()
     chats[chatID]?["updated"] = DateTime.now().millisecondsSinceEpoch.toString();
-    final box = Hive.box('paios_storage');
-    await box.put("chats", jsonEncode(chats));
+    await _persistChatsMap();
     notifyEngine();
     await logEvent("application", "info", "Unarchived chat $chatID");
   }
@@ -356,7 +473,6 @@ class ChatRepository {
   }) async {
     if (conversation.isEmpty) return "";
     final chatID = DateTime.now().millisecondsSinceEpoch.toString();
-    final box = Hive.box('paios_storage');
     final fallbackAuthor =
         (defaultAssistantAuthor != null && defaultAssistantAuthor.trim().isNotEmpty)
             ? defaultAssistantAuthor.trim()
@@ -407,7 +523,7 @@ class ChatRepository {
       "updated": DateTime.now().millisecondsSinceEpoch.toString(),
     };
 
-    await box.put("chats", jsonEncode(chats));
+    await _persistChatsMap();
     notifyEngine();
     await logEvent("application", "info", "Imported assistant chat $chatID (archived=$isArchived)");
 
@@ -421,7 +537,7 @@ class ChatRepository {
           final generatedTitle = await requestTitle(composeConversation);
           if (generatedTitle.isNotEmpty && chats.containsKey(chatID)) {
             chats[chatID]!["name"] = generatedTitle;
-            await box.put("chats", jsonEncode(chats));
+            await _persistChatsMap();
             notifyEngine();
           }
         } catch (_) {}
@@ -470,11 +586,10 @@ class ChatRepository {
       return true;
     }
 
-    final box = Hive.box('paios_storage');
-
     if (chatId == currentChat && applyToList(context)) {
       updated = true;
-      if (currentChat != "testing") {
+      if (currentChat != "testing" && Hive.isBoxOpen('paios_storage')) {
+        final box = Hive.box('paios_storage');
         await box.put("context", jsonEncode(context));
       }
     }
@@ -486,12 +601,12 @@ class ChatRepository {
           final decoded = jsonDecode(rawHistory);
           if (decoded is List && applyToList(decoded)) {
             chats[chatId]!["history"] = jsonEncode(decoded);
-            await box.put("chats", jsonEncode(chats));
+            await _persistChatsMap();
             updated = true;
           }
         } catch (_) {}
       } else if (rawHistory is List && applyToList(rawHistory)) {
-        await box.put("chats", jsonEncode(chats));
+        await _persistChatsMap();
         updated = true;
       }
     }
@@ -503,7 +618,6 @@ class ChatRepository {
   }
 
   Future<void> clearContext() async {
-    final box = Hive.box('paios_storage');
     await _purgeChatImages(currentChat, context);
     context.clear();
     contextSize = 0;
@@ -511,9 +625,12 @@ class ChatRepository {
     lastImagePath = null;
     lastImageDescription = null;
     chats.remove(currentChat);
-    await box.put("chats", jsonEncode(chats));
-    await box.put("context", jsonEncode(context));
-    await box.put("contextSize", contextSize);
+    await _persistChatsMap();
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put("context", jsonEncode(context));
+      await box.put("contextSize", contextSize);
+    }
     notifyEngine();
   }
 
@@ -559,6 +676,7 @@ class ChatRepository {
   /// Scans `<appDataDir>/chat_images/chat_<id>` post-boot and removes folders
   /// whose chat ID no longer exists in saved [chats] or active [currentChat].
   Future<void> cleanupOrphanedChatImages() async {
+    if (!chatsLoadedSuccessfully) return;
     try {
       final baseDir = _resolveBaseStorageDir();
       final imagesRoot = Directory(

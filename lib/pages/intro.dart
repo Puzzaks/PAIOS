@@ -509,6 +509,61 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     });
   }
 
+  Widget _buildTelemetrySlide(
+    BuildContext context,
+    AIEngine engine,
+    Cards cards,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    return M3xAdaptiveSplitHero(
+      heroPane: _buildHeroHeader(
+        visual:
+            Icon(Icons.query_stats_rounded, size: 72, color: scheme.primary),
+        title: engine.dict.value("intro_telemetry_title"),
+        description: engine.dict.value("intro_telemetry_desc"),
+        scheme: scheme,
+        textTheme: textTheme,
+      ),
+      contentPane: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          cards.cardGroup([
+            CardContents.turn(
+              title: engine.dict.value("allow_anonymous_usage"),
+              subtitle: engine.dict.value("allow_anonymous_usage_desc"),
+              value: engine.analytics,
+              action: () {
+                setState(() => engine.analytics = !engine.analytics);
+                if (engine.analytics) {
+                  engine.startAnalytics();
+                } else {
+                  engine.stopAnalytics();
+                }
+              },
+              switcher: (val) {
+                setState(() => engine.analytics = val);
+                if (val) {
+                  engine.startAnalytics();
+                } else {
+                  engine.stopAnalytics();
+                }
+              },
+            ),
+          ]),
+          const SizedBox(height: 12),
+          text.infoShort(
+            title: engine.dict.value("telemetry_privacy_guarantee"),
+            subtitle: "",
+            action: () {},
+            context: context,
+          ),
+        ],
+      ),
+    );
+  }
+
   // ── BRANCH A: SUPPORTED / READY / DOWNLOADING ─────────────────────────────
 
   List<Widget> _buildBranchASlides(
@@ -597,52 +652,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       ),
 
       // Slide A-2: Anonymous Stability & Telemetry
-      M3xAdaptiveSplitHero(
-        heroPane: _buildHeroHeader(
-          visual:
-              Icon(Icons.query_stats_rounded, size: 72, color: scheme.primary),
-          title: engine.dict.value("intro_telemetry_title"),
-          description: engine.dict.value("intro_telemetry_desc"),
-          scheme: scheme,
-          textTheme: textTheme,
-        ),
-        contentPane: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            cards.cardGroup([
-              CardContents.turn(
-                title: engine.dict.value("allow_anonymous_usage"),
-                subtitle: engine.dict.value("allow_anonymous_usage_desc"),
-                value: engine.analytics,
-                action: () {
-                  setState(() => engine.analytics = !engine.analytics);
-                  if (engine.analytics) {
-                    engine.startAnalytics();
-                  } else {
-                    engine.stopAnalytics();
-                  }
-                },
-                switcher: (val) {
-                  setState(() => engine.analytics = val);
-                  if (val) {
-                    engine.startAnalytics();
-                  } else {
-                    engine.stopAnalytics();
-                  }
-                },
-              ),
-            ]),
-            const SizedBox(height: 12),
-            text.infoShort(
-              title: engine.dict.value("telemetry_privacy_guarantee"),
-              subtitle: "",
-              action: () {},
-              context: context,
-            ),
-          ],
-        ),
-      ),
+      _buildTelemetrySlide(context, engine, cards, scheme, textTheme),
 
       // Slide A-3: Default Assistant Setup
       M3xAdaptiveSplitHero(
@@ -1225,7 +1235,10 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
         ),
       ),
 
-      // Slide B-2: Troubleshooting & Action Buttons + Try Demo Mode
+      // Slide B-2: Anonymous Stability & Telemetry (opt-in consent)
+      _buildTelemetrySlide(context, engine, cards, scheme, textTheme),
+
+      // Slide B-3: Troubleshooting & Action Buttons + Try Demo Mode
       M3xAdaptiveSplitHero(
         heroPane: _buildHeroHeader(
           visual:

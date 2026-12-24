@@ -375,6 +375,7 @@ class GeminiNano {
     String? imagePath,
     String? imageBase64,
     bool downsample = true,
+    Duration timeout = const Duration(seconds: 60),
   }) async {
     if (!_isAndroidPlatform) {
       return "Error";
@@ -388,37 +389,45 @@ class GeminiNano {
       imageBase64: imageBase64,
       downsample: downsample,
     );
-    bool isFinished = false;
-    String response = "Loading...";
+    final completer = Completer<String>();
+    String response = "";
     final sub = stream.listen(
       (AiEvent event) {
         if (event.status == AiEventStatus.streaming) {
-          response = event.response!.text;
-        }
-        if (event.status == AiEventStatus.done) {
-          isFinished = true;
-        }
-        if (event.status == AiEventStatus.error) {
-          response = "Error";
-          isFinished = true;
+          final text = event.response?.text;
+          if (text != null && text.isNotEmpty) {
+            response = text;
+          }
+        } else if (event.status == AiEventStatus.done) {
+          final doneText = event.response?.text;
+          if (doneText != null && doneText.isNotEmpty) {
+            response = doneText;
+          }
+          if (!completer.isCompleted) {
+            completer.complete(response.isNotEmpty ? response : "Error");
+          }
+        } else if (event.status == AiEventStatus.error) {
+          if (!completer.isCompleted) {
+            completer.complete("Error");
+          }
         }
       },
       onError: (_) {
-        response = "Error";
-        isFinished = true;
+        if (!completer.isCompleted) {
+          completer.complete("Error");
+        }
       },
       onDone: () {
-        isFinished = true;
+        if (!completer.isCompleted) {
+          completer.complete(response.isNotEmpty ? response : "Error");
+        }
       },
     );
     try {
-      while (true) {
-        if (isFinished) {
-          return response;
-        } else {
-          await Future.delayed(const Duration(milliseconds: 50));
-        }
-      }
+      return await completer.future.timeout(
+        timeout,
+        onTimeout: () => response.isNotEmpty ? response : "Error",
+      );
     } finally {
       await sub.cancel();
     }

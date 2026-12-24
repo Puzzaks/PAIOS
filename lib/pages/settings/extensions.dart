@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
@@ -9,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
 import '../../services/internal_tools_service.dart';
 import 'package:geminilocal/services/mcp_client_service.dart';
+import 'package:geminilocal/services/mcp_oauth_service.dart';
 import '../support/elements.dart';
 
 class ExtensionsSettingsPage extends StatefulWidget {
@@ -62,18 +64,19 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
             ? parsedSearchHost
             : engine.searxngInstanceUrl);
 
-    return InkWell(
-      onTap: isSearchModule
-          ? () => _openSearxngPicker(context, engine)
-          : () => _showExtensionDetails(
-                context,
-                mod.id,
-                modTools,
-                isEnabled,
-                customTitle: mod.localizedTitle(engine.dict),
-                customIcon: iconData,
-              ),
-      child: Padding(
+    return MergeSemantics(
+      child: InkWell(
+        onTap: isSearchModule
+            ? () => _openSearxngPicker(context, engine)
+            : () => _showExtensionDetails(
+                  context,
+                  mod.id,
+                  modTools,
+                  isEnabled,
+                  customTitle: mod.localizedTitle(engine.dict),
+                  customIcon: iconData,
+                ),
+        child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: Row(
           children: [
@@ -175,6 +178,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
           ],
         ),
       ),
+      ),
     );
   }
 
@@ -207,9 +211,10 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     final toolsSummary =
         "${server.enabledTools.length}/${server.tools.length} $toolUnit";
 
-    return InkWell(
-      onTap: () => _showMcpServerDetails(context, server.id),
-      child: Padding(
+    return MergeSemantics(
+      child: InkWell(
+        onTap: () => _showMcpServerDetails(context, server.id),
+        child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: Row(
           children: [
@@ -310,6 +315,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -467,13 +473,14 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     } catch (_) {}
 
     final selfPkg = AIEngine.canonicalExtensionId('paios');
+    final mcpPkg = AIEngine.canonicalExtensionId('paios_mcp');
     final Map<String, List<M3xTool>> grouped = {};
     for (final t in tools) {
       final rawPkg = (t.packageName != null && t.packageName!.trim().isNotEmpty)
           ? t.packageName!
           : (t.app ?? 'unknown');
       final appPkg = AIEngine.canonicalExtensionId(rawPkg);
-      if (appPkg == selfPkg) continue;
+      if (appPkg == selfPkg || appPkg == mcpPkg) continue;
       grouped.putIfAbsent(appPkg, () => []).add(t);
     }
 
@@ -483,7 +490,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
           ? t.packageName!
           : (t.app ?? 'unknown');
       final appPkg = AIEngine.canonicalExtensionId(rawPkg);
-      if (appPkg == selfPkg) continue;
+      if (appPkg == selfPkg || appPkg == mcpPkg) continue;
       if (!grouped.containsKey(appPkg)) {
         grouped[appPkg] = [t];
       } else if (!grouped[appPkg]!.any((existing) => existing.name == t.name)) {
@@ -493,7 +500,8 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
 
     // Canonicalize apps list and merge
     final canonicalApps = apps.map((a) => AIEngine.canonicalExtensionId(a)).toSet();
-    final Set<String> allPkgs = {...canonicalApps, ...grouped.keys}..removeWhere((p) => p == selfPkg);
+    final Set<String> allPkgs = {...canonicalApps, ...grouped.keys}
+      ..removeWhere((p) => p == selfPkg || p == mcpPkg);
 
     // Also verify whether each proposal in mesh_proposals.json is installed via native package manager
     for (final p in proposals) {
@@ -545,22 +553,79 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     }
   }
 
-  Future<void> _openStoreOrRepo(String pkg, String? fallbackUrl, {bool tryMarket = true}) async {
+  Future<void> _openStoreOrRepo(
+    String pkg,
+    String? fallbackUrl, {
+    String? githubUrl,
+    bool tryMarket = true,
+  }) async {
+    final engine = Provider.of<AIEngine>(context, listen: false);
     final canon = AIEngine.canonicalExtensionId(pkg);
+    final String appVersion =
+        engine.promptEngine.appInfo['version']?.toString().toLowerCase() ?? '';
+    final bool isGitHubFlavor = appVersion.contains('-github');
+    final bool isFDroidFlavor = appVersion.contains('-fdroid');
+    final String? trimmedGitHub =
+        (githubUrl != null && githubUrl.trim().isNotEmpty)
+            ? githubUrl.trim()
+            : null;
+    final String? trimmedUrl =
+        (fallbackUrl != null && fallbackUrl.trim().isNotEmpty)
+            ? fallbackUrl.trim()
+            : null;
+
+    if (isGitHubFlavor) {
+      final String? targetUrl = trimmedGitHub ?? trimmedUrl;
+      if (targetUrl != null) {
+        try {
+          await launchUrl(
+            Uri.parse(targetUrl),
+            mode: LaunchMode.externalApplication,
+          );
+          return;
+        } catch (_) {}
+      }
+    }
+
+    if (isFDroidFlavor) {
+      if (tryMarket) {
+        try {
+          final launched = await launchUrl(
+            Uri.parse('market://details?id=$canon'),
+            mode: LaunchMode.externalApplication,
+          );
+          if (launched) return;
+        } catch (_) {}
+      }
+      final String? targetUrl = trimmedGitHub ?? trimmedUrl;
+      if (targetUrl != null) {
+        try {
+          await launchUrl(
+            Uri.parse(targetUrl),
+            mode: LaunchMode.externalApplication,
+          );
+          return;
+        } catch (_) {}
+      }
+    }
+
     if (tryMarket) {
       final marketUri = Uri.parse('market://details?id=$canon');
       try {
-        final launched = await launchUrl(marketUri, mode: LaunchMode.externalApplication);
+        final launched = await launchUrl(
+          marketUri,
+          mode: LaunchMode.externalApplication,
+        );
         if (launched) return;
       } catch (_) {}
     }
 
-    final urlStr = (fallbackUrl != null && fallbackUrl.trim().isNotEmpty)
-        ? fallbackUrl.trim()
-        : null;
-    if (urlStr == null) return;
+    if (trimmedUrl == null) return;
     try {
-      await launchUrl(Uri.parse(urlStr), mode: LaunchMode.externalApplication);
+      await launchUrl(
+        Uri.parse(trimmedUrl),
+        mode: LaunchMode.externalApplication,
+      );
     } catch (_) {}
   }
 
@@ -879,6 +944,8 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                   : Padding(
                       padding: const EdgeInsets.only(left: 5),
                       child: IconButton(
+                        tooltip:
+                            MaterialLocalizations.of(context).backButtonTooltip,
                         onPressed:
                             widget.onBack ?? () => Navigator.pop(context),
                         icon: const Icon(Icons.arrow_back_rounded),
@@ -1098,9 +1165,10 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                       _findProposal(pkg)?['icon']?.toString(),
                                     );
 
-                                    return InkWell(
-                                      onTap: () => _showExtensionDetails(context, pkg, tools, isEnabled),
-                                      child: Padding(
+                                    return MergeSemantics(
+                                      child: InkWell(
+                                        onTap: () => _showExtensionDetails(context, pkg, tools, isEnabled),
+                                        child: Padding(
                                         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                                         child: Row(
                                           children: [
@@ -1159,6 +1227,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                           ],
                                         ),
                                       ),
+                                      ),
                                     );
                                   }).toList(),
                                 ),
@@ -1181,7 +1250,12 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                   final isAvailable = status.toLowerCase() == 'available';
 
                                   return InkWell(
-                                    onTap: () => _openStoreOrRepo(pkg, proposal['url']?.toString(), tryMarket: isAvailable),
+                                    onTap: () => _openStoreOrRepo(
+                                      pkg,
+                                      proposal['url']?.toString(),
+                                      githubUrl: proposal['githubUrl']?.toString(),
+                                      tryMarket: isAvailable,
+                                    ),
                                     child: Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                                       child: Row(
@@ -1299,7 +1373,9 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
 }
 
 class _AddMcpServerPage extends StatefulWidget {
-  const _AddMcpServerPage();
+  final McpServerConfig? existingServer;
+
+  const _AddMcpServerPage({this.existingServer});
 
   @override
   State<_AddMcpServerPage> createState() => _AddMcpServerPageState();
@@ -1315,15 +1391,188 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
   final TextEditingController _urlController = TextEditingController();
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _tokenController = TextEditingController();
+  final TextEditingController _apiKeyNameController = TextEditingController();
+  final TextEditingController _apiKeyValueController = TextEditingController();
+  final TextEditingController _oauthClientIdController =
+      TextEditingController();
+  final TextEditingController _oauthAuthUrlController = TextEditingController();
+  final TextEditingController _oauthTokenUrlController =
+      TextEditingController();
+  final TextEditingController _oauthScopeController = TextEditingController();
+
+  McpAuthType _authType = McpAuthType.none;
+  McpApiKeyLocation _apiKeyLocation = McpApiKeyLocation.header;
   bool _isConnecting = false;
+  bool _isAuthorizingOAuth = false;
   bool _obscureToken = true;
+  bool _obscureApiKeyValue = true;
+  bool _allowInsecureLanHttp = false;
+  bool _hasUnsavedOAuthTokens = false;
+  String _lastNormalizedUrl = '';
+  String? _oauthEphemeralClientId;
+  String? _oauthClientSecret;
+  String? _oauthAccessToken;
+  String? _oauthRefreshToken;
+  DateTime? _oauthTokenExpiresAt;
   String? _errorMessage;
+
+  bool get _isEditing => widget.existingServer != null;
+
+  bool get _isBusy => _isConnecting || _isAuthorizingOAuth;
+
+  bool get _isOAuthTokenExpired =>
+      _oauthTokenExpiresAt != null &&
+      !DateTime.now().isBefore(_oauthTokenExpiresAt!);
+
+  bool get _hasOAuthRefreshToken =>
+      _oauthRefreshToken != null && _oauthRefreshToken!.trim().isNotEmpty;
+
+  bool get _isOAuthExpiredWithoutRefresh =>
+      _oauthAccessToken != null &&
+      _oauthAccessToken!.trim().isNotEmpty &&
+      _isOAuthTokenExpired &&
+      !_hasOAuthRefreshToken;
+
+  bool get _hasOAuthToken =>
+      _oauthAccessToken != null &&
+      _oauthAccessToken!.trim().isNotEmpty &&
+      (!_isOAuthTokenExpired || _hasOAuthRefreshToken);
+
+  String? get _effectiveOAuthClientId {
+    final manual = _oauthClientIdController.text.trim();
+    if (manual.isNotEmpty) return manual;
+    final ephemeral = _oauthEphemeralClientId?.trim();
+    return (ephemeral != null && ephemeral.isNotEmpty) ? ephemeral : null;
+  }
+
+  String _t(AIEngine engine, String key, String fallback) {
+    return engine.dict.tryValue(key) ?? fallback;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existingServer;
+    if (existing != null) {
+      _nameController.text = existing.name;
+      _urlController.text = existing.url;
+      _lastNormalizedUrl = _normalizePresetUrl(existing.url);
+      _authType = existing.authType;
+      _allowInsecureLanHttp = existing.allowInsecureLanHttp;
+      if (existing.bearerToken != null) {
+        _tokenController.text = existing.bearerToken!;
+      }
+      if (existing.apiKeyName != null) {
+        _apiKeyNameController.text = existing.apiKeyName!;
+      }
+      if (existing.apiKeyValue != null) {
+        _apiKeyValueController.text = existing.apiKeyValue!;
+      }
+      _apiKeyLocation = existing.apiKeyLocation;
+      if (existing.oauthClientId != null &&
+          existing.oauthClientId!.trim().isNotEmpty) {
+        if (McpOAuthService.isEphemeralLoopbackClientId(
+          existing.oauthClientId,
+        )) {
+          _oauthEphemeralClientId = existing.oauthClientId!.trim();
+        } else {
+          _oauthClientIdController.text = existing.oauthClientId!.trim();
+        }
+      }
+      _oauthClientSecret = existing.oauthClientSecret;
+      if (existing.oauthAuthorizationEndpoint != null) {
+        _oauthAuthUrlController.text = existing.oauthAuthorizationEndpoint!;
+      }
+      if (existing.oauthTokenEndpoint != null) {
+        _oauthTokenUrlController.text = existing.oauthTokenEndpoint!;
+      }
+      if (existing.oauthScope != null) {
+        _oauthScopeController.text = existing.oauthScope!;
+      }
+      _oauthAccessToken = existing.oauthAccessToken;
+      _oauthRefreshToken = existing.oauthRefreshToken;
+      _oauthTokenExpiresAt = existing.oauthTokenExpiresAt;
+    }
+  }
+
+  void _clearOAuthStateForUrlChange() {
+    _oauthAccessToken = null;
+    _oauthRefreshToken = null;
+    _oauthTokenExpiresAt = null;
+    _oauthClientSecret = null;
+    _oauthEphemeralClientId = null;
+    _hasUnsavedOAuthTokens = false;
+    _allowInsecureLanHttp = false;
+    _oauthClientIdController.clear();
+    _oauthAuthUrlController.clear();
+    _oauthTokenUrlController.clear();
+    _oauthScopeController.clear();
+  }
+
+  String? _validateAuthTransportSecurity(
+    AIEngine engine,
+    String trimmedUrl,
+    McpAuthType authType,
+  ) {
+    if (!McpClientService.isInsecureAuthUrl(
+      trimmedUrl,
+      authType,
+      allowPrivateLan: _allowInsecureLanHttp,
+    )) {
+      return null;
+    }
+    final host = Uri.tryParse(trimmedUrl)?.host ?? '';
+    if (McpClientService.isPrivateLanHost(host)) {
+      return engine.dict.value("mcp_insecure_http_lan_error");
+    }
+    return engine.dict.value("mcp_insecure_http_public_error");
+  }
+
+  Future<void> _confirmDiscardUnsavedOAuth(AIEngine engine) async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final scheme = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          title: Text(engine.dict.value("mcp_oauth_discard_title")),
+          content: Text(engine.dict.value("mcp_oauth_discard_desc")),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(engine.dict.value("mcp_cancel")),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(engine.dict.value("mcp_oauth_discard_action")),
+            ),
+          ],
+        );
+      },
+    );
+    if (discard == true && mounted) {
+      setState(() => _hasUnsavedOAuthTokens = false);
+      Navigator.of(context).pop();
+    }
+  }
 
   @override
   void dispose() {
     _urlController.dispose();
     _nameController.dispose();
     _tokenController.dispose();
+    _apiKeyNameController.dispose();
+    _apiKeyValueController.dispose();
+    _oauthClientIdController.dispose();
+    _oauthAuthUrlController.dispose();
+    _oauthTokenUrlController.dispose();
+    _oauthScopeController.dispose();
     super.dispose();
   }
 
@@ -1354,10 +1603,12 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
 
   InputDecoration _fieldDecoration(
     ColorScheme scheme, {
+    String? labelText,
     required String hintText,
     Widget? suffixIcon,
   }) {
     return InputDecoration(
+      labelText: labelText,
       hintText: hintText,
       filled: true,
       fillColor: scheme.surfaceContainer,
@@ -1379,6 +1630,156 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
     );
   }
 
+  Future<bool> _startOAuthFlow(AIEngine engine) async {
+    final trimmedUrl = _urlController.text.trim();
+    if (!_isValidHttpUrl(trimmedUrl)) {
+      setState(() {
+        _errorMessage = engine.dict.value("mcp_server_url_invalid");
+      });
+      return false;
+    }
+
+    final securityError = _validateAuthTransportSecurity(
+      engine,
+      trimmedUrl,
+      McpAuthType.oauth,
+    );
+    if (securityError != null) {
+      setState(() {
+        _errorMessage = securityError;
+      });
+      return false;
+    }
+
+    if (kIsWeb) {
+      setState(() {
+        _errorMessage = _t(
+          engine,
+          "mcp_oauth_web_unsupported",
+          "Browser OAuth sign-in is not supported on web.",
+        );
+      });
+      return false;
+    }
+
+    setState(() {
+      _isAuthorizingOAuth = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final trimmedClientId = _oauthClientIdController.text.trim();
+      final trimmedAuthUrl = _oauthAuthUrlController.text.trim();
+      final trimmedTokenUrl = _oauthTokenUrlController.text.trim();
+      final trimmedScope = _oauthScopeController.text.trim();
+
+      final result = await McpOAuthService.authorize(
+        mcpUrl: trimmedUrl,
+        clientId: trimmedClientId.isEmpty ? null : trimmedClientId,
+        clientSecret: _oauthClientSecret,
+        authorizationEndpoint: trimmedAuthUrl.isEmpty ? null : trimmedAuthUrl,
+        tokenEndpoint: trimmedTokenUrl.isEmpty ? null : trimmedTokenUrl,
+        scope: trimmedScope.isEmpty ? null : trimmedScope,
+      );
+
+      if (!mounted) return false;
+      HapticFeedback.mediumImpact();
+
+      final returnedClientId = result.clientId?.trim();
+      final isEphemeral = result.isEphemeralClient ||
+          McpOAuthService.isEphemeralLoopbackClientId(returnedClientId);
+
+      setState(() {
+        _isAuthorizingOAuth = false;
+        _authType = McpAuthType.oauth;
+        _oauthAccessToken = result.accessToken;
+        _oauthRefreshToken = result.refreshToken;
+        _oauthTokenExpiresAt = result.expiresAt;
+        if (returnedClientId != null && returnedClientId.isNotEmpty) {
+          if (isEphemeral) {
+            _oauthEphemeralClientId = returnedClientId;
+          } else {
+            _oauthEphemeralClientId = null;
+            _oauthClientIdController.text = returnedClientId;
+          }
+        }
+        _oauthClientSecret = result.clientSecret ?? _oauthClientSecret;
+        if (result.authorizationEndpoint.trim().isNotEmpty) {
+          _oauthAuthUrlController.text = result.authorizationEndpoint.trim();
+        }
+        if (result.tokenEndpoint.trim().isNotEmpty) {
+          _oauthTokenUrlController.text = result.tokenEndpoint.trim();
+        }
+        if (result.scope != null && result.scope!.trim().isNotEmpty) {
+          _oauthScopeController.text = result.scope!.trim();
+        }
+      });
+
+      if (_isEditing) {
+        final existing = widget.existingServer!;
+        final trimmedName = _nameController.text.trim();
+        final effectiveClientId = _effectiveOAuthClientId;
+        final updatedAuthUrl = _oauthAuthUrlController.text.trim();
+        final updatedTokenUrl = _oauthTokenUrlController.text.trim();
+        final updatedScope = _oauthScopeController.text.trim();
+        final updated = McpServerConfig(
+          id: existing.id,
+          name: trimmedName.isEmpty ? existing.name : trimmedName,
+          url: trimmedUrl,
+          authType: McpAuthType.oauth,
+          bearerToken: null,
+          apiKeyName: null,
+          apiKeyValue: null,
+          apiKeyLocation: _apiKeyLocation,
+          oauthClientId: effectiveClientId,
+          oauthClientSecret: _oauthClientSecret,
+          oauthAuthorizationEndpoint:
+              updatedAuthUrl.isNotEmpty ? updatedAuthUrl : null,
+          oauthTokenEndpoint:
+              updatedTokenUrl.isNotEmpty ? updatedTokenUrl : null,
+          oauthScope: updatedScope.isNotEmpty ? updatedScope : null,
+          oauthAccessToken: _oauthAccessToken,
+          oauthRefreshToken: _oauthRefreshToken,
+          oauthTokenExpiresAt: _oauthTokenExpiresAt,
+          allowInsecureLanHttp: _allowInsecureLanHttp,
+          enabled: existing.enabled,
+          description: existing.description,
+          tools: existing.tools,
+          lastSyncedAt: existing.lastSyncedAt,
+          lastError: null,
+        );
+        await engine.updateMcpServer(updated, rediscover: false);
+        if (mounted) {
+          setState(() => _hasUnsavedOAuthTokens = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(engine.dict.value("mcp_oauth_saved")),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+      } else {
+        setState(() => _hasUnsavedOAuthTokens = true);
+      }
+
+      return true;
+    } on McpOAuthException catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _isAuthorizingOAuth = false;
+        _errorMessage = e.message;
+      });
+      return false;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _isAuthorizingOAuth = false;
+        _errorMessage = e.toString();
+      });
+      return false;
+    }
+  }
+
   Future<void> _submit(AIEngine engine) async {
     final trimmedUrl = _urlController.text.trim();
     if (!_isValidHttpUrl(trimmedUrl)) {
@@ -1388,8 +1789,43 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
       return;
     }
 
+    final securityError = _validateAuthTransportSecurity(
+      engine,
+      trimmedUrl,
+      _authType,
+    );
+    if (securityError != null) {
+      setState(() {
+        _errorMessage = securityError;
+      });
+      return;
+    }
+
+    final trimmedApiKeyName = _apiKeyNameController.text.trim();
+    final trimmedApiKeyValue = _apiKeyValueController.text.trim();
+    if (_authType == McpAuthType.apiKey &&
+        (trimmedApiKeyName.isEmpty || trimmedApiKeyValue.isEmpty)) {
+      setState(() {
+        _errorMessage = _t(
+          engine,
+          "mcp_api_key_required",
+          "Please enter both API key name and value.",
+        );
+      });
+      return;
+    }
+
+    if (_authType == McpAuthType.oauth && !_hasOAuthToken) {
+      final authorized = await _startOAuthFlow(engine);
+      if (!authorized || !mounted) return;
+    }
+
     final trimmedName = _nameController.text.trim();
     final trimmedToken = _tokenController.text.trim();
+    final effectiveClientId = _effectiveOAuthClientId;
+    final trimmedAuthUrl = _oauthAuthUrlController.text.trim();
+    final trimmedTokenUrl = _oauthTokenUrlController.text.trim();
+    final trimmedScope = _oauthScopeController.text.trim();
 
     setState(() {
       _isConnecting = true;
@@ -1397,15 +1833,99 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
     });
 
     try {
-      await engine.addMcpServer(
-        url: trimmedUrl,
-        name: trimmedName.isEmpty ? null : trimmedName,
-        bearerToken: trimmedToken.isEmpty ? null : trimmedToken,
-      );
+      final bearerToken =
+          _authType == McpAuthType.bearer && trimmedToken.isNotEmpty
+              ? trimmedToken
+              : null;
+      final apiKeyName =
+          _authType == McpAuthType.apiKey && trimmedApiKeyName.isNotEmpty
+              ? trimmedApiKeyName
+              : null;
+      final apiKeyValue =
+          _authType == McpAuthType.apiKey && trimmedApiKeyValue.isNotEmpty
+              ? trimmedApiKeyValue
+              : null;
+      final oauthClientId =
+          _authType == McpAuthType.oauth ? effectiveClientId : null;
+      final oauthClientSecret =
+          _authType == McpAuthType.oauth ? _oauthClientSecret : null;
+      final oauthAuthEndpoint =
+          _authType == McpAuthType.oauth && trimmedAuthUrl.isNotEmpty
+              ? trimmedAuthUrl
+              : null;
+      final oauthTokenEndpoint =
+          _authType == McpAuthType.oauth && trimmedTokenUrl.isNotEmpty
+              ? trimmedTokenUrl
+              : null;
+      final oauthScope =
+          _authType == McpAuthType.oauth && trimmedScope.isNotEmpty
+              ? trimmedScope
+              : null;
+      final oauthAccessToken =
+          _authType == McpAuthType.oauth ? _oauthAccessToken : null;
+      final oauthRefreshToken =
+          _authType == McpAuthType.oauth ? _oauthRefreshToken : null;
+      final oauthTokenExpiresAt =
+          _authType == McpAuthType.oauth ? _oauthTokenExpiresAt : null;
+
+      if (_isEditing) {
+        final existing = widget.existingServer!;
+        final updated = McpServerConfig(
+          id: existing.id,
+          name: trimmedName.isEmpty ? existing.name : trimmedName,
+          url: trimmedUrl,
+          authType: _authType,
+          bearerToken: bearerToken,
+          apiKeyName: apiKeyName,
+          apiKeyValue: apiKeyValue,
+          apiKeyLocation: _apiKeyLocation,
+          oauthClientId: oauthClientId,
+          oauthClientSecret: oauthClientSecret,
+          oauthAuthorizationEndpoint: oauthAuthEndpoint,
+          oauthTokenEndpoint: oauthTokenEndpoint,
+          oauthScope: oauthScope,
+          oauthAccessToken: oauthAccessToken,
+          oauthRefreshToken: oauthRefreshToken,
+          oauthTokenExpiresAt: oauthTokenExpiresAt,
+          allowInsecureLanHttp: _allowInsecureLanHttp,
+          enabled: existing.enabled,
+          description: existing.description,
+          tools: existing.tools,
+          lastSyncedAt: existing.lastSyncedAt,
+          lastError: null,
+        );
+        await engine.updateMcpServer(updated, rediscover: true);
+      } else {
+        await engine.addMcpServer(
+          url: trimmedUrl,
+          name: trimmedName.isEmpty ? null : trimmedName,
+          authType: _authType,
+          bearerToken: bearerToken,
+          apiKeyName: apiKeyName,
+          apiKeyValue: apiKeyValue,
+          apiKeyLocation: _apiKeyLocation,
+          oauthClientId: oauthClientId,
+          oauthClientSecret: oauthClientSecret,
+          oauthAuthorizationEndpoint: oauthAuthEndpoint,
+          oauthTokenEndpoint: oauthTokenEndpoint,
+          oauthScope: oauthScope,
+          oauthAccessToken: oauthAccessToken,
+          oauthRefreshToken: oauthRefreshToken,
+          oauthTokenExpiresAt: oauthTokenExpiresAt,
+        );
+      }
+
       if (!mounted) return;
+      _hasUnsavedOAuthTokens = false;
       HapticFeedback.mediumImpact();
       Navigator.of(context).pop();
     } on McpException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isConnecting = false;
+        _errorMessage = e.message;
+      });
+    } on McpOAuthException catch (e) {
       if (!mounted) return;
       setState(() {
         _isConnecting = false;
@@ -1420,43 +1940,96 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
     }
   }
 
+  Widget _buildAuthTypeChip(
+    McpAuthType type,
+    String label,
+    IconData icon,
+  ) {
+    final selected = _authType == type;
+    return ChoiceChip(
+      avatar: Icon(icon, size: 18),
+      label: Text(label),
+      selected: selected,
+      onSelected: _isBusy
+          ? null
+          : (isSelected) {
+              if (!isSelected) return;
+              HapticFeedback.selectionClick();
+              setState(() {
+                _authType = type;
+                _errorMessage = null;
+              });
+            },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final successColor =
+        isDark ? Colors.green.shade300 : Colors.green.shade700;
 
     return Consumer<AIEngine>(
       builder: (context, engine, _) {
         final existingUrls = engine.mcpServers
             .map((s) => _normalizePresetUrl(s.url))
             .toSet();
-        final availablePresets = _presets
-            .where((p) => !existingUrls.contains(_normalizePresetUrl(p.url)))
-            .toList(growable: false);
+        final availablePresets = _isEditing
+            ? const <({String label, String url})>[]
+            : _presets
+                .where(
+                  (p) => !existingUrls.contains(_normalizePresetUrl(p.url)),
+                )
+                .toList(growable: false);
         final canSubmit =
-            !_isConnecting && _isValidHttpUrl(_urlController.text.trim());
+            !_isBusy && _isValidHttpUrl(_urlController.text.trim());
+        final pageTitle = _isEditing
+            ? _t(engine, "mcp_edit_server", "Edit MCP Server")
+            : engine.dict.value("mcp_add_server");
+        final primaryActionLabel = _isConnecting
+            ? engine.dict.value("mcp_connecting")
+            : _isAuthorizingOAuth
+                ? _t(engine, "mcp_oauth_signing_in", "Signing in...")
+                : _isEditing
+                    ? _t(engine, "mcp_save_changes", "Save & Reconnect")
+                    : engine.dict.value("mcp_connect_discover");
 
-        return Scaffold(
-          body: CustomScrollView(
-            slivers: [
-              SliverAppBar.large(
-                surfaceTintColor: Colors.transparent,
-                pinned: true,
-                leading: Padding(
-                  padding: const EdgeInsetsDirectional.only(start: 5),
-                  child: IconButton(
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    onPressed:
-                        _isConnecting ? null : () => Navigator.pop(context),
+        return PopScope(
+          canPop: !_hasUnsavedOAuthTokens,
+          onPopInvokedWithResult: (didPop, _) async {
+            if (didPop) return;
+            await _confirmDiscardUnsavedOAuth(engine);
+          },
+          child: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                SliverAppBar.large(
+                  surfaceTintColor: Colors.transparent,
+                  pinned: true,
+                  leading: Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 5),
+                    child: IconButton(
+                      tooltip:
+                          MaterialLocalizations.of(context).backButtonTooltip,
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      onPressed: _isBusy
+                          ? null
+                          : () {
+                              if (_hasUnsavedOAuthTokens) {
+                                _confirmDiscardUnsavedOAuth(engine);
+                              } else {
+                                Navigator.pop(context);
+                              }
+                            },
+                    ),
                   ),
-                ),
-                title: Text(engine.dict.value("mcp_add_server")),
+                title: Text(pageTitle),
                 actions: [
                   IconButton(
-                    tooltip: _isConnecting
-                        ? engine.dict.value("mcp_connecting")
-                        : engine.dict.value("mcp_connect_discover"),
-                    icon: _isConnecting
+                    tooltip: primaryActionLabel,
+                    icon: _isBusy
                         ? const SizedBox(
                             width: 20,
                             height: 20,
@@ -1485,7 +2058,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                         ),
                         child: TextField(
                           controller: _nameController,
-                          enabled: !_isConnecting,
+                          enabled: !_isBusy,
                           decoration: _fieldDecoration(
                             scheme,
                             hintText: engine.dict.value("mcp_server_name_label"),
@@ -1500,10 +2073,15 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                         ),
                         child: TextField(
                           controller: _urlController,
-                          enabled: !_isConnecting,
+                          enabled: !_isBusy,
                           keyboardType: TextInputType.url,
                           autocorrect: false,
-                          onChanged: (_) => setState(() {
+                          onChanged: (value) => setState(() {
+                            final normalized = _normalizePresetUrl(value);
+                            if (normalized != _lastNormalizedUrl) {
+                              _lastNormalizedUrl = normalized;
+                              _clearOAuthStateForUrlChange();
+                            }
                             if (_errorMessage != null) {
                               _errorMessage = null;
                             }
@@ -1511,7 +2089,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                           decoration: _fieldDecoration(
                             scheme,
                             hintText: engine.dict.value("mcp_server_url_hint"),
-                            suffixIcon: _isConnecting
+                            suffixIcon: _isBusy
                                 ? const Padding(
                                     padding: EdgeInsets.all(14),
                                     child: SizedBox(
@@ -1528,6 +2106,8 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                                         onPressed: () {
                                           setState(() {
                                             _urlController.clear();
+                                            _lastNormalizedUrl = '';
+                                            _clearOAuthStateForUrlChange();
                                             _errorMessage = null;
                                           });
                                         },
@@ -1555,13 +2135,17 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                                     size: 16,
                                   ),
                                   label: Text(preset.label),
-                                  onPressed: _isConnecting
+                                  onPressed: _isBusy
                                       ? null
                                       : () {
                                           HapticFeedback.selectionClick();
                                           setState(() {
                                             _nameController.text = preset.label;
                                             _urlController.text = preset.url;
+                                            _lastNormalizedUrl =
+                                                _normalizePresetUrl(preset.url);
+                                            _clearOAuthStateForUrlChange();
+                                            _authType = McpAuthType.none;
                                             _errorMessage = null;
                                           });
                                         },
@@ -1583,34 +2167,510 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                         context: context,
                       ),
                       Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 15,
-                          vertical: 4,
+                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                        child: Text(
+                          _t(engine, "mcp_auth_type_label", "Auth type"),
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
-                        child: TextField(
-                          controller: _tokenController,
-                          enabled: !_isConnecting,
-                          obscureText: _obscureToken,
-                          autocorrect: false,
-                          decoration: _fieldDecoration(
-                            scheme,
-                            hintText:
-                                engine.dict.value("mcp_server_token_label"),
-                            suffixIcon: IconButton(
-                              onPressed: _isConnecting
-                                  ? null
-                                  : () => setState(
-                                        () => _obscureToken = !_obscureToken,
-                                      ),
-                              icon: Icon(
-                                _obscureToken
-                                    ? Icons.visibility_rounded
-                                    : Icons.visibility_off_rounded,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(15, 0, 15, 8),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            _buildAuthTypeChip(
+                              McpAuthType.none,
+                              _t(engine, "mcp_auth_none", "None"),
+                              Icons.lock_open_rounded,
+                            ),
+                            _buildAuthTypeChip(
+                              McpAuthType.bearer,
+                              _t(engine, "mcp_auth_bearer", "Bearer"),
+                              Icons.vpn_key_rounded,
+                            ),
+                            _buildAuthTypeChip(
+                              McpAuthType.apiKey,
+                              _t(engine, "mcp_auth_api_key", "API Key"),
+                              Icons.key_rounded,
+                            ),
+                            _buildAuthTypeChip(
+                              McpAuthType.oauth,
+                              _t(engine, "mcp_auth_oauth", "OAuth 2.0"),
+                              Icons.verified_user_rounded,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_authType == McpAuthType.bearer)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 4,
+                          ),
+                          child: TextField(
+                            controller: _tokenController,
+                            enabled: !_isBusy,
+                            obscureText: _obscureToken,
+                            autocorrect: false,
+                            onChanged: (_) {
+                              if (_errorMessage != null) {
+                                setState(() => _errorMessage = null);
+                              }
+                            },
+                            decoration: _fieldDecoration(
+                              scheme,
+                              labelText:
+                                  engine.dict.value("mcp_server_token_label"),
+                              hintText: engine.dict
+                                      .tryValue("mcp_server_token_hint") ??
+                                  engine.dict.value("mcp_server_token_label"),
+                              suffixIcon: IconButton(
+                                onPressed: _isBusy
+                                    ? null
+                                    : () => setState(
+                                          () => _obscureToken = !_obscureToken,
+                                        ),
+                                icon: Icon(
+                                  _obscureToken
+                                      ? Icons.visibility_rounded
+                                      : Icons.visibility_off_rounded,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
+                      if (_authType == McpAuthType.apiKey) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 4,
+                          ),
+                          child: TextField(
+                            controller: _apiKeyNameController,
+                            enabled: !_isBusy,
+                            autocorrect: false,
+                            onChanged: (_) {
+                              if (_errorMessage != null) {
+                                setState(() => _errorMessage = null);
+                              }
+                            },
+                            decoration: _fieldDecoration(
+                              scheme,
+                              labelText: _t(
+                                engine,
+                                "mcp_api_key_name_label",
+                                "Key name",
+                              ),
+                              hintText: _t(
+                                engine,
+                                "mcp_api_key_name_hint",
+                                "e.g. X-API-Key or api-key",
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 4,
+                          ),
+                          child: TextField(
+                            controller: _apiKeyValueController,
+                            enabled: !_isBusy,
+                            obscureText: _obscureApiKeyValue,
+                            autocorrect: false,
+                            onChanged: (_) {
+                              if (_errorMessage != null) {
+                                setState(() => _errorMessage = null);
+                              }
+                            },
+                            decoration: _fieldDecoration(
+                              scheme,
+                              labelText: _t(
+                                engine,
+                                "mcp_api_key_value_label",
+                                "Key value",
+                              ),
+                              hintText: _t(
+                                engine,
+                                "mcp_api_key_value_hint",
+                                "Enter API key",
+                              ),
+                              suffixIcon: IconButton(
+                                onPressed: _isBusy
+                                    ? null
+                                    : () => setState(
+                                          () => _obscureApiKeyValue =
+                                              !_obscureApiKeyValue,
+                                        ),
+                                icon: Icon(
+                                  _obscureApiKeyValue
+                                      ? Icons.visibility_rounded
+                                      : Icons.visibility_off_rounded,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+                          child: Text(
+                            _t(engine, "mcp_api_key_add_to_label", "Add to"),
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 2,
+                          ),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<McpApiKeyLocation>(
+                              segments: [
+                                ButtonSegment<McpApiKeyLocation>(
+                                  value: McpApiKeyLocation.header,
+                                  icon: const Icon(Icons.http_rounded, size: 18),
+                                  label: Text(
+                                    _t(
+                                      engine,
+                                      "mcp_api_key_add_to_header",
+                                      "Header",
+                                    ),
+                                  ),
+                                ),
+                                ButtonSegment<McpApiKeyLocation>(
+                                  value: McpApiKeyLocation.query,
+                                  icon: const Icon(Icons.link_rounded, size: 18),
+                                  label: Text(
+                                    _t(
+                                      engine,
+                                      "mcp_api_key_add_to_query",
+                                      "Query Params",
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              selected: <McpApiKeyLocation>{_apiKeyLocation},
+                              onSelectionChanged: _isBusy
+                                  ? null
+                                  : (selection) {
+                                      HapticFeedback.selectionClick();
+                                      setState(() {
+                                        _apiKeyLocation = selection.first;
+                                        _errorMessage = null;
+                                      });
+                                    },
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_authType == McpAuthType.oauth)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 4,
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: scheme.outlineVariant
+                                    .withValues(alpha: 0.5),
+                              ),
+                            ),
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _t(
+                                    engine,
+                                    "mcp_oauth_desc",
+                                    "Sign in through your browser using OAuth 2.0.",
+                                  ),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    height: 1.35,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      _hasOAuthToken
+                                          ? Icons.check_circle_rounded
+                                          : _isOAuthExpiredWithoutRefresh
+                                              ? Icons.warning_amber_rounded
+                                              : Icons.info_outline_rounded,
+                                      size: 18,
+                                      color: _hasOAuthToken
+                                          ? successColor
+                                          : _isOAuthExpiredWithoutRefresh
+                                              ? scheme.error
+                                              : scheme.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _hasOAuthToken
+                                            ? _t(
+                                                engine,
+                                                "mcp_oauth_connected",
+                                                "Signed in",
+                                              )
+                                            : _isOAuthExpiredWithoutRefresh
+                                                ? engine.dict.value(
+                                                    "mcp_oauth_expired_reauth",
+                                                  )
+                                                : _t(
+                                                    engine,
+                                                    "mcp_oauth_not_connected",
+                                                    "Not signed in",
+                                                  ),
+                                        style: theme.textTheme.bodyMedium
+                                            ?.copyWith(
+                                          color: _hasOAuthToken
+                                              ? successColor
+                                              : _isOAuthExpiredWithoutRefresh
+                                                  ? scheme.error
+                                                  : scheme.onSurfaceVariant,
+                                          fontWeight: (_hasOAuthToken ||
+                                                  _isOAuthExpiredWithoutRefresh)
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (_hasUnsavedOAuthTokens) ...[
+                                  const SizedBox(height: 10),
+                                  Container(
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: scheme.tertiaryContainer,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Icon(
+                                          Icons.save_outlined,
+                                          size: 18,
+                                          color: scheme.onTertiaryContainer,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            engine.dict.value(
+                                              "mcp_oauth_unsaved_banner",
+                                            ),
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                              color: scheme.onTertiaryContainer,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 12),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton.tonalIcon(
+                                    onPressed: _isBusy
+                                        ? null
+                                        : () => _startOAuthFlow(engine),
+                                    icon: _isAuthorizingOAuth
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.login_rounded,
+                                            size: 18,
+                                          ),
+                                    label: Text(
+                                      _isAuthorizingOAuth
+                                          ? _t(
+                                              engine,
+                                              "mcp_oauth_signing_in",
+                                              "Signing in...",
+                                            )
+                                          : (_hasOAuthToken ||
+                                                  _isOAuthExpiredWithoutRefresh)
+                                              ? _t(
+                                                  engine,
+                                                  "mcp_oauth_reauthenticate",
+                                                  "Re-authenticate",
+                                                )
+                                              : _t(
+                                                  engine,
+                                                  "mcp_oauth_sign_in",
+                                                  "Sign in with Browser",
+                                                ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Theme(
+                                  data: theme.copyWith(
+                                    dividerColor: Colors.transparent,
+                                  ),
+                                  child: ExpansionTile(
+                                    tilePadding: EdgeInsets.zero,
+                                    childrenPadding:
+                                        const EdgeInsets.only(top: 8),
+                                    title: Text(
+                                      _t(
+                                        engine,
+                                        "mcp_oauth_advanced",
+                                        "Advanced OAuth settings",
+                                      ),
+                                      style:
+                                          theme.textTheme.labelLarge?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    children: [
+                                      TextField(
+                                        controller: _oauthClientIdController,
+                                        enabled: !_isBusy,
+                                        autocorrect: false,
+                                        decoration: _fieldDecoration(
+                                          scheme,
+                                          labelText: _t(
+                                            engine,
+                                            "mcp_oauth_client_id_label",
+                                            "Client ID (optional)",
+                                          ),
+                                          hintText: _t(
+                                            engine,
+                                            "mcp_oauth_client_id_label",
+                                            "Client ID (optional)",
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      TextField(
+                                        controller: _oauthAuthUrlController,
+                                        enabled: !_isBusy,
+                                        keyboardType: TextInputType.url,
+                                        autocorrect: false,
+                                        decoration: _fieldDecoration(
+                                          scheme,
+                                          labelText: _t(
+                                            engine,
+                                            "mcp_oauth_auth_url_label",
+                                            "Authorization URL (optional)",
+                                          ),
+                                          hintText: _t(
+                                            engine,
+                                            "mcp_oauth_auth_url_label",
+                                            "Authorization URL (optional)",
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      TextField(
+                                        controller: _oauthTokenUrlController,
+                                        enabled: !_isBusy,
+                                        keyboardType: TextInputType.url,
+                                        autocorrect: false,
+                                        decoration: _fieldDecoration(
+                                          scheme,
+                                          labelText: _t(
+                                            engine,
+                                            "mcp_oauth_token_url_label",
+                                            "Token URL (optional)",
+                                          ),
+                                          hintText: _t(
+                                            engine,
+                                            "mcp_oauth_token_url_label",
+                                            "Token URL (optional)",
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      TextField(
+                                        controller: _oauthScopeController,
+                                        enabled: !_isBusy,
+                                        autocorrect: false,
+                                        decoration: _fieldDecoration(
+                                          scheme,
+                                          labelText: _t(
+                                            engine,
+                                            "mcp_oauth_scope_label",
+                                            "Scope (optional)",
+                                          ),
+                                          hintText: _t(
+                                            engine,
+                                            "mcp_oauth_scope_label",
+                                            "Scope (optional)",
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (_authType != McpAuthType.none &&
+                          McpClientService.isInsecureAuthUrl(
+                            _urlController.text.trim(),
+                            _authType,
+                            allowPrivateLan: false,
+                          ) &&
+                          McpClientService.isPrivateLanHost(
+                            Uri.tryParse(_urlController.text.trim())?.host ??
+                                '',
+                          ))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 4,
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: scheme.outlineVariant
+                                    .withValues(alpha: 0.5),
+                              ),
+                            ),
+                            child: SwitchListTile(
+                              value: _allowInsecureLanHttp,
+                              onChanged: _isBusy
+                                  ? null
+                                  : (val) => setState(() {
+                                        _allowInsecureLanHttp = val;
+                                        _errorMessage = null;
+                                      }),
+                              title: Text(
+                                engine.dict.value("mcp_allow_lan_http_title"),
+                              ),
+                              subtitle: Text(
+                                engine.dict.value("mcp_allow_lan_http_desc"),
+                              ),
+                            ),
+                          ),
+                        ),
                       if (_errorMessage != null)
                         Padding(
                           padding: const EdgeInsets.symmetric(
@@ -1653,7 +2713,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                               padding: const EdgeInsets.symmetric(vertical: 14),
                             ),
                             onPressed: canSubmit ? () => _submit(engine) : null,
-                            icon: _isConnecting
+                            icon: _isBusy
                                 ? SizedBox(
                                     width: 18,
                                     height: 18,
@@ -1663,11 +2723,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                                     ),
                                   )
                                 : const Icon(Icons.hub_rounded, size: 20),
-                            label: Text(
-                              _isConnecting
-                                  ? engine.dict.value("mcp_connecting")
-                                  : engine.dict.value("mcp_connect_discover"),
-                            ),
+                            label: Text(primaryActionLabel),
                           ),
                         ),
                       ),
@@ -1676,6 +2732,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                 ),
               ),
             ],
+          ),
           ),
         );
       },
@@ -1705,6 +2762,96 @@ class _McpServerDetailsSheetState extends State<_McpServerDetailsSheet> {
   void dispose() {
     _descController.dispose();
     super.dispose();
+  }
+
+  String _t(AIEngine engine, String key, String fallback) {
+    return engine.dict.tryValue(key) ?? fallback;
+  }
+
+  void _openEditServer(McpServerConfig server) {
+    HapticFeedback.lightImpact();
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => _AddMcpServerPage(existingServer: server),
+      ),
+    );
+  }
+
+  Widget? _buildAuthBadge(
+    BuildContext context,
+    AIEngine engine,
+    McpServerConfig server,
+  ) {
+    if (server.authType == McpAuthType.none) return null;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    late final IconData icon;
+    late final String label;
+    Color bgColor = scheme.secondaryContainer;
+    Color fgColor = scheme.onSecondaryContainer;
+    switch (server.authType) {
+      case McpAuthType.bearer:
+        icon = Icons.vpn_key_rounded;
+        label = _t(engine, "mcp_auth_bearer", "Bearer");
+        break;
+      case McpAuthType.apiKey:
+        icon = Icons.key_rounded;
+        final keyName = server.apiKeyName?.trim() ?? '';
+        final baseLabel = _t(engine, "mcp_auth_api_key", "API Key");
+        label = keyName.isNotEmpty ? "$baseLabel ($keyName)" : baseLabel;
+        break;
+      case McpAuthType.oauth:
+        if (server.hasValidOAuthToken) {
+          icon = Icons.verified_user_rounded;
+          label = _t(engine, "mcp_auth_oauth", "OAuth 2.0");
+        } else if (server.isOAuthTokenExpired && !server.hasOAuthRefreshToken) {
+          icon = Icons.warning_amber_rounded;
+          bgColor = scheme.errorContainer;
+          fgColor = scheme.onErrorContainer;
+          label = engine.dict.value("mcp_oauth_expired_reauth");
+        } else {
+          icon = Icons.gpp_maybe_rounded;
+          bgColor = scheme.errorContainer;
+          fgColor = scheme.onErrorContainer;
+          label = engine.dict.value("mcp_oauth_not_connected");
+        }
+        break;
+      case McpAuthType.none:
+        return null;
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            icon,
+            size: 13,
+            color: fgColor,
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: fgColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   McpServerConfig? _findServer(AIEngine engine) {
@@ -1920,6 +3067,9 @@ class _McpServerDetailsSheetState extends State<_McpServerDetailsSheet> {
                                 color: scheme.outline,
                               ),
                             ),
+                            if (_buildAuthBadge(context, engine, server)
+                                case final authBadge?)
+                              authBadge,
                           ],
                         ),
                       ),
@@ -2067,6 +3217,15 @@ class _McpServerDetailsSheetState extends State<_McpServerDetailsSheet> {
                               _isRefreshing
                                   ? engine.dict.value("mcp_refreshing")
                                   : engine.dict.value("mcp_refresh_tools"),
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _isRefreshing || _isRemoving
+                                ? null
+                                : () => _openEditServer(server),
+                            icon: const Icon(Icons.edit_rounded, size: 18),
+                            label: Text(
+                              _t(engine, "mcp_edit_server", "Edit MCP Server"),
                             ),
                           ),
                         ],

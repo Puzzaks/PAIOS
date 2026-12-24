@@ -7,6 +7,13 @@
     "updated": "1776724217000"
   },
   {
+    "id": "system_blank",
+    "name": "Blank (No System Prompt)",
+    "description": "Sends no system persona or hidden guidelines. For a 100% raw prompt with zero injected tokens, also turn off Extensions, Share Date/Time, and Share Language in Settings.",
+    "author": "Puzzak",
+    "updated": "1776724217000"
+  },
+  {
     "id": "pirate",
     "name": "Pirate Persona",
     "description": "Answers everything like a pirate.",

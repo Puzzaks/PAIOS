@@ -17,19 +17,48 @@ class PromptEditorPageState extends State<PromptEditorPage> {
   late TextEditingController contentController;
   late TextEditingController nameController;
   List recentTitles = [];
+  bool _hasUnsavedChanges = false;
+  bool _isInitialized = false;
+  String _initialContent = "";
 
   @override
   void initState() {
     super.initState();
     contentController = TextEditingController();
     nameController = TextEditingController();
-    
+
     // Retrieve initial data
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final engine = Provider.of<AIEngine>(context, listen: false);
-      contentController.text = engine.promptData.getPromptContent(widget.promptId);
-      nameController.text = engine.promptData.getPromptDisplayName(widget.promptId, engine.dict);
+      final initialContent = engine.promptData.getPromptContent(widget.promptId);
+      _initialContent = initialContent;
+      contentController.text = initialContent;
+      nameController.text =
+          engine.promptData.getPromptDisplayName(widget.promptId, engine.dict);
+      _isInitialized = true;
     });
+  }
+
+  Future<bool> _confirmDiscardChanges(AIEngine engine) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(engine.dict.value("unsaved_changes_title")),
+        content: Text(engine.dict.value("unsaved_changes_desc")),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(engine.dict.value("cancel")),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(engine.dict.value("discard")),
+          ),
+        ],
+      ),
+    );
+    return result == true;
   }
 
   @override
@@ -41,8 +70,23 @@ class PromptEditorPageState extends State<PromptEditorPage> {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return PopScope(
-        canPop: true,
+        canPop: !_hasUnsavedChanges,
+        onPopInvokedWithResult: (didPop, result) async {
+          if (didPop) return;
+          final engine = Provider.of<AIEngine>(context, listen: false);
+          final shouldDiscard = await _confirmDiscardChanges(engine);
+          if (!mounted) return;
+          if (shouldDiscard) {
+            setState(() {
+              _hasUnsavedChanges = false;
+            });
+            if (context.mounted) {
+              Navigator.of(context).pop();
+            }
+          }
+        },
         child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               Cards cards = Cards(context: context);
@@ -52,8 +96,9 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                     leading: Padding(
                       padding: EdgeInsetsGeometry.only(left: 5),
                       child: IconButton(
-                          onPressed: (){
-                            Navigator.pop(context);
+                          tooltip: engine.dict.value("back"),
+                          onPressed: () {
+                            Navigator.maybePop(context);
                           },
                           icon: Icon(Icons.arrow_back_rounded)
                       ),
@@ -62,9 +107,43 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                     title: Text(engine.promptData.getPromptDisplayName(widget.promptId, engine.dict)),
                     actions: [
                       IconButton(
-                        onPressed: () {
-                           engine.promptData.deleteUserPrompt(widget.promptId);
-                           Navigator.pop(context);
+                        onPressed: () async {
+                           final confirmed = await showDialog<bool>(
+                             context: context,
+                             builder: (dialogContext) => AlertDialog(
+                               title: Text(
+                                 engine.dict.value("delete_prompt_confirm_title"),
+                               ),
+                               content: Text(
+                                 engine.dict.value("delete_prompt_confirm_desc"),
+                               ),
+                               actions: [
+                                 TextButton(
+                                   onPressed: () =>
+                                       Navigator.of(dialogContext).pop(false),
+                                   child: Text(engine.dict.value("cancel")),
+                                 ),
+                                 FilledButton(
+                                   style: FilledButton.styleFrom(
+                                     backgroundColor: colorScheme.error,
+                                     foregroundColor: colorScheme.onError,
+                                   ),
+                                   onPressed: () =>
+                                       Navigator.of(dialogContext).pop(true),
+                                   child: Text(engine.dict.value("delete")),
+                                 ),
+                               ],
+                             ),
+                           );
+                           if (confirmed != true || !mounted) return;
+                           await engine.promptData.deleteUserPrompt(widget.promptId);
+                           if (!mounted) return;
+                           setState(() {
+                             _hasUnsavedChanges = false;
+                           });
+                           if (context.mounted) {
+                             Navigator.pop(context);
+                           }
                         },
                         icon: Icon(Icons.delete_rounded),
                         tooltip: engine.dict.value("delete"),
@@ -73,13 +152,20 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                         onPressed: () async {
                            final currentName = engine.promptData.getPromptName(widget.promptId);
                            final defaultName = engine.dict.value("new_prompt_name");
+                           final contentToSave = contentController.text;
                            // Always save content immediately so nothing is lost
                            await engine.promptData.addUserPrompt(
                              widget.promptId,
                              currentName,
-                             contentController.text,
+                             contentToSave,
                              "User",
                            );
+                           if (mounted) {
+                             setState(() {
+                               _initialContent = contentToSave;
+                               _hasUnsavedChanges = false;
+                             });
+                           }
                            if (!context.mounted) return;
                            await showAppToast(
                              engine.dict.value("saved"),
@@ -87,20 +173,31 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                            );
                            // If name is still the default sentinel, auto-generate one
                            if (currentName == defaultName) {
-                             setState(() { engine.isLoading = true; });
-                             final oldName = engine.promptData.getPromptName(widget.promptId);
-                             if (!recentTitles.contains(oldName)) recentTitles.add(oldName);
-                             String newTitle = defaultName;
-                             await engine.generatePromptTitle(contentController.text).then((output) {
-                               if (output.isNotEmpty) newTitle = output.replaceAll('"', '');
-                             });
-                             await engine.promptData.addUserPrompt(
-                               widget.promptId,
-                               newTitle,
-                               contentController.text,
-                               "User",
-                             );
-                             setState(() { engine.isLoading = false; });
+                             if (mounted) {
+                               setState(() { engine.isLoading = true; });
+                             } else {
+                               engine.isLoading = true;
+                             }
+                             try {
+                               final oldName = engine.promptData.getPromptName(widget.promptId);
+                               if (!recentTitles.contains(oldName)) recentTitles.add(oldName);
+                               String newTitle = defaultName;
+                               final output = await engine.generatePromptTitle(contentToSave);
+                               if (output.isNotEmpty) {
+                                 newTitle = output.replaceAll('"', '');
+                               }
+                               await engine.promptData.addUserPrompt(
+                                 widget.promptId,
+                                 newTitle,
+                                 contentToSave,
+                                 "User",
+                               );
+                             } finally {
+                               engine.isLoading = false;
+                               if (mounted) {
+                                 setState(() {});
+                               }
+                             }
                            }
                         },
                         icon: Icon(Icons.save_rounded),
@@ -238,25 +335,37 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                                     icon: Icons.auto_awesome_rounded,
                                     secondAction: () async {
                                       String newTitle = engine.dict.value("generating_title");
+                                      final contentToSave = contentController.text;
                                       setState(() {
                                         engine.isLoading = true;
                                       });
-                                      String oldName = engine.promptData.getPromptName(widget.promptId);
-                                      if(!recentTitles.contains(oldName)){
-                                        recentTitles.add(oldName);
-                                      }
-                                      await engine.generatePromptTitle(contentController.text).then((output){
-                                        newTitle = output.replaceAll('"', '');
-                                      });
-                                      setState(() {
-                                        engine.promptData.addUserPrompt(
-                                           widget.promptId, 
-                                           newTitle, 
-                                           contentController.text, 
-                                           "User"
+                                      try {
+                                        String oldName = engine.promptData.getPromptName(widget.promptId);
+                                        if (!recentTitles.contains(oldName)) {
+                                          recentTitles.add(oldName);
+                                        }
+                                        final output = await engine.generatePromptTitle(contentToSave);
+                                        if (output.isNotEmpty) {
+                                          newTitle = output.replaceAll('"', '');
+                                        }
+                                        await engine.promptData.addUserPrompt(
+                                           widget.promptId,
+                                           newTitle,
+                                           contentToSave,
+                                           "User",
                                         );
+                                        if (mounted) {
+                                          setState(() {
+                                            _initialContent = contentToSave;
+                                            _hasUnsavedChanges = false;
+                                          });
+                                        }
+                                      } finally {
                                         engine.isLoading = false;
-                                      });
+                                        if (mounted) {
+                                          setState(() {});
+                                        }
+                                      }
                                     }
                                 ),
                               if(engine.isLoading)
@@ -280,7 +389,13 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                                       ),
                                     ),
                                     onChanged: (val) {
-                                       // we can optionally auto-save, but let's rely on save button.
+                                      if (!_isInitialized) return;
+                                      final dirty = val != _initialContent;
+                                      if (dirty != _hasUnsavedChanges) {
+                                        setState(() {
+                                          _hasUnsavedChanges = dirty;
+                                        });
+                                      }
                                     },
                                 )
                             ),

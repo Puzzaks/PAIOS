@@ -121,7 +121,31 @@ class McpSubagentPipeline {
     int chunkSizeChars = 3200,
     int maxChunks = 2,
     void Function(String status)? onStatus,
+    bool Function()? isCancelled,
+    Future<bool> Function(
+      McpServerConfig server,
+      McpToolDefinition tool,
+      Map<String, dynamic> args,
+    )? onConfirmToolCall,
   }) async {
+    McpPipelineResult cancelledResult({
+      String toolName = '',
+      Map<String, dynamic> arguments = const <String, dynamic>{},
+    }) =>
+        McpPipelineResult(
+          toolName: toolName,
+          arguments: arguments,
+          rawResponse: '',
+          distilledResponse: '',
+          wasDistilled: false,
+          chunksProcessed: 0,
+          error: 'Cancelled by user.',
+        );
+
+    if (isCancelled?.call() == true) {
+      return cancelledResult();
+    }
+
     final enabledTools = server.enabledTools;
     if (enabledTools.isEmpty) {
       return McpPipelineResult(
@@ -143,34 +167,60 @@ class McpSubagentPipeline {
       maxTools: 6,
     );
 
-    String selectedTool = shortlisted.first.name;
+    String selectedTool;
     Map<String, dynamic> selectedArgs = const <String, dynamic>{};
 
     final canSkipRouter =
         shortlisted.length == 1 && !_hasSchemaProperties(shortlisted.first);
 
-    if (!canSkipRouter) {
+    if (canSkipRouter) {
+      selectedTool = shortlisted.first.name;
+    } else {
       final toolSchemas = shortlisted
           .map((t) => '- ${t.toCompactSchemaLine()}')
           .join('\n');
+      ({String tool, Map<String, dynamic> arguments})? parsed;
       try {
         final routerRaw = await runModel(
           systemInstruction:
               'You are a tool router. Assistant identity: PAIOS by Puzzak (GitHub repo: Puzzaks/PAIOS). Pick the single best tool for the user request and reply ONLY with strict JSON: {"tool":"<exact_name>","arguments":{...}}. Omit optional (?) arguments unless the user explicitly gave a value—never pass "default", "none", or "unknown". No markdown or commentary.',
           prompt: 'Tools:\n$toolSchemas\n\nUser request: $userRequest',
         );
-        final parsed = _parseRouterJson(
+        parsed = _parseRouterJson(
           routerRaw,
           shortlisted: shortlisted,
           allEnabled: enabledTools,
         );
-        selectedTool = parsed.tool;
-        selectedArgs = parsed.arguments;
-      } catch (_) {
-        // Fallback to top shortlisted tool with empty arguments.
-        selectedTool = shortlisted.first.name;
-        selectedArgs = const <String, dynamic>{};
+      } catch (e) {
+        return McpPipelineResult(
+          toolName: '',
+          arguments: const <String, dynamic>{},
+          rawResponse: '',
+          distilledResponse: '',
+          wasDistilled: false,
+          chunksProcessed: 0,
+          error: 'Tool routing failed for ${server.name}: $e',
+        );
       }
+
+      if (parsed == null) {
+        return McpPipelineResult(
+          toolName: '',
+          arguments: const <String, dynamic>{},
+          rawResponse: '',
+          distilledResponse: '',
+          wasDistilled: false,
+          chunksProcessed: 0,
+          error:
+              'Router could not select a valid tool on ${server.name} for this request.',
+        );
+      }
+      selectedTool = parsed.tool;
+      selectedArgs = parsed.arguments;
+    }
+
+    if (isCancelled?.call() == true) {
+      return cancelledResult(toolName: selectedTool, arguments: selectedArgs);
     }
 
     // Sanitize router args against the chosen tool's JSON Schema enum constraints.
@@ -183,54 +233,124 @@ class McpSubagentPipeline {
       }
     }
 
-    // Stage 2: Execute + 1-Shot Self-Healing Argument Retry + Slim
-    onStatus?.call('Calling $selectedTool…');
-    String rawResponse = '';
-    Object? callError;
-    try {
-      rawResponse = await client.callTool(
-        server,
-        toolName: selectedTool,
-        arguments: selectedArgs,
-      );
-    } catch (e) {
-      callError = e;
+    // Confirmation gate for non-read-only or destructive tools.
+    if (onConfirmToolCall != null && selectedToolDef != null) {
+      final requiresConfirmation = selectedToolDef.destructiveHint == true ||
+          selectedToolDef.readOnlyHint == false;
+      if (requiresConfirmation) {
+        final confirmed = await onConfirmToolCall(
+          server,
+          selectedToolDef,
+          selectedArgs,
+        );
+        if (!confirmed) {
+          return McpPipelineResult(
+            toolName: selectedTool,
+            arguments: selectedArgs,
+            rawResponse: '',
+            distilledResponse: '',
+            wasDistilled: false,
+            chunksProcessed: 0,
+            error: 'Tool call "$selectedTool" was declined by the user.',
+          );
+        }
+        if (isCancelled?.call() == true) {
+          return cancelledResult(
+            toolName: selectedTool,
+            arguments: selectedArgs,
+          );
+        }
+      }
     }
 
-    final errorCandidate =
-        callError != null ? callError.toString() : rawResponse;
-    if (selectedToolDef != null &&
-        looksLikeCorrectableToolError(errorCandidate)) {
-      onStatus?.call('Retrying $selectedTool…');
+    // Stage 2: Execute + 1-Shot Self-Healing Argument Retry + Slim
+    onStatus?.call('Calling $selectedTool…');
+    var activeServer = server;
+    String? activeSessionId;
+    McpToolCallResult? callResult;
+    Object? callError;
+
+    try {
       try {
-        final errorExcerpt = _clampText(errorCandidate, 400);
-        final repairRaw = await runModel(
-          systemInstruction:
-              'You are a tool argument repair assistant. Assistant identity: PAIOS by Puzzak (GitHub repo: Puzzaks/PAIOS). '
-              'Fix ONLY the invalid argument(s) according to the server error and return ONLY raw JSON: '
-              '{"tool":"$selectedTool","arguments":{...}}. No markdown or commentary.',
-          prompt: 'User request: $userRequest\n'
-              'Tool: ${selectedToolDef.toCompactSchemaLine()}\n'
-              'Previous arguments: ${jsonEncode(selectedArgs)}\n'
-              'Error returned by server: $errorExcerpt',
+        callResult = await client.callToolDetailed(
+          activeServer,
+          toolName: selectedTool,
+          arguments: selectedArgs,
+          closeSessionOnComplete: false,
         );
-        final parsedRepairArgs = _parseRepairArgs(repairRaw, selectedToolDef);
-        if (parsedRepairArgs != null) {
-          final repairedArgs =
-              selectedToolDef.sanitizeArguments(parsedRepairArgs);
-          if (_canonicalJson(repairedArgs) != _canonicalJson(selectedArgs)) {
-            final retriedResponse = await client.callTool(
-              server,
-              toolName: selectedTool,
-              arguments: repairedArgs,
-            );
-            rawResponse = retriedResponse;
-            selectedArgs = repairedArgs;
-            callError = null;
-          }
+        activeServer = callResult.updatedServer;
+        activeSessionId = callResult.sessionId;
+      } catch (e) {
+        callError = e;
+      }
+
+      if (isCancelled?.call() == true) {
+        return cancelledResult(toolName: selectedTool, arguments: selectedArgs);
+      }
+
+      // Only trigger argument-repair retry on an explicit transport/RPC error
+      // or an MCP tool result flagged with `isError == true` (never regex-scan
+      // successful tool output text).
+      final bool hasToolError =
+          callError != null || (callResult != null && callResult.isError);
+      final String errorCandidate = callError != null
+          ? callError.toString()
+          : (callResult?.text ?? '');
+
+      if (hasToolError &&
+          selectedToolDef != null &&
+          looksLikeCorrectableToolError(errorCandidate)) {
+        if (isCancelled?.call() == true) {
+          return cancelledResult(
+            toolName: selectedTool,
+            arguments: selectedArgs,
+          );
         }
-      } catch (_) {
-        // Gracefully fall back to the original tool result or error.
+        onStatus?.call('Retrying $selectedTool…');
+        try {
+          final errorExcerpt = _clampText(errorCandidate, 400);
+          final repairRaw = await runModel(
+            systemInstruction:
+                'You are a tool argument repair assistant. Assistant identity: PAIOS by Puzzak (GitHub repo: Puzzaks/PAIOS). '
+                'Fix ONLY the invalid argument(s) according to the server error and return ONLY raw JSON: '
+                '{"tool":"$selectedTool","arguments":{...}}. No markdown or commentary.',
+            prompt: 'User request: $userRequest\n'
+                'Tool: ${selectedToolDef.toCompactSchemaLine()}\n'
+                'Previous arguments: ${jsonEncode(selectedArgs)}\n'
+                'Error returned by server: $errorExcerpt',
+          );
+          if (isCancelled?.call() == true) {
+            return cancelledResult(
+              toolName: selectedTool,
+              arguments: selectedArgs,
+            );
+          }
+          final parsedRepairArgs = _parseRepairArgs(repairRaw, selectedToolDef);
+          if (parsedRepairArgs != null) {
+            final repairedArgs =
+                selectedToolDef.sanitizeArguments(parsedRepairArgs);
+            if (_canonicalJson(repairedArgs) != _canonicalJson(selectedArgs)) {
+              final retriedResult = await client.callToolDetailed(
+                activeServer,
+                toolName: selectedTool,
+                arguments: repairedArgs,
+                sessionId: activeSessionId,
+                closeSessionOnComplete: false,
+              );
+              callResult = retriedResult;
+              activeServer = retriedResult.updatedServer;
+              activeSessionId = retriedResult.sessionId ?? activeSessionId;
+              selectedArgs = repairedArgs;
+              callError = null;
+            }
+          }
+        } catch (_) {
+          // Gracefully fall back to the original tool result or error.
+        }
+      }
+    } finally {
+      if (activeSessionId != null && activeSessionId.trim().isNotEmpty) {
+        await client.closeSession(activeServer, activeSessionId);
       }
     }
 
@@ -245,6 +365,8 @@ class McpSubagentPipeline {
         error: callError.toString(),
       );
     }
+
+    final rawResponse = callResult?.text ?? '';
 
     final slimmed = McpClientService.slimMcpResponse(
       rawResponse,
@@ -263,6 +385,9 @@ class McpSubagentPipeline {
     }
 
     // Optional Map-Reduce Distiller
+    if (isCancelled?.call() == true) {
+      return cancelledResult(toolName: selectedTool, arguments: selectedArgs);
+    }
     onStatus?.call('Distilling response…');
     final chunks = _splitIntoChunks(
       slimmed,
@@ -272,6 +397,9 @@ class McpSubagentPipeline {
 
     final extracts = <String>[];
     for (var i = 0; i < chunks.length; i++) {
+      if (isCancelled?.call() == true) {
+        return cancelledResult(toolName: selectedTool, arguments: selectedArgs);
+      }
       onStatus?.call('Distilling chunk ${i + 1}/${chunks.length}…');
       try {
         final extract = await runModel(
@@ -399,34 +527,38 @@ class McpSubagentPipeline {
     return props is Map && props.isNotEmpty;
   }
 
-  static ({String tool, Map<String, dynamic> arguments}) _parseRouterJson(
+  static ({String tool, Map<String, dynamic> arguments})? _parseRouterJson(
     String rawOutput, {
     required List<McpToolDefinition> shortlisted,
     required List<McpToolDefinition> allEnabled,
   }) {
-    final fallbackTool = shortlisted.first.name;
     final jsonMap = _extractFirstJsonObject(rawOutput);
     if (jsonMap == null) {
-      return (tool: fallbackTool, arguments: const <String, dynamic>{});
+      return null;
     }
 
     final requestedName = (jsonMap['tool'] ?? jsonMap['name'] ?? '')
         .toString()
         .trim();
+    if (requestedName.isEmpty) {
+      return null;
+    }
+
     final validNames = <String>{
       for (final t in shortlisted) t.name,
       for (final t in allEnabled) t.name,
     };
 
-    final resolvedName =
-        validNames.contains(requestedName) ? requestedName : fallbackTool;
+    if (!validNames.contains(requestedName)) {
+      return null;
+    }
 
     final rawArgs = jsonMap['arguments'] ?? jsonMap['args'];
     final resolvedArgs = rawArgs is Map
         ? Map<String, dynamic>.from(rawArgs)
         : const <String, dynamic>{};
 
-    return (tool: resolvedName, arguments: resolvedArgs);
+    return (tool: requestedName, arguments: resolvedArgs);
   }
 
   static Map<String, dynamic>? _extractFirstJsonObject(String text) {

@@ -148,8 +148,8 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     engine.start();
     widget.firebaseInitFuture?.whenComplete(() {
       if (!mounted) return;
-      if (engine.analytics && !engine.analyticsDone && Firebase.apps.isNotEmpty) {
-        unawaited(engine.startAnalytics());
+      if (Firebase.apps.isNotEmpty) {
+        unawaited(engine.logger.syncCollectionWithFirebase());
       }
       setState(() {});
     });
@@ -242,7 +242,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
       return MaterialApp(
         navigatorKey: paiosNavigatorKey,
         navigatorObservers: [
-          if (analytics != null)
+          if (analytics != null && (_engine?.analytics ?? false))
             FirebaseAnalyticsObserver(
               analytics: analytics,
               nameExtractor: (settings) => settings.name,

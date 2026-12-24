@@ -6,9 +6,11 @@ import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AppConfig {
+  static const int defaultTokens = 512;
+
   final VoidCallback notifyEngine;
   
-  int tokens = 256;
+  int tokens = defaultTokens;
   double temperature = 0.7;
   bool addCurrentTimeToRequests = false;
   bool shareLocale = false;
@@ -23,12 +25,38 @@ class AppConfig {
   bool autoArchiveAssistantChats = true;
   String modelReleaseStage = "stable";
   String modelPreference = "full";
-  bool enableThinking = false;
+  bool enableThinking = true;
+  bool showLiveThoughts = true;
+  bool showPerformanceStats = false;
+  bool _autoSyncOnlineResources = false;
+  bool _allowCloudBackup = false;
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
 
   AppConfig({required this.notifyEngine});
+
+  bool get autoSyncOnlineResources => _autoSyncOnlineResources;
+
+  bool get allowCloudBackup => _allowCloudBackup;
+
+  Future<void> setAutoSyncOnlineResources(bool value) async {
+    _autoSyncOnlineResources = value;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put("autoSyncOnlineResources", value);
+    }
+    await syncToPrefs();
+    notifyEngine();
+  }
+
+  Future<void> setAllowCloudBackup(bool value) async {
+    _allowCloudBackup = value;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put("allowCloudBackup", value);
+    }
+    await syncToPrefs();
+    notifyEngine();
+  }
 
   String get githubRepoUrl => 'https://github.com/$repo';
 
@@ -78,6 +106,10 @@ class AppConfig {
     await box.put("modelReleaseStage", modelReleaseStage);
     await box.put("modelPreference", modelPreference);
     await box.put("enableThinking", enableThinking);
+    await box.put("showLiveThoughts", showLiveThoughts);
+    await box.put("showPerformanceStats", showPerformanceStats);
+    await box.put("autoSyncOnlineResources", _autoSyncOnlineResources);
+    await box.put("allowCloudBackup", _allowCloudBackup);
     await syncToPrefs(
       promptContent: promptContent,
       promptTitle: promptTitle,
@@ -94,6 +126,8 @@ class AppConfig {
       await box.put("modelReleaseStage", modelReleaseStage);
       await box.put("modelPreference", modelPreference);
       await box.put("enableThinking", enableThinking);
+      await box.put("showLiveThoughts", showLiveThoughts);
+      await box.put("showPerformanceStats", showPerformanceStats);
     }
     await syncToPrefs();
   }
@@ -115,6 +149,10 @@ class AppConfig {
       await prefs.setString("modelReleaseStage", modelReleaseStage);
       await prefs.setString("modelPreference", modelPreference);
       await prefs.setBool("enableThinking", enableThinking);
+      await prefs.setBool("showLiveThoughts", showLiveThoughts);
+      await prefs.setBool("showPerformanceStats", showPerformanceStats);
+      await prefs.setBool("autoSyncOnlineResources", _autoSyncOnlineResources);
+      await prefs.setBool("allow_cloud_backup", _allowCloudBackup);
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
       }
@@ -143,7 +181,10 @@ class AppConfig {
       ignoreInstructions = remoteConfig.getBool("ignoreInstructions");
       instructionsText = remoteConfig.getString("instructionsText");
       temperature = remoteConfig.getDouble("temperature");
-      tokens = remoteConfig.getInt("tokens");
+      final rcTokens = remoteConfig.getInt("tokens");
+      if (rcTokens > 0) {
+        tokens = rcTokens;
+      }
       final rcPromptId = remoteConfig.getString("defaultPromptId");
       if (rcPromptId.isNotEmpty) {
         defaultPromptId = rcPromptId;
@@ -166,7 +207,17 @@ class AppConfig {
     modelPreference = normalizePreference(
       box?.get("modelPreference", defaultValue: "full") ?? "full",
     );
-    enableThinking = box?.get("enableThinking", defaultValue: false) == true;
+    enableThinking =
+        (box?.get("enableThinking", defaultValue: true) ?? true) == true;
+    showLiveThoughts =
+        (box?.get("showLiveThoughts", defaultValue: true) ?? true) == true;
+    showPerformanceStats =
+        (box?.get("showPerformanceStats", defaultValue: false) ?? false) == true;
+    _autoSyncOnlineResources =
+        (box?.get("autoSyncOnlineResources", defaultValue: false) ?? false) ==
+            true;
+    _allowCloudBackup =
+        (box?.get("allowCloudBackup", defaultValue: false) ?? false) == true;
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;
@@ -179,10 +230,42 @@ class AppConfig {
       ignoreInstructions = box.get("ignoreInstructions", defaultValue: false);
       instructionsText = box.get("instructions", defaultValue: "");
       temperature = box.get("temperature", defaultValue: 0.7);
-      tokens = box.get("tokens", defaultValue: 512);
+      tokens = box.get("tokens", defaultValue: defaultTokens);
       defaultPromptId = box.get("defaultPromptId", defaultValue: "system_default");
     }
 
+    final bool analyticsOptedIn =
+        box?.get("analytics", defaultValue: false) == true;
+    final bool allowRemoteConfig =
+        _autoSyncOnlineResources || analyticsOptedIn;
+
+    if (allowRemoteConfig) {
+      await _initAndFetchRemoteConfig(
+        userUpdated: userUpdated,
+        backgroundFetch: true,
+      );
+    }
+
+    await syncToPrefs();
+  }
+
+  /// Explicitly initializes and fetches Firebase Remote Config on demand
+  /// (e.g. when the user enables online sync or triggers manual "Sync Now").
+  Future<bool> fetchRemoteConfigNow() async {
+    final Box<dynamic>? box =
+        Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
+    final bool userUpdated =
+        box?.get("settings_user_updated", defaultValue: false) == true;
+    return _initAndFetchRemoteConfig(
+      userUpdated: userUpdated,
+      backgroundFetch: false,
+    );
+  }
+
+  Future<bool> _initAndFetchRemoteConfig({
+    required bool userUpdated,
+    required bool backgroundFetch,
+  }) async {
     FirebaseRemoteConfig? remoteConfig;
     try {
       if (Firebase.apps.isNotEmpty) {
@@ -196,7 +279,7 @@ class AppConfig {
         await remoteConfig
             .setDefaults(const {
               "temperature": 0.7,
-              "tokens": 256,
+              "tokens": defaultTokens,
               "usualModelSize": 3854827928,
               "addCurrentTimeToRequests": false,
               "shareLocale": false,
@@ -213,12 +296,14 @@ class AppConfig {
       if (kDebugMode) print("[REMOTE CONFIG] Init failed. Using local/defaults. Error: $e");
     }
 
-    if (remoteConfig != null) {
-      try {
-        _applyRemoteConfigValues(remoteConfig, userUpdated: userUpdated);
-      } catch (_) {}
+    if (remoteConfig == null) return false;
 
-      final rc = remoteConfig;
+    try {
+      _applyRemoteConfigValues(remoteConfig, userUpdated: userUpdated);
+    } catch (_) {}
+
+    final rc = remoteConfig;
+    if (backgroundFetch) {
       unawaited(
         rc
             .fetchAndActivate()
@@ -240,9 +325,25 @@ class AppConfig {
           }
         }),
       );
+      return true;
     }
 
-    await syncToPrefs();
+    try {
+      final updated = await rc
+          .fetchAndActivate()
+          .timeout(const Duration(seconds: 4));
+      if (updated) {
+        _applyRemoteConfigValues(rc, userUpdated: userUpdated);
+        await syncToPrefs();
+        notifyEngine();
+      }
+      return true;
+    } catch (e) {
+      if (kDebugMode) {
+        print("[REMOTE CONFIG] Manual fetch failed. Error: $e");
+      }
+      return false;
+    }
   }
 }
 

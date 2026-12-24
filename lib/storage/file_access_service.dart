@@ -116,6 +116,31 @@ class FileAccessService {
     return '$stem.md';
   }
 
+  /// Generates a collision-free `.md` filename for [name] that does not
+  /// collide (case-insensitively) with any entry in [existingFilenames].
+  ///
+  /// If `stem.md` already exists, tries `stem_2.md`, `stem_3.md`, etc.
+  static String uniqueFilename(
+    String name,
+    Iterable<String> existingFilenames,
+  ) {
+    final baseFilename = nameToFilename(name);
+    final existingLower = existingFilenames
+        .map((f) => f.trim().toLowerCase())
+        .where((f) => f.isNotEmpty)
+        .toSet();
+    if (!existingLower.contains(baseFilename.toLowerCase())) {
+      return baseFilename;
+    }
+    final stem =
+        baseFilename.replaceAll(RegExp(r'\.md$', caseSensitive: false), '');
+    int suffix = 2;
+    while (existingLower.contains('${stem}_$suffix.md'.toLowerCase())) {
+      suffix++;
+    }
+    return '${stem}_$suffix.md';
+  }
+
   /// Converts a filename back to a display name.
   /// e.g. "pirate_persona.md" → "Pirate Persona"
   static String filenameToName(String filename) {

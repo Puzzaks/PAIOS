@@ -50,6 +50,7 @@ class SettingsPage extends StatefulWidget {
 class SettingsPageState extends State<SettingsPage> {
   bool _isDefaultAssistant = false;
   bool _hasRequestedReview = false;
+  bool _isSyncingOnline = false;
   SettingsSection? _selectedSection;
 
   bool get _isAndroid {
@@ -227,6 +228,7 @@ class SettingsPageState extends State<SettingsPage> {
             leading: Padding(
               padding: const EdgeInsets.only(left: 5),
               child: IconButton(
+                tooltip: engine.dict.value("back"),
                 onPressed: () {
                   Navigator.maybePop(context);
                 },
@@ -417,7 +419,87 @@ class SettingsPageState extends State<SettingsPage> {
                         },
                       ),
                   ]),
-                  // 4. Diagnostics & Resources
+                  // 4. Privacy & Data
+                  Category.settings(
+                    title: engine.dict.value("settings_cat_privacy_data"),
+                    context: context,
+                  ),
+                  cards.cardGroup([
+                    CardContents.turn(
+                      title: engine.dict.value("settings_auto_sync_online"),
+                      subtitle:
+                          engine.dict.value("settings_auto_sync_online_desc"),
+                      action: () async {
+                        await engine.setAutoSyncOnlineResources(
+                          !engine.autoSyncOnlineResources,
+                        );
+                      },
+                      switcher: (value) async {
+                        await engine.setAutoSyncOnlineResources(value);
+                      },
+                      value: engine.autoSyncOnlineResources,
+                    ),
+                    CardContents.tap(
+                      title: engine.dict.value("settings_sync_now"),
+                      subtitle: _isSyncingOnline
+                          ? engine.dict.value("settings_syncing")
+                          : engine.dict.value("settings_sync_now_desc"),
+                      trailing: _isSyncingOnline
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              Icons.sync_rounded,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                      action: () async {
+                        if (_isSyncingOnline) return;
+                        setState(() => _isSyncingOnline = true);
+                        try {
+                          await engine.syncOnlineResourcesNow();
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                engine.dict.value("settings_sync_complete"),
+                              ),
+                            ),
+                          );
+                        } catch (_) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                engine.dict.value("settings_sync_failed"),
+                              ),
+                            ),
+                          );
+                        } finally {
+                          if (mounted) {
+                            setState(() => _isSyncingOnline = false);
+                          }
+                        }
+                      },
+                    ),
+                    if (_isAndroid)
+                      CardContents.turn(
+                        title: engine.dict.value("settings_cloud_backup"),
+                        subtitle:
+                            engine.dict.value("settings_cloud_backup_desc"),
+                        action: () async {
+                          await engine.setAllowCloudBackup(
+                            !engine.allowCloudBackup,
+                          );
+                        },
+                        switcher: (value) async {
+                          await engine.setAllowCloudBackup(value);
+                        },
+                        value: engine.allowCloudBackup,
+                      ),
+                  ]),
+                  // 5. Diagnostics & Resources
                   Category.settings(
                     title: _t(
                       engine,

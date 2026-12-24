@@ -21,6 +21,10 @@ class ChatsPageState extends State<ChatsPage> {
   bool _sidebarCollapsed = false;
   String? _settingsForChatKey;
 
+  bool _isEngineBusy(PaiosChatController engine) {
+    return engine.isLoading || engine.isGenerating || engine.isContinuing;
+  }
+
   bool _isDemoBadgeActive(PaiosChatController engine) {
     if (!engine.isDemoMode) return false;
     return engine.modelInfo.isEmpty || engine.modelInfo["isDemoMode"] == true;
@@ -220,7 +224,7 @@ class ChatsPageState extends State<ChatsPage> {
                     key: const ValueKey<String>('empty_detail_new_chat_btn'),
                     icon: const Icon(Icons.add_rounded),
                     label: Text(engine.dict.value("new_chat")),
-                    onPressed: engine.isLoading
+                    onPressed: _isEngineBusy(engine)
                         ? null
                         : () {
                             engine.startNewChat();
@@ -278,7 +282,7 @@ class ChatsPageState extends State<ChatsPage> {
               )
           : "${engine.dict.value("updated")} ${formatTimeAgo(chat["updated"], engine.dict)}, ${engine.dict.value("messages")}: ${_chatMessageCount(chat)}";
       final VoidCallback cardAction =
-          (engine.isLoading && engine.currentChat != key)
+          (_isEngineBusy(engine) && engine.currentChat != key)
               ? () {}
               : () async {
                   if (engine.currentChat != key) {
@@ -307,7 +311,7 @@ class ChatsPageState extends State<ChatsPage> {
         selected: isSelectedCard,
         action: cardAction,
         icon: Icons.tune_rounded,
-        secondAction: (engine.isLoading && engine.currentChat != key)
+        secondAction: _isEngineBusy(engine)
             ? () {}
             : () async {
                 if (isSplit) {
@@ -324,11 +328,10 @@ class ChatsPageState extends State<ChatsPage> {
                   openDetail();
                   return;
                 }
-                engine.isLoading = false;
-                engine.context.clear();
-                engine.contextSize = 0;
-                engine.context = jsonDecode(chat["history"]);
-                engine.currentChat = key;
+                if (engine.currentChat != key) {
+                  await engine.selectChat(key);
+                }
+                if (!context.mounted) return;
                 await showChatSettingsSheet(context);
               },
       );
@@ -378,7 +381,7 @@ class ChatsPageState extends State<ChatsPage> {
         label: Text(engine.dict.value("new_chat")),
         enableFeedback: true,
         tooltip: engine.dict.value("new_chat"),
-        onPressed: engine.isLoading
+        onPressed: _isEngineBusy(engine)
             ? () {}
             : () {
                 engine.startNewChat();
@@ -694,7 +697,7 @@ class ChatsPageState extends State<ChatsPage> {
                     ]),
                   ],
                   text.info(
-                    title: engine.isLoading
+                    title: _isEngineBusy(engine)
                         ? engine.dict.value("still_generating")
                         : engine.dict
                             .value(
@@ -709,7 +712,7 @@ class ChatsPageState extends State<ChatsPage> {
                         : "",
                     action: engine.chats.isNotEmpty
                         ? () {}
-                        : engine.isLoading
+                        : _isEngineBusy(engine)
                             ? () {}
                             : () {
                                 engine.startNewChat();
@@ -776,67 +779,84 @@ class ChatsPageState extends State<ChatsPage> {
                   engine.contextSize = 0;
                 }
               },
-              masterBuilder: (context, isSplit, openDetail) => _buildMasterPane(
-                context,
-                engine,
-                isSplit: isSplit,
-                hasActiveChat: hasActiveChat,
-                openDetail: openDetail,
-              ),
-              detailBuilder: (context, isSplit, closeDetail) {
-                if (isSplit &&
-                    activeSettingsKey != null &&
-                    supportsNativeSettingsPages) {
-                  return buildChatSettingsView(
-                    embedded: true,
-                    onClose: () {
-                      if (!mounted) return;
-                      setState(() {
-                        _settingsForChatKey = null;
-                        if (engine.currentChat != "0" &&
-                            !engine.chats.containsKey(engine.currentChat)) {
-                          _isChatOpen = false;
-                          engine.currentChat = "0";
-                          engine.context.clear();
-                          engine.contextSize = 0;
-                        }
-                      });
-                    },
+              masterBuilder: (context, isSplit, openDetail) {
+                if (!isSplit) {
+                  return _buildMasterPane(
+                    context,
+                    engine,
+                    isSplit: false,
+                    hasActiveChat: hasActiveChat,
+                    openDetail: openDetail,
                   );
                 }
-                return ChatPage(
-                  embedded: isSplit,
-                  onClose: () {
-                    setState(() {
-                      _isChatOpen = false;
-                      _settingsForChatKey = null;
-                    });
-                    if (!engine.isLoading &&
-                        !engine.isGenerating &&
-                        !engine.isContinuing) {
-                      engine.currentChat = "0";
-                      engine.context.clear();
-                      engine.contextSize = 0;
-                    }
-                    closeDetail();
-                  },
-                  isSidebarCollapsed: _sidebarCollapsed,
-                  onToggleSidebar: isSplit
-                      ? () =>
-                          setState(() => _sidebarCollapsed = !_sidebarCollapsed)
-                      : null,
-                  onOpenChatSettings: (isSplit && supportsNativeSettingsPages)
-                      ? () {
-                          final targetKey = engine.currentChat;
-                          engine.chats[targetKey] =
-                              engine.chats[targetKey] ?? {};
-                          setState(() {
-                            _isChatOpen = true;
-                            _settingsForChatKey = targetKey;
-                          });
-                        }
-                      : null,
+                return ScaffoldMessenger(
+                  child: Builder(
+                    builder: (masterContext) => _buildMasterPane(
+                      masterContext,
+                      engine,
+                      isSplit: true,
+                      hasActiveChat: hasActiveChat,
+                      openDetail: openDetail,
+                    ),
+                  ),
                 );
+              },
+              detailBuilder: (context, isSplit, closeDetail) {
+                final Widget detail = (isSplit &&
+                        activeSettingsKey != null &&
+                        supportsNativeSettingsPages)
+                    ? buildChatSettingsView(
+                        embedded: true,
+                        onClose: () {
+                          if (!mounted) return;
+                          setState(() {
+                            _settingsForChatKey = null;
+                            if (engine.currentChat != "0" &&
+                                !engine.chats.containsKey(engine.currentChat)) {
+                              _isChatOpen = false;
+                              engine.currentChat = "0";
+                              engine.context.clear();
+                              engine.contextSize = 0;
+                            }
+                          });
+                        },
+                      )
+                    : ChatPage(
+                        embedded: isSplit,
+                        onClose: () {
+                          setState(() {
+                            _isChatOpen = false;
+                            _settingsForChatKey = null;
+                          });
+                          if (!engine.isLoading &&
+                              !engine.isGenerating &&
+                              !engine.isContinuing) {
+                            engine.currentChat = "0";
+                            engine.context.clear();
+                            engine.contextSize = 0;
+                          }
+                          closeDetail();
+                        },
+                        isSidebarCollapsed: _sidebarCollapsed,
+                        onToggleSidebar: isSplit
+                            ? () => setState(
+                                  () => _sidebarCollapsed = !_sidebarCollapsed,
+                                )
+                            : null,
+                        onOpenChatSettings: (isSplit &&
+                                supportsNativeSettingsPages)
+                            ? () {
+                                final targetKey = engine.currentChat;
+                                engine.chats[targetKey] =
+                                    engine.chats[targetKey] ?? {};
+                                setState(() {
+                                  _isChatOpen = true;
+                                  _settingsForChatKey = targetKey;
+                                });
+                              }
+                            : null,
+                      );
+                return isSplit ? ScaffoldMessenger(child: detail) : detail;
               },
               emptyDetailBuilder: (context) =>
                   _buildEmptyDetailPane(context, engine),

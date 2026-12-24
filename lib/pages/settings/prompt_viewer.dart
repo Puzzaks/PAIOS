@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/storage/file_access_service.dart';
 import 'package:intl/intl.dart';
@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:m3x_ui/m3x_ui.dart' show MotionBlurContainer;
 import 'package:share_plus/share_plus.dart';
 import '../../engine.dart';
+import '../../services/toast_service.dart';
 import '../support/elements.dart';
 import 'prompt_editor.dart';
 
@@ -72,6 +73,7 @@ class PromptViewerPageState extends State<PromptViewerPage> {
                     leading: Padding(
                       padding: EdgeInsetsGeometry.only(left: 5),
                       child: IconButton(
+                          tooltip: engine.dict.value("back"),
                           onPressed: () { Navigator.pop(context); },
                           icon: Icon(Icons.arrow_back_rounded)
                       ),
@@ -119,14 +121,29 @@ class PromptViewerPageState extends State<PromptViewerPage> {
                   ),
                   floatingActionButton: FloatingActionButton.extended(
                     onPressed: () {
+                      if (engine.isBusy) {
+                        showAppToast(
+                          engine.dict.value("still_generating"),
+                          context: context,
+                        );
+                        return;
+                      }
                       engine.currentChat = "testing";
                       engine.contextSize = 0;
                       engine.context.clear();
-                      engine.chats["testing"] = {"promptId": widget.promptId, "name": engine.promptData.getPromptDisplayName(widget.promptId, engine.dict)};
+                      engine.chats["testing"] = {
+                        "promptId": widget.promptId,
+                        "name": engine.promptData.getPromptDisplayName(
+                          widget.promptId,
+                          engine.dict,
+                        ),
+                      };
                       Navigator.push(
                         context,
-                        MaterialPageRoute(builder: (context) => ChatPage(),
-                            settings: const RouteSettings(name: 'ChatPage')),
+                        MaterialPageRoute(
+                          builder: (context) => ChatPage(),
+                          settings: const RouteSettings(name: 'ChatPage'),
+                        ),
                       );
                     },
                     icon: Icon(Icons.chat_bubble_outline_rounded),

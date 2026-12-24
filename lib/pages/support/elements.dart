@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -7,6 +8,8 @@ import 'package:m3x_mesh/m3x_mesh.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
 import 'package:geminilocal/services/cloud_handoff_service.dart';
+import 'package:geminilocal/services/toast_service.dart';
+import 'package:share_plus/share_plus.dart';
 import 'platform_bridge_stub.dart'
     if (dart.library.io) 'platform_bridge_io.dart';
 
@@ -482,6 +485,7 @@ class CardContents {
     required VoidCallback secondAction,
     required IconData icon,
     bool selected = false,
+    String? secondActionTooltip,
   }) {
     final bool hasSubtitle = subtitle.isNotEmpty;
     return Builder(
@@ -550,6 +554,7 @@ class CardContents {
                                 : null,
                           ),
                           IconButton(
+                            tooltip: secondActionTooltip ?? title,
                             icon: Icon(
                               icon,
                               size: 32,
@@ -675,7 +680,18 @@ class CardContents {
     required String subtitle,
     required VoidCallback actionAdd,
     required VoidCallback actionRetract,
+    String? retractTooltip,
+    String? addTooltip,
+    Dictionary? dict,
   }) {
+    final String effectiveRetractTooltip = retractTooltip ??
+        (dict != null && dict.value('a11y_decrease').isNotEmpty
+            ? '${dict.value('a11y_decrease')} $title'
+            : 'Decrease $title');
+    final String effectiveAddTooltip = addTooltip ??
+        (dict != null && dict.value('a11y_increase').isNotEmpty
+            ? '${dict.value('a11y_increase')} $title'
+            : 'Increase $title');
     return Padding(
       padding: const EdgeInsets.only(
           top: 10,
@@ -704,10 +720,12 @@ class CardContents {
             mainAxisSize: MainAxisSize.min,
             children: [
               IconButton(
+                tooltip: effectiveRetractTooltip,
                 icon: const Icon(Icons.remove_rounded),
                 onPressed: actionRetract,
               ),
               IconButton(
+                tooltip: effectiveAddTooltip,
                 icon: const Icon(Icons.add_rounded),
                 onPressed: actionAdd,
               ),
@@ -1031,33 +1049,49 @@ class text {
       payload: payload,
     );
     if (!context.mounted) return;
-    if (outcome == 'web') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _dictOrDefault(
-              dict,
-              'handoff_web_copied',
-              'Prompt copied — paste it into Google Gemini',
-            ),
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    } else if (outcome == 'failed') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _dictOrDefault(
-              dict,
-              'handoff_failed',
-              'Could not open Google Gemini',
-            ),
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    await handleGeminiHandoffOutcome(
+      context: context,
+      dict: dict,
+      outcome: outcome,
+      payload: payload,
+    );
+  }
+
+  static bool _readControllerBool(
+    PaiosChatController? controller,
+    bool Function(dynamic target) reader,
+    bool fallback,
+  ) {
+    if (controller == null) return fallback;
+    try {
+      final dynamic value = reader(controller);
+      if (value is bool) return value;
+    } catch (_) {}
+    return fallback;
+  }
+
+  static String? _formatPerfStatsLabel(Map rawLine) {
+    final dynamic rawTtft = rawLine['ttftMs'];
+    final dynamic rawTokPerSec = rawLine['tokPerSec'];
+    final dynamic rawTokenCount = rawLine['tokenCount'];
+
+    final int? ttftMs = rawTtft is num ? rawTtft.toInt() : null;
+    final double? tokPerSec =
+        rawTokPerSec is num ? rawTokPerSec.toDouble() : null;
+    final int? tokenCount = rawTokenCount is num ? rawTokenCount.toInt() : null;
+
+    final List<String> parts = <String>[];
+    if (ttftMs != null && ttftMs >= 0) {
+      parts.add('TTFT ${(ttftMs / 1000.0).toStringAsFixed(2)}s');
     }
+    if (tokPerSec != null && tokPerSec > 0) {
+      parts.add('${tokPerSec.toStringAsFixed(1)} tok/s');
+    }
+    if (tokenCount != null && tokenCount > 0) {
+      parts.add('${tokenCount}t');
+    }
+    if (parts.isEmpty) return null;
+    return parts.join(' • ');
   }
 
   static Widget _buildAiMessageActions({
@@ -1072,9 +1106,12 @@ class text {
     required String userPrompt,
     required List<Map<String, dynamic>> priorTurns,
     bool isError = false,
+    bool showSubtleHandoff = false,
+    String? perfStatsLabel,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final bool hasHandoffPrompt = userPrompt.trim().isNotEmpty;
+    final bool hasAiText = aiText.trim().isNotEmpty;
     final bool showProactivePill = hasHandoffPrompt &&
         CloudHandoffService.shouldSuggestCloudHandoff(
           aiText: aiText,
@@ -1093,17 +1130,16 @@ class text {
             isSpeakingThis
                 ? Icons.stop_circle_rounded
                 : Icons.volume_up_rounded,
-            size: 18,
+            size: 24,
             color: isSpeakingThis
                 ? scheme.primary
                 : scheme.onSurfaceVariant.withValues(alpha: 0.78),
           ),
           tooltip: tooltip,
-          visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.all(6),
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           style: IconButton.styleFrom(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            tapTargetSize: MaterialTapTargetSize.padded,
             backgroundColor: isSpeakingThis
                 ? scheme.primaryContainer.withValues(alpha: 0.55)
                 : Colors.transparent,
@@ -1120,23 +1156,78 @@ class text {
       );
     }
 
-    if (hasHandoffPrompt) {
+    if (showSubtleHandoff && hasAiText) {
+      rowButtons.add(
+        IconButton(
+          key: ValueKey<String>('copy_response_btn_$messageIndex'),
+          icon: const Icon(Icons.copy_rounded),
+          iconSize: 24,
+          color: scheme.onSurfaceVariant,
+          tooltip: _dictOrDefault(
+            dict,
+            'chat_copy_response',
+            'Copy response',
+          ),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.padded,
+          ),
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: aiText));
+            HapticFeedback.selectionClick();
+            if (!context.mounted) return;
+            await showAppToast(
+              _dictOrDefault(
+                dict,
+                'chat_response_copied',
+                'Response copied to clipboard',
+              ),
+              context: context,
+            );
+          },
+        ),
+      );
+      rowButtons.add(
+        IconButton(
+          key: ValueKey<String>('share_message_btn_$messageIndex'),
+          icon: const Icon(Icons.share_rounded),
+          iconSize: 24,
+          color: scheme.onSurfaceVariant,
+          tooltip: _dictOrDefault(
+            dict,
+            'chat_share_message',
+            'Share message',
+          ),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.padded,
+          ),
+          onPressed: () async {
+            HapticFeedback.lightImpact();
+            await SharePlus.instance.share(ShareParams(text: aiText));
+          },
+        ),
+      );
+    }
+
+    if (hasHandoffPrompt && showSubtleHandoff) {
       rowButtons.add(
         IconButton(
           key: ValueKey<String>('handoff_gemini_btn_$messageIndex'),
           icon: const Icon(Icons.auto_awesome_outlined),
-          iconSize: 18,
+          iconSize: 24,
           color: scheme.onSurfaceVariant,
           tooltip: _dictOrDefault(
             dict,
             'handoff_tooltip',
             'Ask Google Gemini',
           ),
-          visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.all(6),
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          padding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           style: IconButton.styleFrom(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            tapTargetSize: MaterialTapTargetSize.padded,
           ),
           onPressed: () {
             HapticFeedback.lightImpact();
@@ -1152,7 +1243,7 @@ class text {
       );
     }
 
-    if (rowButtons.isEmpty && !showProactivePill) {
+    if (rowButtons.isEmpty && !showProactivePill && perfStatsLabel == null) {
       return const SizedBox.shrink();
     }
 
@@ -1164,13 +1255,26 @@ class text {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (perfStatsLabel != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 6, top: 2, bottom: 2),
+                child: Text(
+                  perfStatsLabel,
+                  key: ValueKey<String>('ai_perf_stats_$messageIndex'),
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
+                      ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             if (rowButtons.isNotEmpty)
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: rowButtons,
               ),
             if (showProactivePill) ...[
-              const SizedBox(height: 4),
+              if (rowButtons.isNotEmpty) const SizedBox(height: 4),
               ActionChip(
                 key: ValueKey<String>('handoff_gemini_pill_$messageIndex'),
                 avatar: Icon(
@@ -1295,8 +1399,15 @@ class text {
     int? speakingMessageIndex,
     void Function(String rawText, int messageIndex)? onSpeakMessage,
     VoidCallback? onStopSpeaking,
+    bool? showLiveThoughts,
+    bool? showPerformanceStats,
   }) {
     final PaiosChatController? controller = maybeReadChatController(context);
+
+    final bool effectiveShowLiveThoughts = showLiveThoughts ??
+        _readControllerBool(controller, (d) => d.showLiveThoughts, true);
+    final bool effectiveShowPerformanceStats = showPerformanceStats ??
+        _readControllerBool(controller, (d) => d.showPerformanceStats, false);
 
     final bool effectiveSpeechAvailable =
         isSpeechAvailable ?? (controller?.isSpeechAvailable ?? false);
@@ -1489,6 +1600,10 @@ class text {
             i > lastUserIdx;
         final bool isSpeakingThis =
             effectiveIsVoiceSpeaking && effectiveSpeakingIndex == i;
+        final String? perfStatsLabel =
+            (effectiveShowPerformanceStats && isCompletedHistoryAi)
+                ? _formatPerfStatsLabel(rawLine)
+                : null;
         final Widget bubble = ChatMessageBubble(
           showAvatar: false,
           thoughtProcessLabel: thoughtProcessLabel,
@@ -1506,26 +1621,27 @@ class text {
         splits.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: (showReadAloud || showHandoff)
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      bubble,
-                      _buildAiMessageActions(
-                        context: context,
-                        aiText: rawMsg,
-                        messageIndex: i,
-                        dict: effectiveDict,
-                        showReadAloud: showReadAloud,
-                        isSpeakingThis: isSpeakingThis,
-                        onSpeakMessage: effectiveOnSpeak,
-                        onStopSpeaking: effectiveOnStopSpeaking,
-                        userPrompt: handoffContext.userPrompt,
-                        priorTurns: handoffContext.priorTurns,
-                        isError: isHistoryError,
-                      ),
-                    ],
+            child: (isCompletedHistoryAi || showReadAloud || showHandoff)
+                ? _TapRevealAiMessage(
+                    key: ValueKey<String>('ai_message_reveal_$i'),
+                    bubble: bubble,
+                    enableTapReveal: isCompletedHistoryAi || showHandoff,
+                    dict: effectiveDict,
+                    actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
+                      context: ctx,
+                      aiText: rawMsg,
+                      messageIndex: i,
+                      dict: effectiveDict,
+                      showReadAloud: showReadAloud,
+                      isSpeakingThis: isSpeakingThis,
+                      onSpeakMessage: effectiveOnSpeak,
+                      onStopSpeaking: effectiveOnStopSpeaking,
+                      userPrompt: handoffContext.userPrompt,
+                      priorTurns: handoffContext.priorTurns,
+                      isError: isHistoryError,
+                      showSubtleHandoff: isExpanded,
+                      perfStatsLabel: perfStatsLabel,
+                    ),
                   )
                 : bubble,
           ),
@@ -1577,7 +1693,8 @@ class text {
       );
     }
 
-    final String trimmedLiveThought = effectiveThoughtChunk.trim();
+    final String trimmedLiveThought =
+        effectiveShowLiveThoughts ? effectiveThoughtChunk.trim() : '';
     final bool hasLiveThought = trimmedLiveThought.isNotEmpty;
     final bool hasAiChunk = aiChunk.isNotEmpty;
     final bool isWaitingInitial =
@@ -1658,6 +1775,12 @@ class text {
             activeHandoffContext.userPrompt.isNotEmpty;
         final bool isSpeakingActive = effectiveIsVoiceSpeaking &&
             effectiveSpeakingIndex == activeMessageIndex;
+        final String? activePerfStatsLabel = (effectiveShowPerformanceStats &&
+                isCompletedActiveBubble &&
+                activeMessageIndex < conversation.length &&
+                conversation[activeMessageIndex] is Map)
+            ? _formatPerfStatsLabel(conversation[activeMessageIndex] as Map)
+            : null;
         final Widget activeBubble = ChatMessageBubble(
           showAvatar: false,
           thoughtProcessLabel: thoughtProcessLabel,
@@ -1679,26 +1802,32 @@ class text {
           Padding(
             key: const ValueKey<String>('active_ai_bubble'),
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: (showActiveReadAloud || showActiveHandoff)
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      activeBubble,
-                      _buildAiMessageActions(
-                        context: context,
-                        aiText: aiChunk,
-                        messageIndex: activeMessageIndex,
-                        dict: effectiveDict,
-                        showReadAloud: showActiveReadAloud,
-                        isSpeakingThis: isSpeakingActive,
-                        onSpeakMessage: effectiveOnSpeak,
-                        onStopSpeaking: effectiveOnStopSpeaking,
-                        userPrompt: activeHandoffContext.userPrompt,
-                        priorTurns: activeHandoffContext.priorTurns,
-                        isError: effectiveIsError,
-                      ),
-                    ],
+            child: (isCompletedActiveBubble ||
+                    showActiveReadAloud ||
+                    showActiveHandoff)
+                ? _TapRevealAiMessage(
+                    key: ValueKey<String>(
+                      'ai_message_reveal_$activeMessageIndex',
+                    ),
+                    bubble: activeBubble,
+                    enableTapReveal:
+                        isCompletedActiveBubble || showActiveHandoff,
+                    dict: effectiveDict,
+                    actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
+                      context: ctx,
+                      aiText: aiChunk,
+                      messageIndex: activeMessageIndex,
+                      dict: effectiveDict,
+                      showReadAloud: showActiveReadAloud,
+                      isSpeakingThis: isSpeakingActive,
+                      onSpeakMessage: effectiveOnSpeak,
+                      onStopSpeaking: effectiveOnStopSpeaking,
+                      userPrompt: activeHandoffContext.userPrompt,
+                      priorTurns: activeHandoffContext.priorTurns,
+                      isError: effectiveIsError,
+                      showSubtleHandoff: isExpanded,
+                      perfStatsLabel: activePerfStatsLabel,
+                    ),
                   )
                 : activeBubble,
           ),
@@ -1710,6 +1839,234 @@ class text {
 }
 
 typedef TextPart = text;
+
+/// Displays user feedback for a [CloudHandoffService.handoffToGemini] outcome,
+/// including a fallback copy dialog when browser clipboard access is blocked
+/// on insecure HTTP LAN origins (`'web_no_clipboard'`).
+Future<void> handleGeminiHandoffOutcome({
+  required BuildContext context,
+  required Dictionary? dict,
+  required String outcome,
+  required String payload,
+}) async {
+  if (!context.mounted) return;
+  if (outcome == 'web') {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          text._dictOrDefault(
+            dict,
+            'handoff_web_copied',
+            'Prompt copied — paste it into Google Gemini',
+          ),
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  } else if (outcome == 'web_no_clipboard') {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        final scheme = theme.colorScheme;
+        return AlertDialog(
+          title: Text(
+            text._dictOrDefault(
+              dict,
+              'handoff_web_copy_title',
+              'Copy prompt for Google Gemini',
+            ),
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  text._dictOrDefault(
+                    dict,
+                    'handoff_web_copy_desc',
+                    'Browser clipboard is restricted on local HTTP connections. Copy the prompt below and paste it into Google Gemini.',
+                  ),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 240),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        payload,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(
+                text._dictOrDefault(dict, 'close', 'Close'),
+              ),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.open_in_new_rounded, size: 18),
+              label: Text(
+                text._dictOrDefault(
+                  dict,
+                  'handoff_open_gemini',
+                  'Open Google Gemini',
+                ),
+              ),
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                CloudHandoffService.openGeminiWeb();
+              },
+            ),
+          ],
+        );
+      },
+    );
+  } else if (outcome == 'failed') {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          text._dictOrDefault(
+            dict,
+            'handoff_failed',
+            'Could not open Google Gemini',
+          ),
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+}
+
+/// Wraps an AI [ChatMessageBubble] with a translucent pointer listener so a
+/// clean tap toggles the subtle Cloud Gemini handoff action alongside the
+/// bubble's own timestamp metadata without losing the gesture arena.
+class _TapRevealAiMessage extends StatefulWidget {
+  final Widget bubble;
+  final Widget Function(BuildContext context, bool isExpanded) actionsBuilder;
+  final bool enableTapReveal;
+  final Dictionary? dict;
+
+  const _TapRevealAiMessage({
+    super.key,
+    required this.bubble,
+    required this.actionsBuilder,
+    required this.enableTapReveal,
+    this.dict,
+  });
+
+  @override
+  State<_TapRevealAiMessage> createState() => _TapRevealAiMessageState();
+}
+
+class _TapRevealAiMessageState extends State<_TapRevealAiMessage> {
+  bool _isExpanded = false;
+  int? _activePointer;
+  Offset? _pointerDownPosition;
+  Duration? _pointerDownTime;
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (!widget.enableTapReveal) return;
+    if (_activePointer != null) return;
+    if (event.kind == PointerDeviceKind.mouse &&
+        event.buttons != kPrimaryMouseButton) {
+      return;
+    }
+    _activePointer = event.pointer;
+    _pointerDownPosition = event.position;
+    _pointerDownTime = event.timeStamp;
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (_activePointer != event.pointer) return;
+    final Offset? startPos = _pointerDownPosition;
+    final Duration? startTime = _pointerDownTime;
+    _resetPointer();
+    if (!widget.enableTapReveal || startPos == null || startTime == null) {
+      return;
+    }
+    final double distance = (event.position - startPos).distance;
+    final int elapsedMs = (event.timeStamp - startTime).inMilliseconds;
+    if (distance < 12.0 && elapsedMs >= 0 && elapsedMs < 400) {
+      setState(() {
+        _isExpanded = !_isExpanded;
+      });
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    if (_activePointer == event.pointer) {
+      _resetPointer();
+    }
+  }
+
+  void _resetPointer() {
+    _activePointer = null;
+    _pointerDownPosition = null;
+    _pointerDownTime = null;
+  }
+
+  void _toggleExpanded() {
+    if (!widget.enableTapReveal) return;
+    setState(() {
+      _isExpanded = !_isExpanded;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget actions = widget.actionsBuilder(context, _isExpanded);
+    final String? toggleLabel = widget.enableTapReveal
+        ? (widget.dict != null &&
+                widget.dict!.value('a11y_toggle_message_actions').isNotEmpty
+            ? widget.dict!.value('a11y_toggle_message_actions')
+            : 'Toggle message actions')
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: widget.enableTapReveal,
+          label: toggleLabel,
+          onTap: widget.enableTapReveal ? _toggleExpanded : null,
+          onLongPress: widget.enableTapReveal ? _toggleExpanded : null,
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: _onPointerDown,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerCancel,
+            child: widget.bubble,
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topLeft,
+          child: actions,
+        ),
+      ],
+    );
+  }
+}
 
 /// Collapsible Material 3 pill/card displaying Gemini Nano's reasoning trace
 /// above the corresponding assistant response.
