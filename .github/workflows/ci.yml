@@ -84,5 +84,6 @@ jobs:
       - name: Run Android debug unit tests (no-Firebase)
         shell: bash
         run: |
+          flutter build apk --config-only --debug --android-project-arg noFirebase=true
           chmod +x android/gradlew
           (cd android && ./gradlew :app:testDebugUnitTest -PnoFirebase=true)
