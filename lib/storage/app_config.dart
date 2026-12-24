@@ -30,6 +30,10 @@ class AppConfig {
   bool showPerformanceStats = false;
   bool _autoSyncOnlineResources = false;
   bool _allowCloudBackup = false;
+  String inferenceBackend = 'aicore';
+  String llamaModelPath = '';
+  bool llamaUseNpu = true;
+  int llamaContextSize = 4096;
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -78,6 +82,12 @@ class AppConfig {
         : "full";
   }
 
+  static String normalizeInferenceBackend(dynamic value) {
+    return value?.toString().trim().toLowerCase() == 'llama_cpp'
+        ? 'llama_cpp'
+        : 'aicore';
+  }
+
   Future<void> endFirstLaunch() async {
     final box = Hive.box('paios_storage');
     await box.put("firstLaunch", false);
@@ -110,10 +120,28 @@ class AppConfig {
     await box.put("showPerformanceStats", showPerformanceStats);
     await box.put("autoSyncOnlineResources", _autoSyncOnlineResources);
     await box.put("allowCloudBackup", _allowCloudBackup);
+    await box.put("inferenceBackend", normalizeInferenceBackend(inferenceBackend));
+    await box.put("llamaModelPath", llamaModelPath);
+    await box.put("llamaUseNpu", llamaUseNpu);
+    await box.put("llamaContextSize", llamaContextSize);
     await syncToPrefs(
       promptContent: promptContent,
       promptTitle: promptTitle,
     );
+  }
+
+  /// Persists llama.cpp / GGUF backend configuration to Hive and mirrors to
+  /// [SharedPreferences].
+  Future<void> saveLlamaConfig() async {
+    inferenceBackend = normalizeInferenceBackend(inferenceBackend);
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put("inferenceBackend", inferenceBackend);
+      await box.put("llamaModelPath", llamaModelPath);
+      await box.put("llamaUseNpu", llamaUseNpu);
+      await box.put("llamaContextSize", llamaContextSize);
+    }
+    await syncToPrefs();
   }
 
   /// Persists model channel, preference, and thinking mode flags to Hive
@@ -153,6 +181,13 @@ class AppConfig {
       await prefs.setBool("showPerformanceStats", showPerformanceStats);
       await prefs.setBool("autoSyncOnlineResources", _autoSyncOnlineResources);
       await prefs.setBool("allow_cloud_backup", _allowCloudBackup);
+      await prefs.setString(
+        "inferenceBackend",
+        normalizeInferenceBackend(inferenceBackend),
+      );
+      await prefs.setString("llamaModelPath", llamaModelPath);
+      await prefs.setBool("llamaUseNpu", llamaUseNpu);
+      await prefs.setInt("llamaContextSize", llamaContextSize);
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
       }
@@ -218,6 +253,19 @@ class AppConfig {
             true;
     _allowCloudBackup =
         (box?.get("allowCloudBackup", defaultValue: false) ?? false) == true;
+    inferenceBackend = normalizeInferenceBackend(
+      box?.get("inferenceBackend", defaultValue: "aicore") ?? "aicore",
+    );
+    llamaModelPath =
+        (box?.get("llamaModelPath", defaultValue: "") ?? "").toString();
+    llamaUseNpu = (box?.get("llamaUseNpu", defaultValue: true) ?? true) == true;
+    final rawLlamaCtx = box?.get("llamaContextSize", defaultValue: 4096);
+    llamaContextSize = rawLlamaCtx is int
+        ? rawLlamaCtx
+        : int.tryParse(rawLlamaCtx?.toString() ?? '') ?? 4096;
+    if (llamaContextSize < 512) {
+      llamaContextSize = 4096;
+    }
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;

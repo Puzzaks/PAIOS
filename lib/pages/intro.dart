@@ -362,7 +362,19 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       }
 
       final totalSlides = slides.length;
-      final isLastSlide = _currentPage >= totalSlides - 1;
+      final int safeCurrentPage = totalSlides > 0
+          ? _currentPage.clamp(0, totalSlides - 1)
+          : 0;
+      if (safeCurrentPage != _currentPage) {
+        _currentPage = safeCurrentPage;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_pageController.hasClients) {
+            _pageController.jumpToPage(safeCurrentPage);
+          }
+        });
+      }
+      final isLastSlide = totalSlides == 0 || safeCurrentPage >= totalSlides - 1;
       final bool requiresModelDownload =
           isSupported && !engine.hasAnyAvailableModel;
 
@@ -376,7 +388,10 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                   child: PageView(
                     controller: _pageController,
                     physics: const ClampingScrollPhysics(),
-                    onPageChanged: (i) => setState(() => _currentPage = i),
+                    onPageChanged: (i) => setState(
+                      () => _currentPage =
+                          totalSlides > 0 ? i.clamp(0, totalSlides - 1) : 0,
+                    ),
                     children: slides,
                   ),
                 ),
@@ -388,7 +403,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: List.generate(totalSlides, (i) {
-                    final bool active = _currentPage == i;
+                    final bool active = safeCurrentPage == i;
                     return AnimatedContainer(
                       duration: const Duration(milliseconds: 300),
                       curve: Curves.easeOutCubic,
@@ -406,7 +421,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 ),
               ),
 
-              if (requiresModelDownload && (isLastSlide || _currentPage == 3))
+              if (requiresModelDownload &&
+                  (isLastSlide || safeCurrentPage == 3))
                 M3xAdaptiveContentFrame(
                   maxWidth: 1080,
                   compactPadding: EdgeInsets.zero,

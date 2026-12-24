@@ -27,6 +27,7 @@ import 'package:geminilocal/storage/resource_repository.dart';
 import 'package:geminilocal/services/demo_ai_service.dart';
 import 'package:geminilocal/services/doc_service.dart';
 import 'package:geminilocal/services/internal_tools_service.dart';
+import 'package:geminilocal/services/llama_local_service.dart';
 import 'package:geminilocal/services/local_ai_server.dart';
 import 'package:geminilocal/services/mcp_client_service.dart';
 import 'package:geminilocal/services/mcp_subagent_pipeline.dart';
@@ -227,6 +228,8 @@ class PaiosVariantDownloadState {
 
 class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   final gemini = GeminiNano();
+  final LlamaLocalService llamaService = LlamaLocalService();
+  String _lastLlamaSystemInstructions = '';
   static const MethodChannel _localAiChannel = MethodChannel('flutter_local_ai');
   final toolRegistry = M3xToolRegistry();
   final docService = DocService.instance;
@@ -280,10 +283,14 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   bool isSwitchingModelConfig = false;
   bool isDownloadingModel = false;
   static const int maxDownloadErrorRetries = 2;
+  static const int maxStallRetries = 2;
   bool _unavailableToastShown = false;
   int _downloadErrorRetryCount = 0;
+  int _stallRetryCount = 0;
   @visibleForTesting
   int get downloadErrorRetryCount => _downloadErrorRetryCount;
+  @visibleForTesting
+  int get stallRetryCount => _stallRetryCount;
   bool _lateNetCheckRunning = false;
   bool _lateProgressCheckRunning = false;
   bool _disposed = false;
@@ -875,16 +882,37 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       );
     }
     final int myGenId = ++_streamGenerationId;
-    final initStatus = await gemini.init(
-      instructions: systemPrompt,
-      releaseStage: config.modelReleaseStage,
-      preference: config.modelPreference,
-    );
-    if (myGenId != _streamGenerationId || _disposed) {
-      return (text: '', finishReason: 'cancelled', tokenCount: 0, error: 'cancelled');
-    }
-    if (initStatus == null || initStatus.contains('Error')) {
-      return (text: '', finishReason: 'error', tokenCount: 0, error: 'init failed: $initStatus');
+    if (isLlamaBackend) {
+      if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
+        await llamaService.loadModel(
+          llamaModelPath,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+        );
+      }
+      if (myGenId != _streamGenerationId || _disposed) {
+        return (text: '', finishReason: 'cancelled', tokenCount: 0, error: 'cancelled');
+      }
+      if (!llamaService.isModelLoaded) {
+        return (
+          text: '',
+          finishReason: 'error',
+          tokenCount: 0,
+          error: llamaService.lastError ?? 'No GGUF model loaded',
+        );
+      }
+    } else {
+      final initStatus = await gemini.init(
+        instructions: systemPrompt,
+        releaseStage: config.modelReleaseStage,
+        preference: config.modelPreference,
+      );
+      if (myGenId != _streamGenerationId || _disposed) {
+        return (text: '', finishReason: 'cancelled', tokenCount: 0, error: 'cancelled');
+      }
+      if (initStatus == null || initStatus.contains('Error')) {
+        return (text: '', finishReason: 'error', tokenCount: 0, error: 'init failed: $initStatus');
+      }
     }
     String combined = '';
     String finishReason = '';
@@ -909,7 +937,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         if (myGenId != _streamGenerationId || _disposed) {
           return (text: combined, finishReason: 'cancelled', tokenCount: tokens, error: 'cancelled');
         }
-        final roundStream = gemini.generateTextEvents(
+        final roundStream = _streamActiveBackend(
           prompt: roundPrompt,
           config: GenerationConfig(
             temperature: temperature ?? this.temperature,
@@ -917,6 +945,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             enableThinking: round == 0 ? effectiveEnableThinking : false,
           ),
           stream: true,
+          systemInstructions: systemPrompt,
+          chatHistory: const [],
         );
         _passthroughSubscription = roundStream.listen(
           (AiEvent event) {
@@ -1036,6 +1066,224 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       requestTitle: generateChatTitle,
       logEvent: logger.log,
       getDefaultPromptId: () => config.defaultPromptId,
+    );
+    llamaService.addListener(_onLlamaServiceUpdated);
+  }
+
+  void _onLlamaServiceUpdated() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  // Local llama.cpp / GGUF inference backend controls (AICore remains default)
+  String get inferenceBackend => config.inferenceBackend;
+  bool get isLlamaBackend => config.inferenceBackend == 'llama_cpp';
+  String get llamaModelPath => config.llamaModelPath;
+  bool get llamaUseNpu => config.llamaUseNpu;
+  int get llamaContextSize => config.llamaContextSize;
+
+  Future<void> setInferenceBackend(String backend) async {
+    final normalized = AppConfig.normalizeInferenceBackend(backend);
+    config.inferenceBackend = normalized;
+    await config.saveLlamaConfig();
+    if (normalized == 'llama_cpp') {
+      await llamaService.refreshStatus();
+      if (llamaModelPath.isNotEmpty && !llamaService.isModelLoaded) {
+        await llamaService.loadModel(
+          llamaModelPath,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+        );
+      }
+      if (llamaService.isModelLoaded) {
+        isAvailable = true;
+        isInitialized = true;
+        isError = false;
+      }
+    } else {
+      if (llamaService.isModelLoaded) {
+        await llamaService.unloadModel();
+      }
+    }
+    notifyRemoteConfigChanged('model');
+    notifyListeners();
+  }
+
+  Future<void> setLlamaUseNpu(bool value) async {
+    config.llamaUseNpu = value;
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: value,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLlamaContextSize(int nCtx) async {
+    config.llamaContextSize = nCtx.clamp(512, 32768);
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: config.llamaContextSize,
+          useNpu: llamaUseNpu,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<bool> loadLlamaModel(String path) async {
+    final ok = await llamaService.loadModel(
+      path,
+      nCtx: llamaContextSize,
+      useNpu: llamaUseNpu,
+    );
+    if (ok) {
+      config.llamaModelPath = path;
+      config.inferenceBackend = 'llama_cpp';
+      await config.saveLlamaConfig();
+      isAvailable = true;
+      isInitialized = true;
+      isError = false;
+      status = "";
+      notifyRemoteConfigChanged('model');
+    }
+    notifyListeners();
+    return ok;
+  }
+
+  Future<void> unloadLlamaModel() async {
+    await llamaService.unloadModel();
+    notifyListeners();
+  }
+
+  List<Map<String, String>> _buildLlamaChatHistory({int maxTurns = 12}) {
+    if (ignoreContext || chatData.context.isEmpty) {
+      return const <Map<String, String>>[];
+    }
+    final int maxMessages = maxTurns * 2;
+    final int startIdx = chatData.context.length > maxMessages
+        ? chatData.context.length - maxMessages
+        : 0;
+    final history = <Map<String, String>>[];
+    for (int i = startIdx; i < chatData.context.length; i++) {
+      final entry = chatData.context[i];
+      if (entry is! Map) continue;
+      final content = (entry['message'] ?? '').toString().trim();
+      if (content.isEmpty) continue;
+      final rawUser = (entry['user'] ?? '').toString().trim().toLowerCase();
+      final role = rawUser == 'user' ? 'user' : 'assistant';
+      history.add({'role': role, 'content': content});
+    }
+    return history;
+  }
+
+  Stream<AiEvent> _streamActiveBackend({
+    required String prompt,
+    required GenerationConfig config,
+    required bool stream,
+    Uint8List? imageBytes,
+    String? imagePath,
+    String? imageBase64,
+    bool downsample = true,
+    String? systemInstructions,
+    List<Map<String, String>>? chatHistory,
+  }) {
+    if (!isLlamaBackend) {
+      return gemini.generateTextEvents(
+        prompt: prompt,
+        config: config,
+        stream: stream,
+        imageBytes: imageBytes,
+        imagePath: imagePath,
+        imageBase64: imageBase64,
+        downsample: downsample,
+      );
+    }
+    return _streamLlamaBackend(
+      prompt: prompt,
+      config: config,
+      systemInstructions: systemInstructions,
+      chatHistory: chatHistory,
+    );
+  }
+
+  Stream<AiEvent> _streamLlamaBackend({
+    required String prompt,
+    required GenerationConfig config,
+    String? systemInstructions,
+    List<Map<String, String>>? chatHistory,
+  }) async* {
+    if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
+      await llamaService.loadModel(
+        llamaModelPath,
+        nCtx: llamaContextSize,
+        useNpu: llamaUseNpu,
+      );
+    }
+    if (!llamaService.isModelLoaded) {
+      yield AiEvent(
+        status: AiEventStatus.error,
+        error: llamaService.lastError ??
+            _dictValueOrFallback('gguf_no_model_loaded', 'No GGUF model loaded.'),
+      );
+      return;
+    }
+
+    final effectiveSystem =
+        (systemInstructions ?? _lastLlamaSystemInstructions).trim();
+    final history = chatHistory ?? _buildLlamaChatHistory();
+    final messages = <Map<String, String>>[
+      if (effectiveSystem.isNotEmpty)
+        {'role': 'system', 'content': effectiveSystem},
+      ...history,
+      {'role': 'user', 'content': prompt},
+    ];
+    final formattedPrompt = await llamaService.formatChat(messages);
+    final int maxTok = config.maxTokens ?? (tokens > 0 ? tokens : 1024);
+    final double temp = config.temperature ?? temperature;
+    yield* llamaService.generateTextEvents(
+      prompt: formattedPrompt,
+      maxTokens: maxTok,
+      temperature: temp,
+    );
+  }
+
+  Future<String> _generateInternalInferenceActive({
+    required String prompt,
+    String? instructions,
+    Uint8List? imageBytes,
+    int maxTokens = 192,
+    double temperature = 0.2,
+  }) async {
+    if (isLlamaBackend) {
+      if (!llamaService.isModelLoaded ||
+          (imageBytes != null && imageBytes.isNotEmpty)) {
+        return '';
+      }
+      return llamaService.generateInternalInference(
+        instructions: instructions ?? '',
+        prompt: prompt,
+        maxTokens: maxTokens,
+        temperature: temperature,
+      );
+    }
+    return gemini.generateInternalInference(
+      prompt: prompt,
+      instructions: instructions,
+      imageBytes: imageBytes,
+      maxTokens: maxTokens,
+      temperature: temperature,
     );
   }
 
@@ -1448,6 +1696,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   bool get isAiCoreKnownUnavailable {
     if (isDemoMode) return false;
+    if (isLlamaBackend && llamaService.isModelLoaded) return false;
     if (!_hasInitializationProbed) return false;
     if (hasAnySupportedModel) return false;
     if (_isRawModelInfoUnavailable) return true;
@@ -1724,6 +1973,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       (isNanoV4Active || isThinkingModeAvailable) ? config.enableThinking : false;
 
   String get activeModelName {
+    if (isLlamaBackend) {
+      return llamaService.loadedModelName ?? dict.value('gguf_no_model_loaded');
+    }
     final raw = modelInfo["baseModelName"]?.toString().trim();
     if (raw != null && raw.isNotEmpty && raw != "null") return raw;
     return "Gemini Nano";
@@ -1797,7 +2049,12 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     return 'Gemini Nano';
   }
 
-  String get assistantAuthorLabel => formatNanoAuthor(modelInfo);
+  String get assistantAuthorLabel {
+    if (isLlamaBackend) {
+      return llamaService.loadedModelName ?? 'GGUF';
+    }
+    return formatNanoAuthor(modelInfo);
+  }
 
   static int _compareVariants(PaiosModelVariant a, PaiosModelVariant b) {
     final stageA = a.releaseStage == 'stable' ? 0 : 1;
@@ -2947,11 +3204,21 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     return importedAny;
   }
 
+  bool _isRefreshingAiCoreOnResume = false;
+
   /// Drains pending assistant chats queued while the app was backgrounded and
   /// notifies listeners if any new chats were imported.
   void onAppResumed() {
     if (_disposed || !appStarted) return;
     unawaited(refreshSpeechAvailability());
+    if (_isAndroidPlatform &&
+        !isDemoMode &&
+        !isLoading &&
+        !isGenerating &&
+        !isDownloadingModel &&
+        !isLlamaBackend) {
+      unawaited(_refreshAiCoreOnResume());
+    }
     if (_checkingPendingAssistantChats) return;
     _checkingPendingAssistantChats = true;
     unawaited(() async {
@@ -2965,6 +3232,36 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         _checkingPendingAssistantChats = false;
       }
     }());
+  }
+
+  Future<void> _refreshAiCoreOnResume() async {
+    if (_disposed || _isRefreshingAiCoreOnResume) return;
+    _isRefreshingAiCoreOnResume = true;
+    try {
+      final wasUnavailable = isAiCoreKnownUnavailable || !isAvailable || isError;
+      await refreshModelInfo();
+      if (_disposed) return;
+      final bool isDownloadableOrDownloading =
+          modelFeatureStatus == 'downloadable' ||
+              modelFeatureStatus == 'downloading';
+      if (wasUnavailable &&
+          (hasAnySupportedModel || isAvailable || isDownloadableOrDownloading)) {
+        lastAiCoreError = "";
+        isError = false;
+        _unavailableToastShown = false;
+        if (modelDownloadLog.isNotEmpty &&
+            modelDownloadLog.last["status"] == "Error") {
+          modelDownloadLog.clear();
+        }
+        notifyListeners();
+        if (firstLaunch || !isAvailable) {
+          await checkEngine();
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isRefreshingAiCoreOnResume = false;
+    }
   }
 
   Future<void> pickImageAttachment() async {
@@ -3028,13 +3325,20 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               ? args['downsample'] as bool
               : config.downsampleImages;
           try {
-            final res = await gemini.generateText(
-              prompt: promptText,
-              imageBase64: (imageBase64 != null && imageBase64.isNotEmpty)
-                  ? imageBase64
-                  : null,
-              downsample: downsample,
-            );
+            final res = (isLlamaBackend && llamaService.isModelLoaded)
+                ? await llamaService.generateInternalInference(
+                    instructions: '',
+                    prompt: promptText,
+                    maxTokens: tokens > 0 ? tokens : 512,
+                    temperature: temperature,
+                  )
+                : await gemini.generateText(
+                    prompt: promptText,
+                    imageBase64: (imageBase64 != null && imageBase64.isNotEmpty)
+                        ? imageBase64
+                        : null,
+                    downsample: downsample,
+                  );
             return {
               'prompt': promptText,
               'response': res,
@@ -3141,7 +3445,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               args,
               fallbackQuestion: lastPrompt,
               readerAgent: spec.name == 'wikipedia_details'
-                  ? (text, question) => gemini.generateInternalInference(
+                  ? (text, question) => _generateInternalInferenceActive(
                         prompt: 'Question: $question\n\nWikipedia excerpt:\n$text',
                         instructions:
                             'Extract only the concise facts that answer the user\'s question from this Wikipedia excerpt.',
@@ -3514,7 +3818,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
     if (!_isAndroidPlatform) return '';
     try {
-      final output = await gemini.generateInternalInference(
+      final output = await _generateInternalInferenceActive(
         prompt: prompt,
         instructions: systemInstruction,
         maxTokens: 256,
@@ -4081,6 +4385,25 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     unawaited(syncActivePersonaToNative());
     unawaited(refreshSpeechAvailability());
     unawaited(chatData.cleanupOrphanedChatImages());
+    unawaited(() async {
+      await llamaService.refreshStatus();
+      if (!_disposed &&
+          isLlamaBackend &&
+          llamaModelPath.isNotEmpty &&
+          !llamaService.isModelLoaded) {
+        final loaded = await llamaService.loadModel(
+          llamaModelPath,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+        );
+        if (loaded && !_disposed) {
+          isAvailable = true;
+          isInitialized = true;
+          isError = false;
+          notifyListeners();
+        }
+      }
+    }());
 
     if (_isAndroidPlatform) {
       _registerLocalAiMethodCallHandler();
@@ -4196,37 +4519,69 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     if (_lateProgressCheckRunning) return;
     _lateProgressCheckRunning = true;
     try {
-      Map lastUpdate = {};
+      Map? lastUpdate;
+      int unchangedTicks = 0;
+      const int maxUnchangedTicks = 4; // 4 x 15s = 60s
       while (firstLaunch && !_disposed) {
+        if (isAvailable) return;
         if (isAiCoreKnownUnavailable &&
             modelFeatureStatus != 'downloading' &&
             modelFeatureStatus != 'downloadable') {
           return;
         }
         await Future.delayed(const Duration(seconds: 15));
-        if (_disposed) return;
+        if (_disposed || isAvailable) return;
         if (isAiCoreKnownUnavailable &&
             modelFeatureStatus != 'downloading' &&
             modelFeatureStatus != 'downloadable') {
           return;
         }
-        if (lastUpdate.isEmpty) {
-          if (modelDownloadLog.isNotEmpty) {
-            lastUpdate = modelDownloadLog[modelDownloadLog.length - 1];
-          }
+        if (modelDownloadLog.isEmpty) {
+          lastUpdate = null;
+          unchangedTicks = 0;
+          continue;
         }
-        if (modelDownloadLog.isNotEmpty) {
-          if (lastUpdate == modelDownloadLog[modelDownloadLog.length - 1]) {
-            /// Nothing changed in the last 15 seconds, assume we have restarted and are not getting updates; We must restart the checkEngine. So...
-            unawaited(checkEngine(isAutoRetry: true));
-            await log(
-              "model",
-              "warning",
-              "Stopped getting model download events",
-            );
-          } else {
-            lastUpdate = modelDownloadLog[modelDownloadLog.length - 1];
-          }
+        final latest = modelDownloadLog.last;
+        final latestStatus = latest["status"]?.toString();
+        if (latestStatus == "Error" || latestStatus == "Available") {
+          return;
+        }
+        if (latestStatus != "Download") {
+          lastUpdate = null;
+          unchangedTicks = 0;
+          continue;
+        }
+        if (lastUpdate == null || !identical(lastUpdate, latest)) {
+          lastUpdate = latest;
+          unchangedTicks = 0;
+          continue;
+        }
+        unchangedTicks++;
+        if (unchangedTicks < maxUnchangedTicks) {
+          continue;
+        }
+        unchangedTicks = 0;
+        lastUpdate = null;
+        if (_stallRetryCount < maxStallRetries) {
+          _stallRetryCount++;
+          await log(
+            "model",
+            "warning",
+            "Stopped getting model download events; auto-retrying ($_stallRetryCount/$maxStallRetries)",
+          );
+          unawaited(checkEngine(isAutoRetry: true));
+        } else {
+          isDownloadingModel = false;
+          const stallMsg =
+              "Model download stalled. Tap Retry to restart the download.";
+          lastAiCoreError = stallMsg;
+          addDownloadLog("Error=Download=$stallMsg");
+          await log(
+            "model",
+            "error",
+            "Model download stalled after $maxStallRetries auto-retries",
+          );
+          return;
         }
       }
     } finally {
@@ -4268,35 +4623,24 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     }
     if (!isAutoRetry) {
       _downloadErrorRetryCount = 0;
+      _stallRetryCount = 0;
       _unavailableToastShown = false;
     }
-    if (modelDownloadLog.isEmpty) {
-      lateNetCheck();
-      lateProgressCheck();
-    }
     modelDownloadLog.clear();
-    unawaited(() async {
+    if (!isDownloadingModel) {
       try {
-        final info = await gemini
-            .getModelInfo(
-              releaseStage: config.modelReleaseStage,
-              preference: config.modelPreference,
-            )
-            .timeout(const Duration(seconds: 4));
-        if (_disposed) return;
-        if (info.isNotEmpty) {
-          modelInfo = info;
-          isAvailable = _modelBool("available") || modelFeatureStatus == "available";
-          await _syncConfigWithModelCapabilities();
-          if (await _maybeAutoEnableUnsupportedDebugDemo()) {
-            return;
-          }
-          notifyListeners();
-        }
+        await refreshModelInfo().timeout(const Duration(seconds: 5));
       } catch (_) {}
-    }());
+      if (_disposed) return;
+      if (modelInfo.isNotEmpty &&
+          await _maybeAutoEnableUnsupportedDebugDemo()) {
+        return;
+      }
+    }
     await _statusSubscription?.cancel();
     _attachDownloadStatusSubscription();
+    lateNetCheck();
+    lateProgressCheck();
   }
 
   void _attachDownloadStatusSubscription({dynamic arguments}) {
@@ -4496,6 +4840,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         if (modelDownloadLog.isEmpty ||
             (!lastVal.contains('error') &&
                 (parsedLast == null || resolvedBytes > parsedLast))) {
+          if (parsedLast != null && resolvedBytes > parsedLast) {
+            _stallRetryCount = 0;
+          }
           addDownloadLog('Download=downloading_model=$resolvedBytes');
         } else {
           notifyListeners();
@@ -4666,6 +5013,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             }
             if (parsedIncoming != null &&
                 (parsedLast == null || parsedIncoming > parsedLast)) {
+              if (parsedLast != null && parsedIncoming > parsedLast) {
+                _stallRetryCount = 0;
+              }
               addDownloadLog(downloadStatus);
             }
           }
@@ -5119,7 +5469,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   Future<String> generateTitle(String input) async {
     try {
-      final raw = await gemini.generateInternalInference(
+      final raw = await _generateInternalInferenceActive(
         prompt: input,
         maxTokens: 20,
         temperature: 0.7,
@@ -5254,6 +5604,30 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         maxToolSchemaChars: schemaBudget,
       );
       if (myInitToken != _initToken || _disposed) return;
+
+      _lastLlamaSystemInstructions = instruction;
+      if (isLlamaBackend) {
+        if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
+          await llamaService.loadModel(
+            llamaModelPath,
+            nCtx: llamaContextSize,
+            useNpu: llamaUseNpu,
+          );
+          if (myInitToken != _initToken || _disposed) return;
+        }
+        if (llamaService.isModelLoaded) {
+          isAvailable = true;
+          isInitialized = true;
+          isError = false;
+        } else {
+          analyzeError(
+            "Initialization",
+            llamaService.lastError ??
+                _dictValueOrFallback('gguf_no_model_loaded', 'No GGUF model loaded.'),
+          );
+        }
+        return;
+      }
 
       final initStatus = await gemini.init(
         instructions: instruction,
@@ -5417,6 +5791,29 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         toolsSummary: toolsSummary,
       );
       if (myInitToken != _initToken || _disposed) return;
+      _lastLlamaSystemInstructions = instruction;
+      if (isLlamaBackend) {
+        if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
+          await llamaService.loadModel(
+            llamaModelPath,
+            nCtx: llamaContextSize,
+            useNpu: llamaUseNpu,
+          );
+          if (myInitToken != _initToken || _disposed) return;
+        }
+        if (llamaService.isModelLoaded) {
+          isAvailable = true;
+          isInitialized = true;
+          isError = false;
+        } else {
+          analyzeError(
+            "ContinuationInit",
+            llamaService.lastError ??
+                _dictValueOrFallback('gguf_no_model_loaded', 'No GGUF model loaded.'),
+          );
+        }
+        return;
+      }
       final initStatus = await gemini.init(
         instructions: instruction,
         releaseStage: config.modelReleaseStage,
@@ -5595,6 +5992,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final demoSub = _demoSubscription;
     _demoSubscription = null;
     unawaited(demoSub?.cancel());
+    if (isLlamaBackend) {
+      unawaited(llamaService.cancelGeneration());
+    }
     _activeTurnChatId = null;
     _clearTurnVisualMemory();
     _resetTurnLifecycleFlags();
@@ -6232,7 +6632,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         ? '[Hint: ${hintedServer.orchestratorToolName} (${hintedServer.name}) may help if this needs live/domain lookup.]\n$baseUserTurnPrompt'
         : baseUserTurnPrompt;
 
-    final stream = gemini.generateTextEvents(
+    final stream = _streamActiveBackend(
       prompt: userTurnPrompt,
       // No maxTokens — let the model generate freely; only OS timeout (reason 1) or natural stop (reason -100) will end it
       config: GenerationConfig(
@@ -8495,7 +8895,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         ? chatData.chats[currentChat]["chatTemperature"]
         : temperature;
 
-    final stream = gemini.generateTextEvents(
+    final stream = _streamActiveBackend(
       prompt: userTurnPrompt,
       config: GenerationConfig(
         temperature: runTemperature,
@@ -8719,7 +9119,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
     // Send a minimal system cue — the actual instruction is in the system prompt
     // This is NOT shown to the user and does NOT appear as a user message in context
-    final stream = gemini.generateTextEvents(
+    final stream = _streamActiveBackend(
       prompt: () {
         final anchorTail =
             Prompt.boundTailAtBoundary(_combinedResponse, maxChars: 160).trim();
@@ -9773,7 +10173,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         ? chatData.chats[currentChat]["chatTemperature"]
         : temperature;
 
-    final stream = gemini.generateTextEvents(
+    final stream = _streamActiveBackend(
       prompt: _currentSynthesisPrompt,
       config: GenerationConfig(
         temperature: runTemperature,
@@ -10094,7 +10494,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         }
       }
 
-      final note = (await gemini.generateInternalInference(
+      final note = (await _generateInternalInferenceActive(
         imageBytes: bytes,
         prompt: "Summarize this image for chat memory.",
         instructions:
@@ -10158,6 +10558,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _aiSubscription?.cancel(); // Cancel stream
     unawaited(_localAiServer.stop());
     _mcpClient.dispose();
+    llamaService.removeListener(_onLlamaServiceUpdated);
+    llamaService.dispose();
     unawaited(gemini.dispose()); // Tell native code to clean up
     super.dispose();
   }

@@ -69,6 +69,11 @@ object PaiosFlutterEngineHolder {
         } catch (e: Exception) {
             Log.e("PaiosEngineHolder", "Error registering FileAccessPlugin", e)
         }
+        try {
+            engine.plugins.add(PaiosLlamaPlugin())
+        } catch (e: Exception) {
+            Log.e("PaiosEngineHolder", "Error registering PaiosLlamaPlugin", e)
+        }
 
         // Engine-scoped speech EventChannel so speechEventSink survives Activity recreation.
         EventChannel(

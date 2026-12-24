@@ -553,6 +553,7 @@ void main() {
             expect(selectorTile, findsOneWidget);
 
             await tester.ensureVisible(selectorTile);
+            await pumpFrames(tester);
             await tester.tap(selectorTile);
             await pumpFrames(tester);
 

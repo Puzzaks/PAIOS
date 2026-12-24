@@ -1,0 +1,891 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+
+import '../parts/gemini.dart';
+
+class LlamaDeviceInfo {
+  final String abi;
+  final String socModel;
+  final String deviceModel;
+  final String board;
+  final String kernelsDir;
+  final String modelsDir;
+  final String backends;
+  final bool isTensorG6;
+  final bool hasEdgeTpuLib;
+  final bool kernelsInstalled;
+  final bool libraryLoaded;
+  final bool npuActive;
+  final String? loadedModelPath;
+  final String? loadedModelDesc;
+  final String? loadError;
+
+  const LlamaDeviceInfo({
+    required this.abi,
+    required this.socModel,
+    required this.deviceModel,
+    required this.board,
+    required this.kernelsDir,
+    required this.modelsDir,
+    required this.backends,
+    required this.isTensorG6,
+    required this.hasEdgeTpuLib,
+    required this.kernelsInstalled,
+    required this.libraryLoaded,
+    required this.npuActive,
+    this.loadedModelPath,
+    this.loadedModelDesc,
+    this.loadError,
+  });
+
+  static String? _nonEmptyString(dynamic value) {
+    if (value == null) return null;
+    final s = value.toString().trim();
+    if (s.isEmpty || s == 'null') return null;
+    return s;
+  }
+
+  static bool _asBool(dynamic value) {
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    if (value is String) {
+      final lower = value.trim().toLowerCase();
+      return lower == 'true' || lower == '1';
+    }
+    return false;
+  }
+
+  factory LlamaDeviceInfo.fromMap(Map<dynamic, dynamic> map) {
+    return LlamaDeviceInfo(
+      abi: (map['abi'] ?? '').toString(),
+      socModel: (map['socModel'] ?? '').toString(),
+      deviceModel: (map['deviceModel'] ?? '').toString(),
+      board: (map['board'] ?? '').toString(),
+      kernelsDir: (map['kernelsDir'] ?? '').toString(),
+      modelsDir: (map['modelsDir'] ?? '').toString(),
+      backends: (map['backends'] ?? '').toString(),
+      isTensorG6: _asBool(map['isTensorG6']),
+      hasEdgeTpuLib: _asBool(map['hasEdgeTpuLib']),
+      kernelsInstalled: _asBool(map['kernelsInstalled']),
+      libraryLoaded: _asBool(map['libraryLoaded']),
+      npuActive: _asBool(map['npuActive']),
+      loadedModelPath: _nonEmptyString(map['loadedModelPath']),
+      loadedModelDesc: _nonEmptyString(map['loadedModelDesc']),
+      loadError: _nonEmptyString(map['loadError']),
+    );
+  }
+}
+
+class LocalGgufModel {
+  final String name;
+  final String path;
+  final int sizeBytes;
+
+  const LocalGgufModel({
+    required this.name,
+    required this.path,
+    required this.sizeBytes,
+  });
+
+  factory LocalGgufModel.fromMap(Map<dynamic, dynamic> map) {
+    final rawSize = map['sizeBytes'];
+    final int parsedSize = rawSize is int
+        ? rawSize
+        : (rawSize is num
+            ? rawSize.toInt()
+            : int.tryParse(rawSize?.toString() ?? '') ?? 0);
+    return LocalGgufModel(
+      name: (map['name'] ?? '').toString(),
+      path: (map['path'] ?? '').toString(),
+      sizeBytes: parsedSize,
+    );
+  }
+}
+
+class CuratedGgufPreset {
+  final String id;
+  final String name;
+  final String filename;
+  final String url;
+  final String sizeLabel;
+  final String descriptionKey;
+  final int approxBytes;
+
+  const CuratedGgufPreset({
+    required this.id,
+    required this.name,
+    required this.filename,
+    required this.url,
+    required this.sizeLabel,
+    required this.descriptionKey,
+    required this.approxBytes,
+  });
+}
+
+class LlamaLocalService extends ChangeNotifier {
+  static const MethodChannel _methodChannel =
+      MethodChannel('page.puzzak.paios/llama');
+  static const EventChannel _eventChannel =
+      EventChannel('page.puzzak.paios/llama_events');
+
+  static const List<CuratedGgufPreset> curatedPresets = [
+    CuratedGgufPreset(
+      id: 'qwen25_1_5b',
+      name: 'Qwen2.5 1.5B Instruct (Q4_K_M)',
+      filename: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
+      url:
+          'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+      sizeLabel: '~1.0 GB',
+      descriptionKey: 'gguf_preset_qwen25_desc',
+      approxBytes: 1117320512,
+    ),
+    CuratedGgufPreset(
+      id: 'gemma3_1b',
+      name: 'Gemma 3 1B Instruct (Q4_K_M)',
+      filename: 'google_gemma-3-1b-it-Q4_K_M.gguf',
+      url:
+          'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
+      sizeLabel: '~0.8 GB',
+      descriptionKey: 'gguf_preset_gemma3_desc',
+      approxBytes: 806058240,
+    ),
+    CuratedGgufPreset(
+      id: 'llama32_3b',
+      name: 'Llama 3.2 3B Instruct (Q4_K_M)',
+      filename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+      url:
+          'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+      sizeLabel: '~2.0 GB',
+      descriptionKey: 'gguf_preset_llama32_desc',
+      approxBytes: 2019377696,
+    ),
+  ];
+
+  LlamaDeviceInfo? _deviceInfo;
+  List<LocalGgufModel> _localModels = const [];
+  bool _isLoadingModel = false;
+  String? _lastError;
+  bool _isDownloading = false;
+  String? _activeDownloadId;
+  double _downloadProgress = 0.0;
+  String _downloadStatusText = '';
+
+  http.Client? _activeHttpClient;
+  File? _activePartFile;
+  bool _downloadCancelled = false;
+  bool _disposed = false;
+
+  LlamaDeviceInfo? get deviceInfo => _deviceInfo;
+  List<LocalGgufModel> get localModels =>
+      List<LocalGgufModel>.unmodifiable(_localModels);
+  bool get isModelLoaded =>
+      _deviceInfo?.loadedModelPath != null &&
+      _deviceInfo!.loadedModelPath!.isNotEmpty;
+  bool get isLoadingModel => _isLoadingModel;
+  String? get loadedModelPath => _deviceInfo?.loadedModelPath;
+
+  String? get loadedModelName {
+    final path = loadedModelPath;
+    if (path == null || path.trim().isEmpty) return null;
+    final normalized = path.replaceAll('\\', '/');
+    final base = normalized.split('/').last;
+    if (base.isEmpty) return null;
+    if (base.toLowerCase().endsWith('.gguf')) {
+      final stripped = base.substring(0, base.length - 5);
+      return stripped.isNotEmpty ? stripped : base;
+    }
+    return base;
+  }
+
+  String? get lastError => _lastError;
+  bool get isDownloading => _isDownloading;
+  String? get activeDownloadId => _activeDownloadId;
+  double get downloadProgress => _downloadProgress;
+  String get downloadStatusText => _downloadStatusText;
+
+  static bool get _isAndroidPlatform {
+    if (kIsWeb) return false;
+    try {
+      if (Platform.environment.containsKey('FLUTTER_TEST')) return true;
+      return Platform.isAndroid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _safeNotifyListeners() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshStatus() async {
+    if (!_isAndroidPlatform) return;
+    try {
+      final rawInfo =
+          await _methodChannel.invokeMapMethod<dynamic, dynamic>('getDeviceInfo');
+      if (rawInfo != null) {
+        _deviceInfo = LlamaDeviceInfo.fromMap(rawInfo);
+      }
+    } on MissingPluginException {
+      return;
+    } on UnsupportedError {
+      return;
+    } catch (e) {
+      _lastError = e.toString();
+    }
+
+    try {
+      final rawModels = await _methodChannel.invokeMethod<dynamic>('listLocalModels');
+      if (rawModels is List) {
+        _localModels = rawModels
+            .whereType<Map>()
+            .map((m) => LocalGgufModel.fromMap(m))
+            .where((m) => m.path.isNotEmpty)
+            .toList(growable: false);
+      }
+    } on MissingPluginException {
+      // Ignore on unsupported / test environments without channel mock.
+    } on UnsupportedError {
+      // Ignore on unsupported platforms.
+    } catch (e) {
+      _lastError = e.toString();
+    }
+
+    _safeNotifyListeners();
+  }
+
+  Future<bool> loadModel(
+    String path, {
+    int nCtx = 4096,
+    bool useNpu = true,
+  }) async {
+    if (!_isAndroidPlatform) {
+      _lastError = 'Local GGUF inference is only available on Android.';
+      _safeNotifyListeners();
+      return false;
+    }
+    if (_deviceInfo == null) {
+      await refreshStatus();
+    }
+    _isLoadingModel = true;
+    _lastError = null;
+    _safeNotifyListeners();
+
+    final bool effectiveUseNpu =
+        useNpu && (_deviceInfo?.kernelsInstalled ?? false);
+    bool ok = false;
+    try {
+      final res = await _methodChannel.invokeMethod<dynamic>(
+        'loadModel',
+        <String, dynamic>{
+          'path': path,
+          'nCtx': nCtx,
+          'useNpu': effectiveUseNpu,
+        },
+      );
+      if (res is bool) {
+        ok = res;
+      } else if (res is Map) {
+        ok = res['ok'] == true ||
+            res['loaded'] == true ||
+            res['success'] == true;
+        final err = res['error']?.toString();
+        if (!ok && err != null && err.isNotEmpty) {
+          _lastError = err;
+        }
+      }
+      await refreshStatus();
+      if (!ok && isModelLoaded && loadedModelPath == path) {
+        ok = true;
+      }
+      if (!ok && (_lastError == null || _lastError!.isEmpty)) {
+        _lastError = _deviceInfo?.loadError ?? 'Failed to load GGUF model.';
+      }
+      return ok;
+    } on MissingPluginException {
+      _lastError = 'Native llama.cpp plugin is unavailable on this platform.';
+      return false;
+    } on UnsupportedError {
+      _lastError = 'Native llama.cpp plugin is unavailable on this platform.';
+      return false;
+    } catch (e) {
+      _lastError = e.toString();
+      await refreshStatus();
+      return false;
+    } finally {
+      _isLoadingModel = false;
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<void> unloadModel() async {
+    if (!_isAndroidPlatform) return;
+    try {
+      await _methodChannel.invokeMethod<dynamic>('unloadModel');
+    } on MissingPluginException {
+      return;
+    } on UnsupportedError {
+      return;
+    } catch (e) {
+      _lastError = e.toString();
+    }
+    await refreshStatus();
+  }
+
+  Future<void> cancelGeneration() async {
+    if (!_isAndroidPlatform) return;
+    try {
+      await _methodChannel.invokeMethod<dynamic>('cancel');
+    } on MissingPluginException {
+      return;
+    } on UnsupportedError {
+      return;
+    } catch (_) {}
+  }
+
+  static String _fallbackFormatChat(List<Map<String, String>> messages) {
+    final buffer = StringBuffer();
+    for (final msg in messages) {
+      final role = (msg['role'] ?? 'user').trim();
+      final content = msg['content'] ?? '';
+      buffer.write('<|im_start|>$role\n$content<|im_end|>\n');
+    }
+    buffer.write('<|im_start|>assistant\n');
+    return buffer.toString();
+  }
+
+  Future<String> formatChat(List<Map<String, String>> messages) async {
+    if (!_isAndroidPlatform) {
+      return _fallbackFormatChat(messages);
+    }
+    final roles = messages.map((m) => m['role'] ?? 'user').toList(growable: false);
+    final contents =
+        messages.map((m) => m['content'] ?? '').toList(growable: false);
+    try {
+      final formatted = await _methodChannel.invokeMethod<String>(
+        'formatChat',
+        <String, dynamic>{
+          'roles': roles,
+          'contents': contents,
+        },
+      );
+      if (formatted != null && formatted.isNotEmpty) {
+        return formatted;
+      }
+    } on MissingPluginException {
+      // Fallback below.
+    } on UnsupportedError {
+      // Fallback below.
+    } catch (_) {
+      // Fallback below.
+    }
+    return _fallbackFormatChat(messages);
+  }
+
+  Stream<AiEvent> generateTextEvents({
+    required String prompt,
+    int maxTokens = 1024,
+    double temperature = 0.7,
+    int topK = 40,
+  }) {
+    if (!_isAndroidPlatform) {
+      return Stream<AiEvent>.value(
+        AiEvent(
+          status: AiEventStatus.error,
+          error: 'Local GGUF inference is only available on Android.',
+        ),
+      );
+    }
+    final arguments = <String, dynamic>{
+      'prompt': prompt,
+      'maxTokens': maxTokens,
+      'temperature': temperature,
+      'topK': topK,
+    };
+    return _eventChannel.receiveBroadcastStream(arguments).map((dynamic event) {
+      if (event is Map) {
+        return AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
+      }
+      return AiEvent(
+        status: AiEventStatus.error,
+        error: 'Malformed llama event payload',
+      );
+    });
+  }
+
+  Future<String> generateInternalInference({
+    required String instructions,
+    required String prompt,
+    int maxTokens = 256,
+    double temperature = 0.3,
+  }) async {
+    if (!_isAndroidPlatform || !isModelLoaded) return '';
+    final messages = <Map<String, String>>[
+      if (instructions.trim().isNotEmpty)
+        {'role': 'system', 'content': instructions},
+      {'role': 'user', 'content': prompt},
+    ];
+    final formattedPrompt = await formatChat(messages);
+    final completer = Completer<String>();
+    final buffer = StringBuffer();
+    String latestText = '';
+    final sub = generateTextEvents(
+      prompt: formattedPrompt,
+      maxTokens: maxTokens,
+      temperature: temperature,
+    ).listen(
+      (AiEvent event) {
+        if (event.status == AiEventStatus.streaming) {
+          final fullText = event.response?.text ?? '';
+          final chunk = event.response?.chunk ?? '';
+          if (fullText.isNotEmpty) {
+            latestText = fullText;
+          } else if (chunk.isNotEmpty) {
+            buffer.write(chunk);
+          }
+        } else if (event.status == AiEventStatus.done) {
+          final doneText = event.response?.text ?? '';
+          if (doneText.isNotEmpty) {
+            latestText = doneText;
+          }
+          if (!completer.isCompleted) {
+            final result = latestText.isNotEmpty ? latestText : buffer.toString();
+            completer.complete(result.trim());
+          }
+        } else if (event.status == AiEventStatus.error) {
+          if (!completer.isCompleted) {
+            completer.complete('');
+          }
+        }
+      },
+      onError: (_) {
+        if (!completer.isCompleted) {
+          completer.complete('');
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          final result = latestText.isNotEmpty ? latestText : buffer.toString();
+          completer.complete(result.trim());
+        }
+      },
+    );
+    try {
+      return await completer.future.timeout(
+        const Duration(seconds: 60),
+        onTimeout: () {
+          unawaited(cancelGeneration());
+          final result = latestText.isNotEmpty ? latestText : buffer.toString();
+          return result.trim();
+        },
+      );
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  Future<bool> _hasValidGgufMagic(File file) async {
+    RandomAccessFile? raf;
+    try {
+      raf = await file.open();
+      final header = await raf.read(4);
+      return header.length == 4 &&
+          header[0] == 0x47 && // 'G'
+          header[1] == 0x47 && // 'G'
+          header[2] == 0x55 && // 'U'
+          header[3] == 0x46; // 'F'
+    } catch (_) {
+      return false;
+    } finally {
+      await raf?.close();
+    }
+  }
+
+  Future<String?> downloadPreset(CuratedGgufPreset preset) async {
+    if (_isDownloading) return null;
+    if (_deviceInfo == null || _deviceInfo!.modelsDir.isEmpty) {
+      await refreshStatus();
+    }
+    final modelsDir = _deviceInfo?.modelsDir ?? '';
+    if (modelsDir.isEmpty) {
+      _lastError = 'Models directory is unavailable.';
+      _safeNotifyListeners();
+      return null;
+    }
+
+    _isDownloading = true;
+    _activeDownloadId = preset.id;
+    _downloadProgress = 0.0;
+    final approxMb = (preset.approxBytes / (1024 * 1024)).round();
+    _downloadStatusText = '0 / $approxMb MB';
+    _lastError = null;
+    _downloadCancelled = false;
+    _safeNotifyListeners();
+
+    final client = http.Client();
+    _activeHttpClient = client;
+
+    final dir = Directory(modelsDir);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final finalPath = '${dir.path}${Platform.pathSeparator}${preset.filename}';
+    final partFile = File('$finalPath.part');
+    _activePartFile = partFile;
+
+    IOSink? sink;
+    try {
+      if (await partFile.exists()) {
+        await partFile.delete();
+      }
+      final request = http.Request('GET', Uri.parse(preset.url));
+      final streamedResponse = await client.send(request);
+      if (streamedResponse.statusCode != 200) {
+        _lastError = 'Download failed (HTTP ${streamedResponse.statusCode}).';
+        return null;
+      }
+
+      final int totalBytes =
+          (streamedResponse.contentLength != null &&
+                  streamedResponse.contentLength! > 0)
+              ? streamedResponse.contentLength!
+              : preset.approxBytes;
+      final int totalMb = (totalBytes / (1024 * 1024)).round().clamp(1, 1 << 30);
+
+      sink = partFile.openWrite();
+      int receivedBytes = 0;
+      final uiThrottle = Stopwatch()..start();
+
+      await for (final chunk in streamedResponse.stream) {
+        if (_downloadCancelled || _disposed) {
+          break;
+        }
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        if (uiThrottle.elapsedMilliseconds >= 150) {
+          uiThrottle.reset();
+          _downloadProgress =
+              totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+          final recMb = (receivedBytes / (1024 * 1024)).round();
+          _downloadStatusText = '$recMb / $totalMb MB';
+          _safeNotifyListeners();
+        }
+      }
+
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      if (_downloadCancelled || _disposed) {
+        if (await partFile.exists()) {
+          await partFile.delete();
+        }
+        return null;
+      }
+
+      final validMagic = await _hasValidGgufMagic(partFile);
+      if (!validMagic) {
+        if (await partFile.exists()) {
+          await partFile.delete();
+        }
+        _lastError = 'Downloaded file is not a valid GGUF model.';
+        return null;
+      }
+
+      final targetFile = File(finalPath);
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      await partFile.rename(finalPath);
+      _activePartFile = null;
+
+      _downloadProgress = 1.0;
+      final finalMb = (receivedBytes / (1024 * 1024)).round();
+      _downloadStatusText = '$finalMb / $totalMb MB';
+      await refreshStatus();
+      return finalPath;
+    } catch (e) {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      try {
+        if (await partFile.exists()) {
+          await partFile.delete();
+        }
+      } catch (_) {}
+      if (!_downloadCancelled) {
+        _lastError = e.toString();
+      }
+      return null;
+    } finally {
+      try {
+        client.close();
+      } catch (_) {}
+      if (identical(_activeHttpClient, client)) {
+        _activeHttpClient = null;
+      }
+      _activePartFile = null;
+      _isDownloading = false;
+      _activeDownloadId = null;
+      _safeNotifyListeners();
+    }
+  }
+
+  void cancelDownload() {
+    _downloadCancelled = true;
+    final client = _activeHttpClient;
+    _activeHttpClient = null;
+    try {
+      client?.close();
+    } catch (_) {}
+    final part = _activePartFile;
+    _activePartFile = null;
+    if (part != null) {
+      unawaited(() async {
+        try {
+          if (await part.exists()) {
+            await part.delete();
+          }
+        } catch (_) {}
+      }());
+    }
+    _isDownloading = false;
+    _activeDownloadId = null;
+    _downloadProgress = 0.0;
+    _downloadStatusText = '';
+    _safeNotifyListeners();
+  }
+
+  Future<String?> importLocalGguf() async {
+    if (!_isAndroidPlatform) return null;
+    _lastError = null;
+    try {
+      final res = await _methodChannel.invokeMethod<dynamic>('pickGgufFile');
+      String? path;
+      if (res is String && res.trim().isNotEmpty) {
+        path = res.trim();
+      } else if (res is Map) {
+        final p = res['path']?.toString().trim();
+        if (p != null && p.isNotEmpty) {
+          path = p;
+        }
+        final err = res['error']?.toString();
+        if (path == null && err != null && err.isNotEmpty) {
+          _lastError = err;
+        }
+      }
+      if (path != null) {
+        await refreshStatus();
+        return path;
+      }
+      _safeNotifyListeners();
+      return null;
+    } on MissingPluginException {
+      _lastError = 'File picker is unavailable on this platform.';
+      _safeNotifyListeners();
+      return null;
+    } on UnsupportedError {
+      _lastError = 'File picker is unavailable on this platform.';
+      _safeNotifyListeners();
+      return null;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotifyListeners();
+      return null;
+    }
+  }
+
+  Future<bool> deleteLocalModel(String path) async {
+    if (!_isAndroidPlatform) return false;
+    try {
+      final res = await _methodChannel.invokeMethod<dynamic>(
+        'deleteLocalModel',
+        <String, dynamic>{'path': path},
+      );
+      await refreshStatus();
+      return res == true;
+    } on MissingPluginException {
+      return false;
+    } on UnsupportedError {
+      return false;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> downloadG6NpuKernels() async {
+    if (_isDownloading) return false;
+    if (_deviceInfo == null || _deviceInfo!.kernelsDir.isEmpty) {
+      await refreshStatus();
+    }
+    final kernelsDir = _deviceInfo?.kernelsDir ?? '';
+    if (kernelsDir.isEmpty) {
+      _lastError = 'Kernels directory is unavailable.';
+      _safeNotifyListeners();
+      return false;
+    }
+
+    _isDownloading = true;
+    _activeDownloadId = 'g6_kernels';
+    _downloadProgress = 0.0;
+    _downloadStatusText = '0 / 0';
+    _lastError = null;
+    _downloadCancelled = false;
+    _safeNotifyListeners();
+
+    final client = http.Client();
+    _activeHttpClient = client;
+
+    try {
+      const modelsTreeUrl =
+          'https://huggingface.co/api/models/xThr45hx/Tensor_G6-NPU-kernels/tree/main?recursive=true';
+      const datasetsTreeUrl =
+          'https://huggingface.co/api/datasets/xThr45hx/Tensor_G6-NPU-kernels/tree/main?recursive=true';
+
+      String rawBaseUrl =
+          'https://huggingface.co/xThr45hx/Tensor_G6-NPU-kernels/resolve/main/';
+      http.Response treeResp = await client.get(Uri.parse(modelsTreeUrl));
+      if (treeResp.statusCode != 200) {
+        rawBaseUrl =
+            'https://huggingface.co/datasets/xThr45hx/Tensor_G6-NPU-kernels/resolve/main/';
+        treeResp = await client.get(Uri.parse(datasetsTreeUrl));
+      }
+
+      if (_downloadCancelled || _disposed) return false;
+
+      if (treeResp.statusCode != 200) {
+        _lastError =
+            'Failed to list G6 NPU kernels (HTTP ${treeResp.statusCode}).';
+        return false;
+      }
+
+      final decoded = jsonDecode(treeResp.body);
+      if (decoded is! List) {
+        _lastError = 'Unexpected kernel repository listing format.';
+        return false;
+      }
+
+      final filePaths = <String>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        if (item['type']?.toString() != 'file') continue;
+        final relPath = item['path']?.toString().trim() ?? '';
+        if (relPath.isEmpty) continue;
+        final segments = relPath.split('/');
+        if (segments.any((s) => s == '..' || s.isEmpty)) continue;
+        final baseLower = segments.last.toLowerCase();
+        if (baseLower == '.gitattributes' || baseLower == 'readme.md') {
+          continue;
+        }
+        filePaths.add(relPath);
+      }
+
+      if (filePaths.isEmpty) {
+        _lastError = 'No kernel files found in repository.';
+        return false;
+      }
+
+      final rootDir = Directory(kernelsDir);
+      if (!await rootDir.exists()) {
+        await rootDir.create(recursive: true);
+      }
+
+      final int totalFiles = filePaths.length;
+      int completed = 0;
+      _downloadStatusText = '0 / $totalFiles';
+      _safeNotifyListeners();
+
+      for (final relPath in filePaths) {
+        if (_downloadCancelled || _disposed) return false;
+
+        final encodedPath = relPath
+            .split('/')
+            .map(Uri.encodeComponent)
+            .join('/');
+        final fileUrl = Uri.parse('$rawBaseUrl$encodedPath');
+        final outFile = File(
+          '$kernelsDir${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}',
+        );
+        if (!await outFile.parent.exists()) {
+          await outFile.parent.create(recursive: true);
+        }
+
+        final request = http.Request('GET', fileUrl);
+        final streamed = await client.send(request);
+        if (streamed.statusCode != 200) {
+          _lastError =
+              'Failed to download kernel "$relPath" (HTTP ${streamed.statusCode}).';
+          return false;
+        }
+
+        final sink = outFile.openWrite();
+        try {
+          await for (final chunk in streamed.stream) {
+            if (_downloadCancelled || _disposed) break;
+            sink.add(chunk);
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+
+        if (_downloadCancelled || _disposed) return false;
+
+        completed++;
+        _downloadProgress = (completed / totalFiles).clamp(0.0, 1.0);
+        _downloadStatusText = '$completed / $totalFiles';
+        _safeNotifyListeners();
+      }
+
+      await refreshStatus();
+      return true;
+    } catch (e) {
+      if (!_downloadCancelled) {
+        _lastError = e.toString();
+      }
+      return false;
+    } finally {
+      try {
+        client.close();
+      } catch (_) {}
+      if (identical(_activeHttpClient, client)) {
+        _activeHttpClient = null;
+      }
+      _isDownloading = false;
+      _activeDownloadId = null;
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<bool> deleteG6NpuKernels() async {
+    if (!_isAndroidPlatform) return false;
+    try {
+      final res = await _methodChannel.invokeMethod<dynamic>('deleteNpuKernels');
+      await refreshStatus();
+      return res == true;
+    } on MissingPluginException {
+      return false;
+    } on UnsupportedError {
+      return false;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotifyListeners();
+      return false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    cancelDownload();
+    super.dispose();
+  }
+}

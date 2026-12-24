@@ -165,6 +165,7 @@ class FlutterLocalAiPlugin(
     private var activeResolvedClient: PaiosModelHelper.ResolvedModelClient? = null
     private val clientLock = Any()
     private val activeGenerationCount = AtomicInteger(0)
+    private val activeDownloadCount = AtomicInteger(0)
     @Volatile
     private var instructions: String? = null
     private val coroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -300,7 +301,10 @@ class FlutterLocalAiPlugin(
         val oldModel = synchronized(clientLock) {
             val previous = activeResolvedClient?.model
             activeResolvedClient = newClient
-            if (previous !== newClient.model && activeGenerationCount.get() <= 0) previous else null
+            if (previous !== newClient.model &&
+                activeGenerationCount.get() <= 0 &&
+                activeDownloadCount.get() <= 0
+            ) previous else null
         }
         if (oldModel != null) {
             runCatching { oldModel.close() }
@@ -566,71 +570,93 @@ class FlutterLocalAiPlugin(
                     emit("Download=downloading_model=0")
                     var knownTotalBytes = 0L
                     var lastDownloadedBytes = 0L
-
-                    resolved.model.download().collect { downloadStatus ->
-                        when (downloadStatus) {
-                            is DownloadStatus.DownloadStarted -> {
-                                knownTotalBytes = runCatching { downloadStatus.bytesToDownload }
-                                    .getOrDefault(0L)
-                                    .coerceAtLeast(0L)
-                                emit(
-                                    mapOf(
-                                        "status" to "started",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "bytes" to 0L,
-                                        "bytesToDownload" to knownTotalBytes
+                    val downloadClient = PaiosModelHelper.buildClient(activeStage, activePref)
+                    activeDownloadCount.incrementAndGet()
+                    try {
+                        downloadClient.download().collect { downloadStatus ->
+                            when (downloadStatus) {
+                                is DownloadStatus.DownloadStarted -> {
+                                    knownTotalBytes = runCatching { downloadStatus.bytesToDownload }
+                                        .getOrDefault(0L)
+                                        .coerceAtLeast(0L)
+                                    emit(
+                                        mapOf(
+                                            "status" to "started",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "bytes" to 0L,
+                                            "bytesToDownload" to knownTotalBytes
+                                        )
                                     )
-                                )
-                                emit("Download=downloading_model=0")
-                            }
-                            is DownloadStatus.DownloadProgress -> {
-                                lastDownloadedBytes = downloadStatus.totalBytesDownloaded.coerceAtLeast(0L)
-                                emit(
-                                    mapOf(
-                                        "status" to "downloading",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "bytes" to lastDownloadedBytes,
-                                        "bytesToDownload" to knownTotalBytes
+                                    emit("Download=downloading_model=0")
+                                }
+                                is DownloadStatus.DownloadProgress -> {
+                                    lastDownloadedBytes = downloadStatus.totalBytesDownloaded.coerceAtLeast(0L)
+                                    emit(
+                                        mapOf(
+                                            "status" to "downloading",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "bytes" to lastDownloadedBytes,
+                                            "bytesToDownload" to knownTotalBytes
+                                        )
                                     )
-                                )
-                                emit("Download=downloading_model=$lastDownloadedBytes")
-                            }
-                            is DownloadStatus.DownloadCompleted -> {
-                                val completedBytes = if (knownTotalBytes > 0L) knownTotalBytes else lastDownloadedBytes
-                                emit(
-                                    mapOf(
-                                        "status" to "completed",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "bytes" to completedBytes,
-                                        "bytesToDownload" to knownTotalBytes
+                                    emit("Download=downloading_model=$lastDownloadedBytes")
+                                }
+                                is DownloadStatus.DownloadCompleted -> {
+                                    val completedBytes = if (knownTotalBytes > 0L) knownTotalBytes else lastDownloadedBytes
+                                    emit(
+                                        mapOf(
+                                            "status" to "completed",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "bytes" to completedBytes,
+                                            "bytesToDownload" to knownTotalBytes
+                                        )
                                     )
-                                )
-                                emit("Available=Download=0")
-                            }
-                            is DownloadStatus.DownloadFailed -> {
-                                val msg = downloadStatus.e.message ?: "Download failed"
-                                emit(
-                                    mapOf(
-                                        "status" to "failed",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "error" to msg
+                                    emit("Available=Download=0")
+                                }
+                                is DownloadStatus.DownloadFailed -> {
+                                    val msg = downloadStatus.e.message ?: "Download failed"
+                                    emit(
+                                        mapOf(
+                                            "status" to "failed",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "error" to msg
+                                        )
                                     )
-                                )
-                                emit("Error=Download=$msg")
+                                    emit("Error=Download=$msg")
+                                }
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = e.message ?: "Download failed"
+                        emit(
+                            mapOf(
+                                "status" to "failed",
+                                "variantKey" to key,
+                                "releaseStage" to activeStage,
+                                "preference" to activePref,
+                                "error" to msg
+                            )
+                        )
+                        emit("Error=Download=$msg")
+                    } finally {
+                        activeDownloadCount.decrementAndGet()
+                        runCatching { downloadClient.close() }
                     }
                 }
                 else -> emit("Error=Unknown=${resolved.statusCode}")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit("Error=Unknown=${e.message}")
         }

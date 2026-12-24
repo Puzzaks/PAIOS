@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:m3x_ui/m3x_ui.dart' show SliverPageScaffold;
 import '../../engine.dart';
+import '../../services/llama_local_service.dart';
 import '../support/elements.dart';
 import '../support/model_selector_dialog.dart';
 
@@ -26,6 +27,15 @@ class ModelSettings extends StatefulWidget {
 }
 
 class ModelSettingsState extends State<ModelSettings> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<AIEngine>().llamaService.refreshStatus();
+    });
+  }
+
   bool get _isAndroid {
     if (kIsWeb) return false;
     try {
@@ -233,6 +243,606 @@ class ModelSettingsState extends State<ModelSettings> {
     );
   }
 
+  List<Widget> _buildGgufSection(
+    BuildContext context,
+    AIEngine engine,
+    Cards cards,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final LlamaLocalService llama = engine.llamaService;
+    final LlamaDeviceInfo? info = llama.deviceInfo;
+
+    final bool isG6 = info?.isTensorG6 == true;
+    final bool kernelsInstalled = info?.kernelsInstalled == true;
+
+    final List<String> hardwareParts = <String>[
+      if ((info?.socModel ?? '').trim().isNotEmpty) info!.socModel.trim(),
+      if ((info?.deviceModel ?? '').trim().isNotEmpty)
+        info!.deviceModel.trim(),
+    ];
+    final String hardwareSubtitle = hardwareParts.join(' • ');
+
+    final String statusBadgeLabel = (isG6 && kernelsInstalled)
+        ? engine.dict.value("gguf_device_npu_ready")
+        : isG6
+            ? engine.dict.value("gguf_device_npu_need_kernels")
+            : engine.dict.value("gguf_device_cpu_mode");
+
+    final Color badgeBg = (isG6 && kernelsInstalled)
+        ? colorScheme.primaryContainer
+        : isG6
+            ? colorScheme.tertiaryContainer
+            : colorScheme.surfaceContainerHighest;
+    final Color badgeFg = (isG6 && kernelsInstalled)
+        ? colorScheme.onPrimaryContainer
+        : isG6
+            ? colorScheme.onTertiaryContainer
+            : colorScheme.onSurfaceVariant;
+    final IconData badgeIcon = (isG6 && kernelsInstalled)
+        ? Icons.bolt_rounded
+        : isG6
+            ? Icons.memory_rounded
+            : Icons.developer_board_rounded;
+
+    final bool isDownloadingKernels =
+        llama.isDownloading && llama.activeDownloadId == 'g6_kernels';
+
+    return <Widget>[
+      Category.settings(
+        title: engine.dict.value("gguf_section_title"),
+        context: context,
+      ),
+      cards.cardGroup([
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          llama.loadedModelName ??
+                              engine.dict.value("gguf_no_model_loaded"),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 17,
+                          ),
+                        ),
+                        if (hardwareSubtitle.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            hardwareSubtitle,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(badgeIcon, size: 14, color: badgeFg),
+                        const SizedBox(width: 5),
+                        Text(
+                          statusBadgeLabel,
+                          style: textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: badgeFg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (llama.lastError != null &&
+                  llama.lastError!.trim().isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer.withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 18,
+                        color: colorScheme.onErrorContainer,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          llama.lastError!.trim(),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onErrorContainer,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        CardContents.turn(
+          title: engine.dict.value("gguf_npu_toggle"),
+          subtitle: engine.dict.value("gguf_npu_toggle_desc"),
+          action: () {
+            HapticFeedback.selectionClick();
+            engine.setLlamaUseNpu(!engine.llamaUseNpu);
+          },
+          switcher: (value) {
+            HapticFeedback.selectionClick();
+            engine.setLlamaUseNpu(value);
+          },
+          value: engine.llamaUseNpu,
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          engine.dict.value("gguf_kernels_title"),
+                          style: textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          kernelsInstalled
+                              ? engine.dict.value("gguf_kernels_installed")
+                              : engine.dict.value("gguf_kernels_missing"),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (isDownloadingKernels)
+                    TextButton(
+                      onPressed: () {
+                        HapticFeedback.lightImpact();
+                        llama.cancelDownload();
+                      },
+                      child: Text(engine.dict.value("gguf_cancel_download")),
+                    )
+                  else if (kernelsInstalled)
+                    OutlinedButton.icon(
+                      onPressed: llama.isDownloading
+                          ? null
+                          : () async {
+                              HapticFeedback.lightImpact();
+                              await llama.deleteG6NpuKernels();
+                            },
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      label: Text(engine.dict.value("gguf_kernels_delete")),
+                    )
+                  else
+                    FilledButton.tonalIcon(
+                      onPressed: llama.isDownloading
+                          ? null
+                          : () async {
+                              HapticFeedback.lightImpact();
+                              final ok = await llama.downloadG6NpuKernels();
+                              if (!ok && context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      engine.dict.value("gguf_download_failed"),
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: Text(engine.dict.value("gguf_kernels_download")),
+                    ),
+                ],
+              ),
+              if (isDownloadingKernels) ...[
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: llama.downloadProgress > 0
+                        ? llama.downloadProgress
+                        : null,
+                    minHeight: 5,
+                  ),
+                ),
+                if (llama.downloadStatusText.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    llama.downloadStatusText,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                engine.dict.value("gguf_context_size"),
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: const <int>[2048, 4096, 8192].map((int ctx) {
+                  final bool selected = engine.llamaContextSize == ctx;
+                  return ChoiceChip(
+                    label: Text('$ctx'),
+                    selected: selected,
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      engine.setLlamaContextSize(ctx);
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ]),
+      Category.settings(
+        title: engine.dict.value("gguf_installed_models"),
+        context: context,
+      ),
+      cards.cardGroup([
+        if (llama.localModels.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            child: Text(
+              engine.dict.value("gguf_no_models"),
+              style: textTheme.bodyMedium?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          )
+        else
+          for (final LocalGgufModel model in llama.localModels)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          model.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            Text(
+                              engine.convertSize(model.sizeBytes, false),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            if (llama.isModelLoaded &&
+                                llama.loadedModelPath == model.path) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colorScheme.primaryContainer,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  engine.dict.value("gguf_loaded"),
+                                  style: textTheme.labelSmall?.copyWith(
+                                    color: colorScheme.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (llama.isModelLoaded &&
+                      llama.loadedModelPath == model.path)
+                    OutlinedButton(
+                      onPressed: llama.isLoadingModel
+                          ? null
+                          : () async {
+                              HapticFeedback.lightImpact();
+                              await engine.unloadLlamaModel();
+                            },
+                      child: Text(engine.dict.value("gguf_unload")),
+                    )
+                  else
+                    FilledButton.tonal(
+                      onPressed: llama.isLoadingModel
+                          ? null
+                          : () async {
+                              HapticFeedback.lightImpact();
+                              final ok =
+                                  await engine.loadLlamaModel(model.path);
+                              if (!ok && context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      engine.dict.value("gguf_load_failed"),
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                      child: Text(
+                        llama.isLoadingModel
+                            ? engine.dict.value("gguf_loading")
+                            : engine.dict.value("gguf_load"),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: engine.dict.value("gguf_delete"),
+                    onPressed: llama.isLoadingModel
+                        ? null
+                        : () async {
+                            HapticFeedback.lightImpact();
+                            await llama.deleteLocalModel(model.path);
+                          },
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        CardContents.tapIcon(
+          title: engine.dict.value("gguf_import_file"),
+          subtitle: "",
+          icon: Icons.file_open_rounded,
+          colorBG: colorScheme.primaryFixedDim,
+          color: colorScheme.onPrimaryFixed,
+          action: () async {
+            HapticFeedback.lightImpact();
+            final String? importedPath = await llama.importLocalGguf();
+            if (importedPath != null &&
+                importedPath.isNotEmpty &&
+                context.mounted) {
+              final ok = await engine.loadLlamaModel(importedPath);
+              if (!ok && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(engine.dict.value("gguf_load_failed")),
+                  ),
+                );
+              }
+            }
+          },
+        ),
+      ]),
+      Category.settings(
+        title: engine.dict.value("gguf_presets_title"),
+        context: context,
+      ),
+      cards.cardGroup([
+        for (final CuratedGgufPreset preset in LlamaLocalService.curatedPresets)
+          Builder(
+            builder: (BuildContext context) {
+              LocalGgufModel? installed;
+              for (final m in llama.localModels) {
+                if (m.name == preset.filename ||
+                    m.path.endsWith('/${preset.filename}') ||
+                    m.path.endsWith('\\${preset.filename}')) {
+                  installed = m;
+                  break;
+                }
+              }
+              final bool isDownloadingThis = llama.isDownloading &&
+                  llama.activeDownloadId == preset.id;
+              final bool isLoadedThis = installed != null &&
+                  llama.isModelLoaded &&
+                  llama.loadedModelPath == installed.path;
+
+              return Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 12,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      preset.name,
+                                      style: textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    preset.sizeLabel,
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: colorScheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                engine.dict.value(preset.descriptionKey),
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (installed != null)
+                          isLoadedThis
+                              ? FilledButton.tonal(
+                                  onPressed: null,
+                                  child: Text(engine.dict.value("gguf_loaded")),
+                                )
+                              : FilledButton.tonal(
+                                  onPressed: llama.isLoadingModel
+                                      ? null
+                                      : () async {
+                                          HapticFeedback.lightImpact();
+                                          final ok = await engine
+                                              .loadLlamaModel(installed!.path);
+                                          if (!ok && context.mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  engine.dict.value(
+                                                    "gguf_load_failed",
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                  child: Text(
+                                    llama.isLoadingModel
+                                        ? engine.dict.value("gguf_loading")
+                                        : engine.dict.value("gguf_load"),
+                                  ),
+                                )
+                        else if (isDownloadingThis)
+                          TextButton(
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              llama.cancelDownload();
+                            },
+                            child: Text(
+                              engine.dict.value("gguf_cancel_download"),
+                            ),
+                          )
+                        else
+                          FilledButton.tonalIcon(
+                            onPressed: llama.isDownloading
+                                ? null
+                                : () async {
+                                    HapticFeedback.lightImpact();
+                                    final String? path =
+                                        await llama.downloadPreset(preset);
+                                    if (path == null &&
+                                        context.mounted &&
+                                        llama.lastError != null &&
+                                        llama.lastError!.isNotEmpty) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            engine.dict
+                                                .value("gguf_download_failed"),
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  },
+                            icon: const Icon(Icons.download_rounded, size: 18),
+                            label: Text(engine.dict.value("gguf_download")),
+                          ),
+                      ],
+                    ),
+                    if (isDownloadingThis) ...[
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: LinearProgressIndicator(
+                          value: llama.downloadProgress > 0
+                              ? llama.downloadProgress
+                              : null,
+                          minHeight: 5,
+                        ),
+                      ),
+                      if (llama.downloadStatusText.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          llama.downloadStatusText,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              );
+            },
+          ),
+      ]),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -300,10 +910,50 @@ class ModelSettingsState extends State<ModelSettings> {
         bottomSpacing: 40,
         children: [
           Category.settings(
-            title: engine.dict.value("aicore_channel"),
+            title: engine.dict.value("gguf_backend_section"),
             context: context,
           ),
           cards.cardGroup([
+            CardContents.tap(
+              title: engine.dict.value("gguf_backend_aicore"),
+              subtitle: engine.dict.value("gguf_backend_aicore_desc"),
+              trailing: Icon(
+                !engine.isLlamaBackend
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                color: !engine.isLlamaBackend
+                    ? colorScheme.primary
+                    : colorScheme.onSurfaceVariant,
+              ),
+              action: () {
+                HapticFeedback.selectionClick();
+                engine.setInferenceBackend('aicore');
+              },
+            ),
+            CardContents.tap(
+              title: engine.dict.value("gguf_backend_llama"),
+              subtitle: engine.dict.value("gguf_backend_llama_desc"),
+              trailing: Icon(
+                engine.isLlamaBackend
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                color: engine.isLlamaBackend
+                    ? colorScheme.primary
+                    : colorScheme.onSurfaceVariant,
+              ),
+              action: () {
+                HapticFeedback.selectionClick();
+                engine.setInferenceBackend('llama_cpp');
+              },
+            ),
+          ]),
+          if (engine.isLlamaBackend) ..._buildGgufSection(context, engine, cards),
+          if (!engine.isLlamaBackend) ...[
+            Category.settings(
+              title: engine.dict.value("aicore_channel"),
+              context: context,
+            ),
+            cards.cardGroup([
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
               child: Column(
@@ -648,6 +1298,7 @@ class ModelSettingsState extends State<ModelSettings> {
                 ),
             ],
           ]),
+          ],
           Category.settings(
             title: engine.dict.tryValue("settings_generation_defaults") ??
                 "Generation defaults",

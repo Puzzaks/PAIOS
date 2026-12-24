@@ -20,6 +20,9 @@ class ChatsPageState extends State<ChatsPage> {
   bool _isChatOpen = false;
   bool _sidebarCollapsed = false;
   String? _settingsForChatKey;
+  String _chatDetailSessionKey = '__new_chat__';
+  String _lastObservedChatId = '0';
+  bool _dismissedWhileGenerating = false;
 
   bool _isEngineBusy(PaiosChatController engine) {
     return engine.isLoading || engine.isGenerating || engine.isContinuing;
@@ -33,6 +36,19 @@ class ChatsPageState extends State<ChatsPage> {
   String _modelVersionChipLabel(PaiosChatController engine) {
     if (_isDemoBadgeActive(engine)) {
       return 'Demo • Nano Sim';
+    }
+    try {
+      final dynamic dynEngine = engine;
+      if (dynEngine.isLlamaBackend == true) {
+        final String? loadedName =
+            dynEngine.llamaService?.loadedModelName as String?;
+        if (loadedName != null && loadedName.trim().isNotEmpty) {
+          return loadedName.trim();
+        }
+        return engine.dict.value("gguf_no_model_loaded");
+      }
+    } catch (_) {
+      // Remote/web controllers do not expose local llama.cpp backend getters.
     }
     final version = engine.modelInfo["version"]?.toString().trim();
     if (version != null && version.isNotEmpty && version != "null") {
@@ -231,6 +247,9 @@ class ChatsPageState extends State<ChatsPage> {
                             setState(() {
                               _isChatOpen = true;
                               _settingsForChatKey = null;
+                              _dismissedWhileGenerating = false;
+                              _chatDetailSessionKey = '__new_chat__';
+                              _lastObservedChatId = '0';
                             });
                           },
                   ),
@@ -292,6 +311,7 @@ class ChatsPageState extends State<ChatsPage> {
                   setState(() {
                     _isChatOpen = true;
                     _settingsForChatKey = null;
+                    _dismissedWhileGenerating = false;
                   });
                   openDetail();
                 };
@@ -324,6 +344,7 @@ class ChatsPageState extends State<ChatsPage> {
                   setState(() {
                     _isChatOpen = true;
                     _settingsForChatKey = key;
+                    _dismissedWhileGenerating = false;
                   });
                   openDetail();
                   return;
@@ -388,6 +409,9 @@ class ChatsPageState extends State<ChatsPage> {
                 setState(() {
                   _isChatOpen = true;
                   _settingsForChatKey = null;
+                  _dismissedWhileGenerating = false;
+                  _chatDetailSessionKey = '__new_chat__';
+                  _lastObservedChatId = '0';
                 });
                 openDetail();
               },
@@ -580,6 +604,7 @@ class ChatsPageState extends State<ChatsPage> {
                             setState(() {
                               _isChatOpen = true;
                               _settingsForChatKey = null;
+                              _dismissedWhileGenerating = false;
                             });
                             openDetail();
                           },
@@ -719,6 +744,9 @@ class ChatsPageState extends State<ChatsPage> {
                                 setState(() {
                                   _isChatOpen = true;
                                   _settingsForChatKey = null;
+                                  _dismissedWhileGenerating = false;
+                                  _chatDetailSessionKey = '__new_chat__';
+                                  _lastObservedChatId = '0';
                                 });
                                 openDetail();
                               },
@@ -738,8 +766,19 @@ class ChatsPageState extends State<ChatsPage> {
   @override
   Widget build(BuildContext context) {
     final engine = watchChatController(context);
-    final bool hasEngineChat =
-        engine.currentChat != "0" && engine.chats.containsKey(engine.currentChat);
+    final String currentId = engine.currentChat;
+    if (_isChatOpen && _lastObservedChatId == '0' && currentId != '0') {
+      // Active new chat was just persisted on its first message/answer; keep
+      // _chatDetailSessionKey stable so AnimatedSwitcher does not re-animate ChatPage.
+      _lastObservedChatId = currentId;
+    } else if (currentId != _lastObservedChatId) {
+      _lastObservedChatId = currentId;
+      _chatDetailSessionKey = currentId != '0' ? currentId : '__new_chat__';
+    }
+
+    final bool hasEngineChat = !_dismissedWhileGenerating &&
+        currentId != "0" &&
+        engine.chats.containsKey(currentId);
     final bool hasValidSettingsChat = supportsNativeSettingsPages &&
         _settingsForChatKey != null &&
         (_settingsForChatKey == "0" ||
@@ -750,9 +789,7 @@ class ChatsPageState extends State<ChatsPage> {
         _isChatOpen || hasEngineChat || activeSettingsKey != null;
     final Object detailKey = activeSettingsKey != null
         ? ValueKey<String>('chat_settings_$activeSettingsKey')
-        : ValueKey<String>(
-            engine.currentChat != "0" ? engine.currentChat : '__new_chat__',
-          );
+        : ValueKey<String>(_chatDetailSessionKey);
 
     return Material(
       color: Theme.of(context).scaffoldBackgroundColor,
@@ -767,13 +804,13 @@ class ChatsPageState extends State<ChatsPage> {
               masterCollapsed: _sidebarCollapsed,
               onDetailClosed: () {
                 if (!mounted) return;
+                final bool busy = _isEngineBusy(engine);
                 setState(() {
                   _isChatOpen = false;
                   _settingsForChatKey = null;
+                  _dismissedWhileGenerating = busy;
                 });
-                if (!engine.isLoading &&
-                    !engine.isGenerating &&
-                    !engine.isContinuing) {
+                if (!busy) {
                   engine.currentChat = "0";
                   engine.context.clear();
                   engine.contextSize = 0;
@@ -824,13 +861,13 @@ class ChatsPageState extends State<ChatsPage> {
                     : ChatPage(
                         embedded: isSplit,
                         onClose: () {
+                          final bool busy = _isEngineBusy(engine);
                           setState(() {
                             _isChatOpen = false;
                             _settingsForChatKey = null;
+                            _dismissedWhileGenerating = busy;
                           });
-                          if (!engine.isLoading &&
-                              !engine.isGenerating &&
-                              !engine.isContinuing) {
+                          if (!busy) {
                             engine.currentChat = "0";
                             engine.context.clear();
                             engine.contextSize = 0;
