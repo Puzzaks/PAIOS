@@ -40,13 +40,26 @@ void main() {
       serverUrl = 'http://127.0.0.1:${mockServer.port}/mcp';
 
       mockServer.listen((HttpRequest request) async {
+        observedSessionHeaders.add(request.headers.value('mcp-session-id'));
+        observedAuthHeaders.add(request.headers.value('authorization'));
+
+        if (request.method == 'DELETE') {
+          request.response.statusCode = HttpStatus.noContent;
+          await request.response.close();
+          return;
+        }
+
         final bodyStr = await utf8.decoder.bind(request).join();
         final payload = jsonDecode(bodyStr) as Map<String, dynamic>;
         final method = payload['method'] as String?;
         final id = payload['id'];
 
-        observedSessionHeaders.add(request.headers.value('mcp-session-id'));
-        observedAuthHeaders.add(request.headers.value('authorization'));
+        if (method == 'notifications/initialized') {
+          request.response.statusCode = HttpStatus.accepted;
+          request.response.headers.set('mcp-session-id', 'sess-paios-2025');
+          await request.response.close();
+          return;
+        }
 
         request.response.headers.set('content-type', 'text/event-stream');
         request.response.headers.set('mcp-session-id', 'sess-paios-2025');
@@ -179,11 +192,25 @@ void main() {
       expect(discovered.tools[1].name, 'get_large_catalog');
       expect(discovered.tools[1].enabled, isFalse);
 
-      // initialize had no session header; tools/list propagated sess-paios-2025.
-      expect(observedSessionHeaders, <String?>[null, 'sess-paios-2025']);
+      // initialize had no session header; notifications/initialized, tools/list,
+      // and DELETE closeSession propagated sess-paios-2025.
+      expect(
+        observedSessionHeaders,
+        <String?>[
+          null,
+          'sess-paios-2025',
+          'sess-paios-2025',
+          'sess-paios-2025',
+        ],
+      );
       expect(
         observedAuthHeaders,
-        <String?>['Bearer secret-token', 'Bearer secret-token'],
+        <String?>[
+          'Bearer secret-token',
+          'Bearer secret-token',
+          'Bearer secret-token',
+          'Bearer secret-token',
+        ],
       );
 
       expect(

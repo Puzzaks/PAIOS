@@ -485,6 +485,7 @@ class CardContents {
     required VoidCallback secondAction,
     required IconData icon,
     bool selected = false,
+    String? secondActionTooltip,
   }) {
     final bool hasSubtitle = subtitle.isNotEmpty;
     return Builder(
@@ -553,6 +554,7 @@ class CardContents {
                                 : null,
                           ),
                           IconButton(
+                            tooltip: secondActionTooltip ?? title,
                             icon: Icon(
                               icon,
                               size: 32,
@@ -678,7 +680,18 @@ class CardContents {
     required String subtitle,
     required VoidCallback actionAdd,
     required VoidCallback actionRetract,
+    String? retractTooltip,
+    String? addTooltip,
+    Dictionary? dict,
   }) {
+    final String effectiveRetractTooltip = retractTooltip ??
+        (dict != null && dict.value('a11y_decrease').isNotEmpty
+            ? '${dict.value('a11y_decrease')} $title'
+            : 'Decrease $title');
+    final String effectiveAddTooltip = addTooltip ??
+        (dict != null && dict.value('a11y_increase').isNotEmpty
+            ? '${dict.value('a11y_increase')} $title'
+            : 'Increase $title');
     return Padding(
       padding: const EdgeInsets.only(
           top: 10,
@@ -707,10 +720,12 @@ class CardContents {
             mainAxisSize: MainAxisSize.min,
             children: [
               IconButton(
+                tooltip: effectiveRetractTooltip,
                 icon: const Icon(Icons.remove_rounded),
                 onPressed: actionRetract,
               ),
               IconButton(
+                tooltip: effectiveAddTooltip,
                 icon: const Icon(Icons.add_rounded),
                 onPressed: actionAdd,
               ),
@@ -1611,6 +1626,7 @@ class text {
                     key: ValueKey<String>('ai_message_reveal_$i'),
                     bubble: bubble,
                     enableTapReveal: isCompletedHistoryAi || showHandoff,
+                    dict: effectiveDict,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
                       aiText: rawMsg,
@@ -1796,6 +1812,7 @@ class text {
                     bubble: activeBubble,
                     enableTapReveal:
                         isCompletedActiveBubble || showActiveHandoff,
+                    dict: effectiveDict,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
                       aiText: aiChunk,
@@ -1946,12 +1963,14 @@ class _TapRevealAiMessage extends StatefulWidget {
   final Widget bubble;
   final Widget Function(BuildContext context, bool isExpanded) actionsBuilder;
   final bool enableTapReveal;
+  final Dictionary? dict;
 
   const _TapRevealAiMessage({
     super.key,
     required this.bubble,
     required this.actionsBuilder,
     required this.enableTapReveal,
+    this.dict,
   });
 
   @override
@@ -2005,19 +2024,38 @@ class _TapRevealAiMessageState extends State<_TapRevealAiMessage> {
     _pointerDownTime = null;
   }
 
+  void _toggleExpanded() {
+    if (!widget.enableTapReveal) return;
+    setState(() {
+      _isExpanded = !_isExpanded;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final Widget actions = widget.actionsBuilder(context, _isExpanded);
+    final String? toggleLabel = widget.enableTapReveal
+        ? (widget.dict != null &&
+                widget.dict!.value('a11y_toggle_message_actions').isNotEmpty
+            ? widget.dict!.value('a11y_toggle_message_actions')
+            : 'Toggle message actions')
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: _onPointerDown,
-          onPointerUp: _onPointerUp,
-          onPointerCancel: _onPointerCancel,
-          child: widget.bubble,
+        Semantics(
+          button: widget.enableTapReveal,
+          label: toggleLabel,
+          onTap: widget.enableTapReveal ? _toggleExpanded : null,
+          onLongPress: widget.enableTapReveal ? _toggleExpanded : null,
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: _onPointerDown,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerCancel,
+            child: widget.bubble,
+          ),
         ),
         AnimatedSize(
           duration: const Duration(milliseconds: 180),

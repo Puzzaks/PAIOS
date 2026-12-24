@@ -17,15 +17,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    @Volatile
-    private var speechEventSink: EventChannel.EventSink? = null
+    private var detachedFromEngine = false
     private var pendingMicPermissionResult: MethodChannel.Result? = null
 
     private val mainSpeechListener = object : PaiosSpeechBridge.SpeechListener {
@@ -85,7 +82,18 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (detachedFromEngine && !isFinishing) {
+            detachedFromEngine = false
+            recreate()
+            return
+        }
+        PaiosFlutterEngineHolder.setActiveHostActivity(this)
         FlutterLocalAiPlugin.deliverBubbleMode(isBubble = false, chatId = null)
+    }
+
+    override fun detachFromFlutterEngine() {
+        detachedFromEngine = true
+        super.detachFromFlutterEngine()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -116,9 +124,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun emitSpeechEvent(payload: Map<String, Any?>) {
-        mainHandler.post {
-            speechEventSink?.success(payload)
-        }
+        PaiosFlutterEngineHolder.emitSpeechEvent(payload)
     }
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
@@ -250,19 +256,6 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        EventChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "page.puzzak.paios/speech_events"
-        ).setStreamHandler(object : EventChannel.StreamHandler {
-            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                speechEventSink = events
-            }
-
-            override fun onCancel(arguments: Any?) {
-                speechEventSink = null
-            }
-        })
-
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "page.puzzak.paios/speech"
@@ -385,7 +378,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         pendingMicPermissionResult?.success(false)
         pendingMicPermissionResult = null
-        speechEventSink = null
+        PaiosFlutterEngineHolder.clearActiveHostActivity(this)
         PaiosSpeechBridge.destroy(mainSpeechListener)
         super.onDestroy()
     }

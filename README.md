@@ -40,12 +40,12 @@
 ---
 
 ### Features
-- **100% Offline & Private by design**: Inference runs on-device with Gemini nano (`Google AI Core`). Prompts, chats, and attachments stay on your phone (optional online extensions are strictly opt-in and off by default).
+- **100% Offline & Private by design**: Core AI inference runs 100% on-device with Gemini Nano (`Google AI Core`), keeping prompts, chats, and attachments on your phone. Optional network features — Remote MCP servers, Wikipedia/SearXNG/Weather extensions, Local AI Server LAN mode, opt-in Firebase Analytics/Crashlytics, and opt-in online resource/translation sync — are strictly opt-in and user-controlled (off by default).
 - **On-Device Models, Multi-Model Manager & Thinking Mode**:
   - Switch between **Stable** (Currently `gemini-nano-v3`) and **Preview/Beta** (`gemini-nano-v4-full` / `v4-fast`) channels.
   - Download any model your device supports.
-  - Thinking mode with Nano-v4.
-  - Custom `[USER INSTRUCTIONS]` Markdown prompt import/export, per-chat temperature & max-token controls, optional time/language context, and auto-continuation for longer answers.
+  - Thinking mode with Nano-v4 (with toggles for Thinking mode, live thoughts display, and optional TTFT / tok/s performance stats).
+  - Built-in **Blank (No System Prompt)** mode, custom `[USER INSTRUCTIONS]` Markdown prompt import/export, per-chat temperature & max-token controls, optional time/language context, and auto-continuation for longer answers.
 - **System Assistant Role, Vision & Screen Context**:
   - Set PAIOS as Android's Digital Assistant!
   - Capture photo or attach from the gallery (yes, it's been a year, it is finally done).
@@ -73,11 +73,13 @@
 
 ### Status, Requirements & Known Limits
 Google AI Core / ML Kit GenAI Prompt API is now in **Beta**, powering `gemini-nano-v3` (Stable) and `gemini-nano-v4` (Preview/Beta) on-device.
-- **Device & OS Requirements**: Requires **Android 14+ (`minSdk 34`)**, **8 GB+ RAM**, a **locked bootloader**, and Google AI Core across supported chipsets including **Pixel 8/9/10** (Tensor G3/G4+), **Samsung Galaxy S24/Z6/S25** (Snapdragon 8 Gen 3/Elite, Exynos 2400/2500), and devices powered by **MediaTek Dimensity 9300+**.
+- **Device & OS Requirements**: Requires **Android 13+ (`minSdk 33`)** to install; **Gemini Nano / Google AI Core** on-device inference requires **Android 14+ (API 34+)** (depending on device/OEM support), **8 GB+ RAM**, a **locked bootloader**, and Google AI Core across supported chipsets including **Pixel 8/9/10** (Tensor G3/G4+), **Samsung Galaxy S24/Z6/S25** (Snapdragon 8 Gen 3/Elite, Exynos 2400/2500), and devices powered by **MediaTek Dimensity 9300+**.
 - **Model & Safety Behavior**: Native on-device limits (256-token output cap / 25s generation window) are mitigated by bounded auto-continuation and cutoff rescue, though compact on-device reasoning remains smaller than cloud LLMs (such as Gemini Pro/Ultra). AICore safety/policy filters trigger automatic `[POLICY FALLBACK RETRY]` or clean error states rather than an unrecoverable soft-lock.
 
-### Nightly Builds & Testing
-- **Google Group Tester Opt-In**: Opt in via [Google Group](https://groups.google.com/g/paios-nightlies) and then joining via [Play Store](https://play.google.com/apps/testing/page.puzzak.paios)
+### Distribution, Nightly Builds & Testing
+- **Self-Hosted F-Droid Repository**: Add [`https://puzzaks.github.io/fdroid/`](https://puzzaks.github.io/fdroid/) in F-Droid, Droid-ify, or Neo Store for signed APK updates.
+- **Obtainium**: [Add PAIOS directly in Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Puzzaks/PAIOS) for automated GitHub Release tracking.
+- **Google Group Tester Opt-In**: Opt in via [Google Group](https://groups.google.com/g/paios-nightlies) and then join via [Play Store](https://play.google.com/apps/testing/page.puzzak.paios)
 - **Google Play Open Testing**: Enroll on the app's [Google Play Store page](https://play.google.com/store/apps/details?id=page.puzzak.paios)
 - **GitHub Nightly Prereleases**: [Puzzaks/PAIOS Releases](https://github.com/Puzzaks/PAIOS/releases)
 

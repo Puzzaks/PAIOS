@@ -6,6 +6,37 @@ class MigrationService {
   static const String boxName = 'paios_storage';
   static const String migrationFlag = 'migration_completed';
 
+  /// Keys owned by native Android components, assistant overlay, backup agent,
+  /// or extension toggles that must remain in [SharedPreferences] and never be
+  /// removed during legacy migration.
+  static const Set<String> _preservedNativeKeys = <String>{
+    'pending_assistant_chats',
+    'allow_cloud_backup',
+    'mesh_allow_all_new',
+    'defaultPromptId',
+    'defaultPromptContent',
+    'autoArchiveAssistantChats',
+    'searxng_instance_url',
+  };
+
+  static bool _shouldPreserveInPrefs(String key) {
+    if (_preservedNativeKeys.contains(key)) return true;
+    if (key.startsWith('mesh_extension_')) return true;
+    if (key.startsWith('theme_color_')) return true;
+    return false;
+  }
+
+  static bool _hasNonEmptyHiveValue(dynamic val) {
+    if (val == null) return false;
+    if (val is String) {
+      final trimmed = val.trim();
+      return trimmed.isNotEmpty && trimmed != '{}' && trimmed != '[]';
+    }
+    if (val is Iterable) return val.isNotEmpty;
+    if (val is Map) return val.isNotEmpty;
+    return true;
+  }
+
   static Future<void> initiateMigration() async {
     if (!Hive.isBoxOpen(boxName)) {
       await Hive.initFlutter();
@@ -38,20 +69,27 @@ class MigrationService {
         return;
       }
 
-      int migratedCount = 0;
+      final List<String> migratedKeys = <String>[];
 
-      // Migrate all keys from SharedPreferences to Hive
-      for (String key in keys) {
+      // Migrate legacy keys from SharedPreferences to Hive without overwriting
+      // existing non-empty Hive values on retry.
+      for (final String key in keys) {
+        if (_shouldPreserveInPrefs(key)) continue;
         final value = prefs.get(key);
-        if (value != null) {
-          await box.put(key, value);
-          migratedCount++;
+        if (value == null) continue;
+        if (box.containsKey(key) && _hasNonEmptyHiveValue(box.get(key))) {
+          if (kDebugMode) {
+            print("[HIVE MIGRATION] Skipping key '$key' (already non-empty in Hive).");
+          }
+          continue;
         }
+        await box.put(key, value);
+        migratedKeys.add(key);
       }
 
-      // Verify migration
+      // Verify only the keys we actually migrated into Hive
       bool verificationPassed = true;
-      for (String key in keys) {
+      for (final String key in migratedKeys) {
         final hiveValue = box.get(key);
         final prefValue = prefs.get(key);
 
@@ -88,11 +126,13 @@ class MigrationService {
 
       if (verificationPassed) {
         if (kDebugMode) {
-          print("[HIVE MIGRATION] SUCCESS! All ($migratedCount) keys verified exactly. Cleared SharedPreferences legacy payload.");
+          print("[HIVE MIGRATION] SUCCESS! Verified ${migratedKeys.length} legacy keys. Removing only migrated legacy keys from SharedPreferences.");
         }
         // Successfully migrated
         await box.put(migrationFlag, true);
-        await prefs.clear(); // Safe to delete legacy data to deprecate SP gracefully.
+        for (final String key in migratedKeys) {
+          await prefs.remove(key);
+        }
       } else {
         if (kDebugMode) {
           print("[HIVE MIGRATION] CRITICAL FAILURE. Verification failed. Retaining SharedPreferences for fallback and safety.");

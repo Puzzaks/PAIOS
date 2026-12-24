@@ -1,12 +1,35 @@
 import java.io.FileInputStream
+import java.util.Base64
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
-    id("com.google.gms.google-services")
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
-    id("com.google.firebase.crashlytics")
+}
+
+val dartDefinesNoFirebase = project.findProperty("dart-defines")?.toString()
+    ?.split(",")
+    ?.any { encoded ->
+        runCatching {
+            String(Base64.getDecoder().decode(encoded.trim()))
+        }.getOrNull()?.equals("PAIOS_NO_FIREBASE=true", ignoreCase = true) == true
+    } == true
+val noFirebase = dartDefinesNoFirebase ||
+    project.findProperty("noFirebase")?.toString()?.equals("true", ignoreCase = true) == true ||
+    (project.hasProperty("noFirebase") && project.findProperty("noFirebase")?.toString().isNullOrEmpty())
+val hasGoogleServicesJson = file("google-services.json").exists()
+val enableFirebasePlugins = hasGoogleServicesJson && !noFirebase
+
+if (enableFirebasePlugins) {
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
+} else {
+    logger.lifecycle(
+        "PAIOS: Skipping Google Services & Firebase Crashlytics Gradle plugins " +
+            "(google-services.json present=$hasGoogleServicesJson, noFirebase=$noFirebase)."
+    )
 }
 
 configurations.all {
@@ -21,11 +44,14 @@ configurations.all {
 dependencies {
     implementation("androidx.datastore:datastore-core:1.1.7")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
     implementation("com.google.android.gms:play-services-tasks:18.0.2")
-    implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
-    implementation("com.google.firebase:firebase-crashlytics")
-    implementation("com.google.firebase:firebase-analytics")
+    if (enableFirebasePlugins) {
+        implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
+        implementation("com.google.firebase:firebase-crashlytics")
+        implementation("com.google.firebase:firebase-analytics")
+    }
     testImplementation("junit:junit:4.13.2")
 }
 val keystoreProperties = Properties()
@@ -38,6 +64,13 @@ val hasReleaseKeystore = keystorePropertiesFile.exists() &&
     keystoreProperties.getProperty("keyPassword") != null &&
     keystoreProperties.getProperty("storeFile") != null &&
     keystoreProperties.getProperty("storePassword") != null
+val requireReleaseSigning =
+    project.findProperty("requireReleaseSigning")?.toString()?.equals("true", ignoreCase = true) == true
+val allowDebugSigning =
+    project.findProperty("allowDebugSigning")?.toString()?.equals("true", ignoreCase = true) == true
+val isReleaseTask = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
+}
 
 android {
     namespace = "page.puzzak.geminilocal"
@@ -69,21 +102,28 @@ android {
     }
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
+                if (requireReleaseSigning) {
+                    throw GradleException(
+                        "Release signing required (-PrequireReleaseSigning=true), " +
+                            "but android/key.properties is missing or incomplete."
+                    )
+                }
+                if (isReleaseTask && !allowDebugSigning) {
+                    logger.warn(
+                        "WARNING: android/key.properties is missing or incomplete. " +
+                            "Falling back to debug signing for release build! Do NOT publish this artifact. " +
+                            "Pass -PrequireReleaseSigning=true to fail fast or -PallowDebugSigning=true to acknowledge local dev signing."
+                    )
+                }
                 signingConfigs.getByName("debug")
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 }

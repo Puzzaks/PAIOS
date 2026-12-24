@@ -216,7 +216,7 @@ void main() {
         });
       });
 
-      testWidgets('IntroPage Branch B (Unsupported) navigates B-1, B-2, B-3 & scrolls with zero overflows', (tester) async {
+      testWidgets('IntroPage Branch B (Unsupported) navigates B-1, B-2, B-3, B-4 & scrolls with zero overflows', (tester) async {
         await configureViewport(tester, viewport);
         await runCapturingErrors(() async {
           final engine = await createTestEngine(tester, supported: false);
@@ -227,23 +227,31 @@ void main() {
           expect(find.text(engine.dict.value('intro_aicore_unsupported_title')), findsOneWidget);
           await verifyCurrentSlideScrollsIfOverflowing(tester);
 
-          // Navigate to Slide B-2 via Next button
+          // Navigate to Slide B-2 (telemetry opt-in) via Next button
           final nextLabel = engine.dict.value('intro_next');
           await tester.tap(find.widgetWithText(FilledButton, nextLabel));
           await pumpFrames(tester);
 
-          // Slide B-2: verify troubleshooting & action cards render and vertical scroll works
+          // Slide B-2: verify telemetry opt-in slide renders and vertical scroll works
+          expect(find.text(engine.dict.value('intro_telemetry_title')), findsOneWidget);
+          await verifyCurrentSlideScrollsIfOverflowing(tester);
+
+          // Navigate to Slide B-3 (troubleshooting) via Next button
+          await tester.tap(find.widgetWithText(FilledButton, nextLabel));
+          await pumpFrames(tester);
+
+          // Slide B-3: verify troubleshooting & action cards render and vertical scroll works
           expect(find.text(engine.dict.value('intro_troubleshooting_title')), findsOneWidget);
           await verifyCurrentSlideScrollsIfOverflowing(tester);
 
-          // Navigate to Slide B-3 (remote slide) via Next button
+          // Navigate to Slide B-4 (remote slide) via Next button
           await tester.tap(find.widgetWithText(FilledButton, nextLabel));
           await pumpFrames(tester);
 
           final getStartedLabel = engine.dict.value('intro_get_started');
           expect(find.text(getStartedLabel), findsOneWidget);
 
-          // Swipe back to Slide B-2 and test "Continue to App" action button after scrolling
+          // Swipe back to Slide B-3 and test "Continue to App" action button after scrolling
           await tester.drag(find.byType(PageView), const Offset(250, 0));
           await pumpFrames(tester);
           expect(find.text(engine.dict.value('intro_troubleshooting_title')), findsOneWidget);

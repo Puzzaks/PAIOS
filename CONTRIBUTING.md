@@ -12,19 +12,28 @@ To help you navigate the codebase, here are the key components:
 - **UI**: All screens are located in `lib/pages/`. `chat.dart` manages the individual chat interface.
 
 ### Running Locally
-1.  **Prerequisites**: [Flutter SDK](https://flutter.dev/docs/get-started/install) installed.
+1.  **Prerequisites**: [Flutter SDK](https://flutter.dev/docs/get-started/install) installed and Android SDK (`minSdk 33`, `targetSdk 36`).
 2.  **Clone**: Clone the repository `git clone https://github.com/Puzzaks/PAIOS.git`
 3.  **Dependencies**: Run `flutter pub get` to install packages.
-4.  **Run**: `flutter run` (Android is the only targeted platform).
+4.  **Building a Clean Clone Without Firebase Credentials**:
+    - Production `android/app/google-services.json` and `lib/firebase_options.dart` are not committed to the repository.
+    - Pass `-PnoFirebase=true` when building without Firebase credentials (e.g., `flutter build apk --debug --android-project-arg=-PnoFirebase=true` or `./gradlew -PnoFirebase=true assembleDebug`), or provide a local stub `lib/firebase_options.dart`.
+    - If building a local release APK/AAB without a release keystore (`android/key.properties`), pass `-PallowDebugSigning=true` (e.g., `--android-project-arg=-PallowDebugSigning=true`) so Gradle signs with the debug keystore instead of failing.
+5.  **Run**: `flutter run` (Android is the primary targeted platform; a bundled offline Flutter Web UI is also built via `scripts/build_web_ui.ps1`).
+
+## Golden Rule: Zero Hardcoded User-Facing Strings
+All user-facing UI text **MUST** be localized:
+- Always resolve visible strings through `dict.value('<key>', ...)` rather than hardcoding English literals in widgets or dialogs.
+- Whenever you add or rename a localization key, add it to **all 6** bundled translation files in `assets/translations/` (`en.json`, `uk.json`, `zh.json`, `zh-Hans.json`, `de.json`, `tr.json`) so every locale stays 100% in sync with matching keys and valid UTF-8.
 
 ## Helping with Translations
 I need your help to make PAIOS available to everyone!
 1.  **Navigate** to `assets/translations/`.
-2.  **Create** a new file for your language code (e.g., `es.json` for Spanish), copying the structure from `en.json`.
-    -   **Important**: The app determines the system language by splitting the locale code by `_` and using only the first part (e.g., `en_US` becomes `en`). Therefore, file names and IDs **MUST** use only the two-letter language code (e.g., `es`, `zh`, `fr`). Regional codes like `zh_tw` or `en_gb` will **NOT** be matched automatically.
+2.  **Create** a new file for your language or regional code (e.g., `es.json` for Spanish or `pt-BR.json` for Brazilian Portuguese), copying the structure from `en.json`.
+    -   **Locale Support**: Both standard two-letter language codes (e.g., `en`, `uk`, `de`, `tr`, `es`) **and** regional/script codes (such as `zh-Hans`, `pt-BR`) **are supported**. Match the file name (`<id>.json`) to the `id` in `assets/translations/languages.json` and register the asset in `pubspec.yaml`.
     -   You are also technically "welcome" to submit a Russian translation (`ru`). Please do so if you want to give me the satisfaction of declining your PR immediately.
 3.  **Translate** the values (leave keys unchanged).
-4.  **Register** your new language in `assets/translations/languages.json`. Example:
+4.  **Register** your new language in `assets/translations/languages.json` and under `flutter.assets` in `pubspec.yaml`. Example:
     ```json
     {
       "origin": "Español",
@@ -33,10 +42,10 @@ I need your help to make PAIOS available to everyone!
     }
     ```
 5.  **Test** (optionally) by running the app and selecting the language in settings.
-      - By default the app will use ONLY the offline translation files when compiled in debug mode and use translations from GitHub in release mode.
-      - In release mode, if you don't have internet connection, the app will always use the offline translation files.
+      - PAIOS always ships with bundled offline translation files in `assets/translations/` and uses them by default (and whenever offline).
+      - Online translation/resource updates from GitHub are strictly opt-in in release builds.
 6.  **Submit** a pull request.
-7.  **Availability**: Once PR is merged, your translation will be available to all users once GitHub's CDN propagates the changes (usually within an hour, but sometimes it can take up to 24 hours). The app downloads translations from GitHub on each restart.
+7.  **Availability**: Once your PR is merged, your translation will be bundled in the next app release and available immediately to users who have opted in to online resource sync once GitHub's CDN propagates the changes.
 
 ## Submitting Changes
 

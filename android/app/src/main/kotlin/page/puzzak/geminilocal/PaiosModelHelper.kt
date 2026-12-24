@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.util.Log
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.FunctionArgValue
@@ -24,6 +26,7 @@ import com.google.mlkit.genai.prompt.content
 import com.google.mlkit.genai.prompt.generateContentRequest
 import com.google.mlkit.genai.prompt.generationConfig
 import com.google.mlkit.genai.prompt.modelConfig
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +58,7 @@ object PaiosModelHelper {
     const val SCREEN_CONTEXT_TTL_TURNS = 3
     const val MAX_STOP_CUTOFF_RETRIES = 2
     const val MAX_STOP_CUTOFF_RESCUE_CHARS = 2400
+    const val MAX_SAFE_IMAGE_DIMENSION = 2048
     private const val MIN_EARLIER_LOOP_REPEAT_CHARS = 40
     private const val MIN_EARLIER_LOOP_REPEAT_WORDS = 6
     private const val MIN_LIST_ITEM_REPEAT_CHARS = 36
@@ -737,18 +741,59 @@ object PaiosModelHelper {
         return sampleSize
     }
 
-    private fun finalizeSampledBitmap(raw: Bitmap?, maxDim: Int, downsample: Boolean): Bitmap? {
-        if (raw == null) return null
-        if (!downsample || maxDim <= 0) return raw
-        if (raw.width <= maxDim && raw.height <= maxDim) return raw
-        val scale = maxDim.toFloat() / maxOf(raw.width, raw.height).toFloat()
-        val newW = (raw.width * scale).toInt().coerceAtLeast(1)
-        val newH = (raw.height * scale).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(raw, newW, newH, true)
-        if (scaled !== raw && !raw.isRecycled) {
-            raw.recycle()
+    private fun resolveEffectiveMaxDim(maxDim: Int, downsample: Boolean): Int {
+        return if (downsample && maxDim > 0) {
+            minOf(maxDim, MAX_SAFE_IMAGE_DIMENSION)
+        } else {
+            MAX_SAFE_IMAGE_DIMENSION
         }
-        return scaled
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap?, orientation: Int): Bitmap? {
+        if (bitmap == null) return null
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated !== bitmap && !bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        return rotated
+    }
+
+    private fun finalizeSampledBitmap(
+        raw: Bitmap?,
+        effectiveMaxDim: Int,
+        exifOrientation: Int = ExifInterface.ORIENTATION_NORMAL
+    ): Bitmap? {
+        if (raw == null) return null
+        val scaled = if (effectiveMaxDim > 0 && (raw.width > effectiveMaxDim || raw.height > effectiveMaxDim)) {
+            val scale = effectiveMaxDim.toFloat() / maxOf(raw.width, raw.height).toFloat()
+            val newW = (raw.width * scale).toInt().coerceAtLeast(1)
+            val newH = (raw.height * scale).toInt().coerceAtLeast(1)
+            val resized = Bitmap.createScaledBitmap(raw, newW, newH, true)
+            if (resized !== raw && !raw.isRecycled) {
+                raw.recycle()
+            }
+            resized
+        } else {
+            raw
+        }
+        return applyExifOrientation(scaled, exifOrientation)
     }
 
     fun decodeSampledBitmapFromStream(
@@ -756,21 +801,29 @@ object PaiosModelHelper {
         maxDim: Int = 768,
         downsample: Boolean = true
     ): Bitmap? {
-        var sampleSize = 1
-        if (downsample && maxDim > 0) {
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val effectiveMaxDim = resolveEffectiveMaxDim(maxDim, downsample)
+        val orientation = runCatching {
             openStream()?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            }
-            if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-                sampleSize = computeSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
-            }
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        var sampleSize = 1
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openStream()?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            sampleSize = computeSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, effectiveMaxDim)
         }
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val raw = openStream()?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOpts)
         }
-        return finalizeSampledBitmap(raw, maxDim, downsample)
+        return finalizeSampledBitmap(raw, effectiveMaxDim, orientation)
     }
 
     fun decodeSampledBitmapFromBytes(
@@ -779,17 +832,25 @@ object PaiosModelHelper {
         downsample: Boolean = true
     ): Bitmap? {
         if (bytes.isEmpty()) return null
-        var sampleSize = 1
-        if (downsample && maxDim > 0) {
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-            if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-                sampleSize = computeSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+        val effectiveMaxDim = resolveEffectiveMaxDim(maxDim, downsample)
+        val orientation = runCatching {
+            ByteArrayInputStream(bytes).use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
             }
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        var sampleSize = 1
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            sampleSize = computeSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, effectiveMaxDim)
         }
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-        return finalizeSampledBitmap(raw, maxDim, downsample)
+        return finalizeSampledBitmap(raw, effectiveMaxDim, orientation)
     }
 
     fun decodeSampledBitmapFromFile(
@@ -798,17 +859,23 @@ object PaiosModelHelper {
         downsample: Boolean = true
     ): Bitmap? {
         if (path.isBlank()) return null
+        val effectiveMaxDim = resolveEffectiveMaxDim(maxDim, downsample)
+        val orientation = runCatching {
+            ExifInterface(path).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
         var sampleSize = 1
-        if (downsample && maxDim > 0) {
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, boundsOpts)
-            if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-                sampleSize = computeSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
-            }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, boundsOpts)
+        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            sampleSize = computeSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, effectiveMaxDim)
         }
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val raw = BitmapFactory.decodeFile(path, decodeOpts)
-        return finalizeSampledBitmap(raw, maxDim, downsample)
+        return finalizeSampledBitmap(raw, effectiveMaxDim, orientation)
     }
 
     private fun isCjkCodePoint(ch: Char): Boolean {

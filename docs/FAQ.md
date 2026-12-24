@@ -11,7 +11,7 @@ Everything you need to know about **PAIOS** (Personal AI Operating System): Assi
 - [Privacy and On-Device Gemini Nano](#privacy-and-on-device-gemini-nano)
   - [4. Does PAIOS send any data to external servers?](#4-does-paios-send-any-data-to-external-servers)
   - [5. Why does PAIOS refuse system or network commands (like `ping`) and external web access?](#5-why-does-paios-refuse-system-or-network-commands-like-ping-and-external-web-access)
-  - [6. Where are my chats and settings stored?](#6-where-are-my-chats-and-settings-stored)
+  - [6. Where are my chats and settings stored, and how does multi-turn history work?](#6-where-are-my-chats-and-settings-stored-and-how-does-multi-turn-history-work)
 - [Mesh Tools and Cross-App Integration](#mesh-tools-and-cross-app-integration)
   - [7. What is M3x Mesh and how do Extensions work?](#7-what-is-m3x-mesh-and-how-do-extensions-work)
   - [8. How do I enable, disable, or inspect connected extensions?](#8-how-do-i-enable-disable-or-inspect-connected-extensions)
@@ -57,22 +57,27 @@ Once disabled, Android stops sending screen captures and UI text to PAIOS. You c
 ## Privacy and On-Device Gemini Nano
 
 ### 4. Does PAIOS send any data to external servers?
-No prompt text, screenshot, camera photo, or conversation history is sent to cloud AI servers. Inference runs locally on your device through **Google AI Core** (`Gemini Nano`).
+Core AI inference is **100% offline and on-device** through **Google AI Core** (`Gemini Nano`). No prompt text, screenshot, camera photo, or conversation history is sent to cloud AI servers during local inference.
 
-The only optional network activity in PAIOS is strictly non-conversational:
-- Fetching updated app translations or remote documentation/onboarding slides (with bundled offline fallbacks).
-- Optional anonymous analytics/crash reporting if enabled.
+All network features in PAIOS are **strictly opt-in and OFF by default** until you explicitly enable or trigger them:
+- **Opt-in online extensions**: Wikipedia, self-hosted SearXNG Web Search, and Open-Meteo Weather (`Settings` -> `Extensions`).
+- **Remote MCP servers**: Only contacted when you manually add and enable an external MCP server (`Settings` -> `Extensions`).
+- **Local AI Server (LAN mode)**: Binds to `127.0.0.1` (device-only) by default; LAN exposure (`0.0.0.0`) is opt-in and protected by Bearer Token authentication.
+- **Google Gemini Cloud Handoff**: Only packages and shares context when you explicitly tap `"I know a guy… Ask Google Gemini"` or the handoff icon.
+- **Opt-in online resource sync**: Fetching updated translations, prompts, or remote documentation/onboarding slides (bundled offline fallbacks are always included; online sync is off by default).
+- **Opt-in telemetry**: Firebase Analytics, Crashlytics, and Remote Config are **OFF by default** and controlled by the user.
 
 ### 5. Why does PAIOS refuse system or network commands (like `ping`) and external web access?
-PAIOS is built around a **100% offline, on-device privacy architecture**:
-- **No internet access**: Gemini Nano runs locally on your phone via Google AI Core and cannot browse the web, fetch live URLs, or reach external servers.
+By default, PAIOS operates in a **100% offline, sandboxed on-device privacy architecture**:
+- **No automatic internet access**: Gemini Nano runs locally on your phone via Google AI Core and cannot browse the web or reach external servers on its own. Live web/API lookups only occur if you explicitly enable an opt-in online extension (Wikipedia, self-hosted SearXNG, Weather) or add a Remote MCP server.
 - **No shell or OS command execution**: PAIOS cannot run terminal/network utilities like `ping` or access arbitrary system internals.
-- **Actions via M3x Mesh tools only**: Live actions and device/app integrations only run through explicit **M3x Mesh** tools exposed by compatible apps (managed in `Settings` -> `Extensions`).
+- **Explicit tool boundaries**: Live actions and device/app integrations only run through enabled **M3x Mesh** extensions (such as PTK, Alerts, or Speech Services), enabled built-in/opt-in modules, or configured Remote MCP servers (`Settings` -> `Extensions`).
 
-When a request requires an unsupported OS command, external network access, or a tool that isn't installed, PAIOS refuses honestly rather than fabricating output.
+When a request requires an unsupported OS command, external access you haven't enabled, or a tool that isn't installed, PAIOS refuses honestly rather than fabricating output.
 
-### 6. Where are my chats and settings stored?
-Conversations, personas, and preferences are stored locally on your device (via Hive and Android `SharedPreferences` under `page.puzzak.paios`). Because local storage relies on standard Android app sandboxing, keep your device secured (see the [Security Policy](../SECURITY.md) for details and vulnerability reporting).
+### 6. Where are my chats and settings stored, and how does multi-turn history work?
+- **Local app-private storage**: Multi-turn conversations, personas, prompts, and preferences are stored locally in app-private **Hive** storage and `SharedPreferences` under Android's internal app data sandbox (`page.puzzak.paios`). Android Cloud Backup is **disabled by default** and toggleable by the user, while MCP secrets and secure credentials are always excluded from backups via `PaiosBackupAgent` and `data_extraction_rules.xml` (see the [Security Policy](../SECURITY.md) for details).
+- **Multi-turn conversational history**: Previous turns in the active chat are kept locally and fed back to Gemini Nano on-device using a token-budgeted sliding window so follow-up questions preserve context without overflowing the model's context limit. Starting a new chat or archiving clears the active turn window.
 
 ---
 
@@ -85,6 +90,7 @@ Compatible apps in the ecosystem include:
 - **PAIOS built-in tools**: On-device helpers such as battery status and the offline/SWR AI Core documentation search (`query_aicore_documentation`).
 - **PTK (Puzzak's ToolKit)** (`page.puzzak.ptk`): Server telemetry, Statuspage incident monitoring, and TCP ping diagnostics.
 - **Alerts** (`page.puzzak.alerts`): Ukraine air raid alerts and map status.
+- **Speech Services** (`page.puzzak.speech`): Offline voice input (`TinyASR`) and text-to-speech (`TTS`) companion app.
 
 PAIOS supports multi-turn tool chaining (up to 6 chained tool calls per turn) and suppresses raw JSON flicker with clean tool-status indicators while a tool is being selected or executed. If an extension is disabled, timed out, or unavailable, PAIOS reports the failure honestly instead of inventing live data.
 

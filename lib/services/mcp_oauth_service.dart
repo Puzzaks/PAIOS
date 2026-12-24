@@ -49,6 +49,7 @@ class McpOAuthTokenResult {
   final String authorizationEndpoint;
   final String tokenEndpoint;
   final String? scope;
+  final bool isEphemeralClient;
 
   const McpOAuthTokenResult({
     required this.accessToken,
@@ -59,6 +60,7 @@ class McpOAuthTokenResult {
     required this.authorizationEndpoint,
     required this.tokenEndpoint,
     this.scope,
+    this.isEphemeralClient = false,
   });
 }
 
@@ -80,6 +82,18 @@ class McpOAuthService {
   static String computeS256CodeChallenge(String verifier) {
     final digest = _sha256(utf8.encode(verifier));
     return base64UrlEncode(digest).replaceAll('=', '');
+  }
+
+  /// Returns `true` if [clientId] is an ephemeral loopback URL
+  /// (`http://127.0.0.1:...` or `http://localhost:...`) generated for a
+  /// one-time loopback redirect port.
+  static bool isEphemeralLoopbackClientId(String? clientId) {
+    final trimmed = (clientId ?? '').trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.scheme.toLowerCase() != 'http') return false;
+    final host = uri.host.toLowerCase();
+    return host == '127.0.0.1' || host == 'localhost' || host == '::1';
   }
 
   /// Discovers OAuth 2.0 endpoints for [mcpUrl] using:
@@ -313,7 +327,12 @@ class McpOAuthService {
         }
       }
 
-      final supportsPkceS256 = metadata?.supportsPkceS256 ?? true;
+      if (metadata != null && !metadata.supportsPkceS256) {
+        throw const McpOAuthException(
+          'OAuth server does not support PKCE S256. Refusing to downgrade to insecure authorization without PKCE.',
+        );
+      }
+
       final trimmedScope = (scope ?? '').trim();
       final effectiveScope =
           trimmedScope.isNotEmpty ? trimmedScope : metadata?.scope;
@@ -323,6 +342,7 @@ class McpOAuthService {
           'http://127.0.0.1:${loopbackServer.port}/oauth/callback';
 
       String effectiveClientId;
+      bool isEphemeralClient = false;
       String? effectiveClientSecret =
           (clientSecret != null && clientSecret.trim().isNotEmpty)
               ? clientSecret.trim()
@@ -332,8 +352,10 @@ class McpOAuthService {
         final trimmedClientId = (clientId ?? '').trim();
         if (trimmedClientId.isNotEmpty) {
           effectiveClientId = trimmedClientId;
+          isEphemeralClient = isEphemeralLoopbackClientId(trimmedClientId);
         } else if (metadata?.registrationEndpoint != null &&
             metadata!.registrationEndpoint!.trim().isNotEmpty) {
+          isEphemeralClient = true;
           final registered = await _registerDynamicClient(
             registrationEndpoint: metadata.registrationEndpoint!.trim(),
             redirectUri: redirectUri,
@@ -351,6 +373,7 @@ class McpOAuthService {
           }
         } else {
           // Valid Home Assistant IndieAuth client_id matching redirectUri.
+          isEphemeralClient = true;
           effectiveClientId = 'http://127.0.0.1:${loopbackServer.port}';
         }
 
@@ -364,10 +387,8 @@ class McpOAuthService {
         authParams['client_id'] = effectiveClientId;
         authParams['redirect_uri'] = redirectUri;
         authParams['state'] = state;
-        if (supportsPkceS256) {
-          authParams['code_challenge'] = codeChallenge;
-          authParams['code_challenge_method'] = 'S256';
-        }
+        authParams['code_challenge'] = codeChallenge;
+        authParams['code_challenge_method'] = 'S256';
         if (effectiveScope != null && effectiveScope.isNotEmpty) {
           authParams['scope'] = effectiveScope;
         }
@@ -460,7 +481,7 @@ class McpOAuthService {
           'code': code,
           'redirect_uri': redirectUri,
           'client_id': effectiveClientId,
-          if (supportsPkceS256) 'code_verifier': codeVerifier,
+          'code_verifier': codeVerifier,
           if (effectiveClientSecret != null && effectiveClientSecret.isNotEmpty)
             'client_secret': effectiveClientSecret,
         };
@@ -472,6 +493,7 @@ class McpOAuthService {
           clientId: effectiveClientId,
           clientSecret: effectiveClientSecret,
           fallbackScope: effectiveScope,
+          isEphemeralClient: isEphemeralClient,
           client: httpClient,
         );
       } finally {
@@ -545,6 +567,7 @@ class McpOAuthService {
     String? clientSecret,
     String? fallbackRefreshToken,
     String? fallbackScope,
+    bool isEphemeralClient = false,
   }) async {
     final uri = Uri.tryParse(tokenEndpoint);
     if (uri == null || !uri.hasScheme || uri.host.trim().isEmpty) {
@@ -647,6 +670,7 @@ class McpOAuthService {
       authorizationEndpoint: authorizationEndpoint,
       tokenEndpoint: tokenEndpoint,
       scope: effectiveScope,
+      isEphemeralClient: isEphemeralClient,
     );
   }
 
@@ -718,7 +742,7 @@ class McpOAuthService {
                 'capabilities': <String, dynamic>{},
                 'clientInfo': <String, dynamic>{
                   'name': 'PAIOS',
-                  'version': '1.10.0',
+                  'version': '1.10.3',
                 },
               },
             }),

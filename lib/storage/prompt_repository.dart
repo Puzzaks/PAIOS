@@ -4,21 +4,30 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../parts/translator.dart';
+import 'app_config.dart';
 import 'file_access_service.dart';
 
 class PromptRepository {
   final VoidCallback notifyEngine;
   final Future<void> Function(String, String, String)? logEvent;
+  final AppConfig? config;
   bool newPromptsAvailable = false;
   static const Duration _httpTimeout = Duration(seconds: 5);
+  String _lastSyncUrl = "";
 
   Map<String, dynamic> defaultPrompts = {};
   Map<String, dynamic> userPrompts = {};
 
-  PromptRepository({required this.notifyEngine, this.logEvent});
+  PromptRepository({
+    required this.notifyEngine,
+    this.logEvent,
+    this.config,
+  });
 
-  Future<void> initFromHive(String url) async {
+  Future<void> initFromHive(String url, {bool? autoSync}) async {
+    _lastSyncUrl = url;
     final Box<dynamic>? box =
         Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
 
@@ -54,12 +63,17 @@ class PromptRepository {
         if (decoded is List) {
           for (var item in decoded) {
             if (item is Map && item['id'] != null) {
-              defaultPrompts[item['id'].toString()] =
-                  Map<String, dynamic>.from(item);
+              final id = item['id'].toString();
+              if (id == 'system_default') continue;
+              defaultPrompts[id] = Map<String, dynamic>.from(item);
             }
           }
         } else if (decoded is Map) {
-          defaultPrompts.addAll(Map<String, dynamic>.from(decoded));
+          decoded.forEach((key, value) {
+            final id = key.toString();
+            if (id == 'system_default') return;
+            defaultPrompts[id] = value;
+          });
         }
       } catch (e) {
         if (kDebugMode) print("Error parsing cached prompts: $e");
@@ -96,15 +110,29 @@ class PromptRepository {
       await _importFromDirectory().timeout(const Duration(seconds: 2));
     } catch (_) {}
 
-    // ── 5. Non-Blocking Background GitHub Refresh (Release Mode) ────────────
-    if (!kDebugMode && url.isNotEmpty && box != null) {
+    // ── 5. Opt-In Non-Blocking Background GitHub Refresh (Release Mode) ─────
+    final bool shouldAutoSync = autoSync ??
+        (box?.get("autoSyncOnlineResources", defaultValue: false) == true);
+    if (shouldAutoSync && !kDebugMode && url.isNotEmpty && box != null) {
       unawaited(_refreshPromptsInBackground(url, box, cachedIndex));
     }
   }
 
-  Future<void> _refreshPromptsInBackground(
+  /// Manually syncs prompt definitions from GitHub when triggered by the user
+  /// (e.g. via the "Sync Now" action in Settings). Never overwrites
+  /// `system_default`.
+  Future<bool> syncNow({String? url}) async {
+    final targetUrl = (url != null && url.isNotEmpty) ? url : _lastSyncUrl;
+    if (targetUrl.isEmpty) return false;
+    final Box<dynamic>? box =
+        Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
+    final String? previousCachedIndex = box?.get("cached_prompts_index");
+    return _refreshPromptsInBackground(targetUrl, box, previousCachedIndex);
+  }
+
+  Future<bool> _refreshPromptsInBackground(
     String url,
-    Box<dynamic> box,
+    Box<dynamic>? box,
     String? previousCachedIndex,
   ) async {
     try {
@@ -126,21 +154,30 @@ class PromptRepository {
         if (onlineData is List) {
           for (var item in onlineData) {
             if (item is Map && item['id'] != null) {
-              onlineIndex[item['id'].toString()] =
-                  Map<String, dynamic>.from(item);
+              final id = item['id'].toString();
+              // Never allow remote `main` to hijack the bundled system prompt.
+              if (id == 'system_default') continue;
+              onlineIndex[id] = Map<String, dynamic>.from(item);
             }
           }
         } else if (onlineData is Map) {
-          onlineIndex.addAll(Map<String, dynamic>.from(onlineData));
+          onlineData.forEach((key, value) {
+            final id = key.toString();
+            if (id == 'system_default') return;
+            onlineIndex[id] = value is Map
+                ? Map<String, dynamic>.from(value)
+                : value;
+          });
         }
 
         if (previousCachedIndex != indexBody) {
           newPromptsAvailable = true;
         }
-        await box.put("cached_prompts_index", indexBody);
+        await box?.put("cached_prompts_index", indexBody);
 
         final List<Future<void>> tasks = <Future<void>>[];
         for (final String key in onlineIndex.keys) {
+          if (key == 'system_default') continue;
           // Preserve existing local content until remote .md finishes downloading
           if (defaultPrompts[key] is Map &&
               defaultPrompts[key]["content"] != null) {
@@ -154,18 +191,21 @@ class PromptRepository {
               if (promptGet.statusCode == 200) {
                 final String promptBody = utf8.decode(promptGet.bodyBytes);
                 onlineIndex[key]["content"] = promptBody;
-                await box.put("cached_prompt_$key", promptBody);
+                await box?.put("cached_prompt_$key", promptBody);
               }
             } catch (_) {}
           }());
         }
         await Future.wait(tasks);
+        onlineIndex.remove('system_default');
         final Map<String, dynamic> mergedPrompts =
             Map<String, dynamic>.from(defaultPrompts);
         mergedPrompts.addAll(onlineIndex);
         defaultPrompts = mergedPrompts;
         notifyEngine();
+        return true;
       }
+      return false;
     } catch (e) {
       if (logEvent != null) {
         await logEvent!(
@@ -174,6 +214,7 @@ class PromptRepository {
           "Offline or timeout during background prompt refresh; using cached/bundled prompts ($e)",
         );
       }
+      return false;
     }
   }
 
@@ -195,7 +236,12 @@ class PromptRepository {
         if (!alreadyTracked) {
           final content = await FileAccessService.readFile(filename);
           if (content != null) {
-            final id = "user_file_${DateTime.now().millisecondsSinceEpoch}";
+            int ts = DateTime.now().millisecondsSinceEpoch;
+            String id = "user_file_$ts";
+            while (userPrompts.containsKey(id)) {
+              ts++;
+              id = "user_file_$ts";
+            }
             userPrompts[id] = {
               "id": id,
               "name": name,
@@ -325,7 +371,39 @@ class PromptRepository {
     String author,
   ) async {
     final oldFilename = userPrompts[id]?["filename"] as String?;
-    final newFilename = FileAccessService.nameToFilename(name);
+    final otherPromptFilenames = <String>[
+      for (final entry in userPrompts.entries)
+        if (entry.key != id && entry.value is Map)
+          if ((entry.value["filename"] as String?)?.isNotEmpty == true)
+            entry.value["filename"] as String,
+    ];
+    final otherPromptFilenamesLower =
+        otherPromptFilenames.map((f) => f.trim().toLowerCase()).toSet();
+
+    bool hasDir = false;
+    final existingFilenames = <String>[...otherPromptFilenames];
+    try {
+      hasDir = await FileAccessService.hasDirectory();
+      if (hasDir) {
+        final dirFiles = await FileAccessService.listFiles();
+        for (final f in dirFiles) {
+          final isOwnOldFile = oldFilename != null &&
+              f.trim().toLowerCase() == oldFilename.trim().toLowerCase() &&
+              !otherPromptFilenamesLower.contains(oldFilename.trim().toLowerCase());
+          if (!isOwnOldFile) {
+            existingFilenames.add(f);
+          }
+        }
+      }
+    } catch (_) {}
+
+    final desiredBase = FileAccessService.nameToFilename(name);
+    final bool canReuseOldFilename = oldFilename != null &&
+        oldFilename.trim().toLowerCase() == desiredBase.toLowerCase() &&
+        !otherPromptFilenamesLower.contains(oldFilename.trim().toLowerCase());
+    final newFilename = canReuseOldFilename
+        ? oldFilename
+        : FileAccessService.uniqueFilename(name, existingFilenames);
 
     userPrompts[id] = {
       "id": id,
@@ -338,9 +416,12 @@ class PromptRepository {
     await _saveUserPrompts();
 
     try {
-      final hasDir = await FileAccessService.hasDirectory();
       if (hasDir) {
-        if (oldFilename != null && oldFilename != newFilename) {
+        final bool oldFilenameShared = oldFilename != null &&
+            otherPromptFilenamesLower.contains(oldFilename.trim().toLowerCase());
+        if (oldFilename != null &&
+            oldFilename != newFilename &&
+            !oldFilenameShared) {
           await FileAccessService.renameFile(oldFilename, newFilename);
         }
         await FileAccessService.writeFile(newFilename, content);
@@ -356,19 +437,56 @@ class PromptRepository {
     userPrompts.remove(id);
     await _saveUserPrompts();
 
-    if (filename != null) {
+    // Reset defaultPromptId to 'system_default' if the deleted prompt was active (#69)
+    if (config != null && config!.defaultPromptId == id) {
+      config!.defaultPromptId = 'system_default';
+      if (Hive.isBoxOpen('paios_storage')) {
+        await Hive.box('paios_storage').put('defaultPromptId', 'system_default');
+      }
+      await config!.syncToPrefs();
+      notifyEngine();
+    } else {
+      if (Hive.isBoxOpen('paios_storage')) {
+        final box = Hive.box('paios_storage');
+        if (box.get('defaultPromptId') == id) {
+          await box.put('defaultPromptId', 'system_default');
+        }
+      }
       try {
-        final hasDir = await FileAccessService.hasDirectory();
-        if (hasDir) await FileAccessService.deleteFile(filename);
-      } catch (e) {
-        if (kDebugMode) print('[PromptRepository] SAF delete error: $e');
+        final prefs = await SharedPreferences.getInstance()
+            .timeout(const Duration(seconds: 2));
+        if (prefs.getString('defaultPromptId') == id) {
+          await prefs.setString('defaultPromptId', 'system_default');
+        }
+      } catch (_) {}
+    }
+
+    if (filename != null) {
+      final stillReferenced = userPrompts.values.any(
+        (p) =>
+            p is Map &&
+            (p["filename"] as String?)?.trim().toLowerCase() ==
+                filename.trim().toLowerCase(),
+      );
+      if (!stillReferenced) {
+        try {
+          final hasDir = await FileAccessService.hasDirectory();
+          if (hasDir) await FileAccessService.deleteFile(filename);
+        } catch (e) {
+          if (kDebugMode) print('[PromptRepository] SAF delete error: $e');
+        }
       }
     }
   }
 
   Future<void> cloneDefaultPrompt(String defaultId) async {
     if (!defaultPrompts.containsKey(defaultId)) return;
-    final newId = "user_${DateTime.now().millisecondsSinceEpoch}";
+    int ts = DateTime.now().millisecondsSinceEpoch;
+    String newId = "user_$ts";
+    while (userPrompts.containsKey(newId)) {
+      ts++;
+      newId = "user_$ts";
+    }
     final name = "${defaultPrompts[defaultId]["name"]} (Copy)";
     final content = defaultPrompts[defaultId]["content"] ?? "";
     await addUserPrompt(newId, name, content, "User");

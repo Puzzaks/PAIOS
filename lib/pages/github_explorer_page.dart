@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:m3x_ui/m3x_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -153,8 +153,8 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     super.dispose();
   }
 
-  Widget _buildMarkdownImage(MarkdownImageConfig config, GitHubService github) {
-    final uriStr = config.uri.toString();
+  Widget _buildMarkdownImage(Uri uri, String? alt, GitHubService github) {
+    final uriStr = uri.toString();
     final String fullUrl;
     if (uriStr.startsWith('http://') || uriStr.startsWith('https://')) {
       fullUrl = uriStr;
@@ -175,8 +175,6 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
           borderRadius: BorderRadius.circular(8),
           child: Image.network(
             fullUrl,
-            width: config.width,
-            height: config.height,
             fit: BoxFit.contain,
             loadingBuilder: (context, child, loadingProgress) {
               if (loadingProgress == null) return child;
@@ -199,8 +197,8 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        config.alt != null && config.alt!.isNotEmpty
-                            ? config.alt!
+                        alt != null && alt.isNotEmpty
+                            ? alt
                             : 'Image ($uriStr)',
                         style: const TextStyle(fontSize: 12),
                       ),
@@ -272,9 +270,9 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Enter a Personal Access Token (PAT) with `public_repo` scope to raise API rate limit from 60 to 5,000 requests/hour and view internal security advisories.',
-              style: TextStyle(fontSize: 13),
+            Text(
+              engine.dict.value('gh_auth_pat_desc'),
+              style: const TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -306,8 +304,10 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
                 SnackBar(
                   content: Text(
                     success
-                        ? 'Signed in as ${github.authUsername} (5,000 req/hr active)'
-                        : 'Authentication failed. Check token validity.',
+                        ? engine.dict
+                            .value('gh_auth_success')
+                            .replaceAll('%user%', github.authUsername ?? '')
+                        : engine.dict.value('gh_auth_failed'),
                   ),
                 ),
               );
@@ -382,8 +382,8 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
                 padding: const EdgeInsets.all(16),
                 onTapLink: (linkText, href, title) =>
                     _handleMarkdownLinkTap(context, github, href),
-                sizedImageBuilder: (config) =>
-                    _buildMarkdownImage(config, github),
+                imageBuilder: (uri, title, alt) =>
+                    _buildMarkdownImage(uri, alt, github),
               ),
             ),
           ),
@@ -445,8 +445,8 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
               padding: const EdgeInsets.all(16),
               onTapLink: (linkText, href, title) =>
                   _handleMarkdownLinkTap(context, github, href),
-              sizedImageBuilder: (config) =>
-                  _buildMarkdownImage(config, github),
+              imageBuilder: (uri, title, alt) =>
+                  _buildMarkdownImage(uri, alt, github),
             ),
           ),
         ),
@@ -808,22 +808,23 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
 
   Widget _buildSecurityTab(BuildContext context, GitHubService github) {
     final scheme = Theme.of(context).colorScheme;
+    final engine = Provider.of<AIEngine>(context, listen: false);
 
     return MotionBlurContainer(
       child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 12),
         children: [
           Category.settings(
-            title: 'Repository Security & Advisories',
+            title: engine.dict.value('github_security_section_title'),
             context: context,
           ),
           CardGroup(
             children: [
               CardContents.tapIcon(
-                title: 'Dependabot & Alerts',
-                subtitle: 'Zero active high-severity vulnerabilities reported',
+                title: engine.dict.value('github_security_advisories_title'),
+                subtitle: engine.dict.value('github_security_open_on_github'),
                 icon: Icons.shield_outlined,
-                color: Colors.green,
+                color: scheme.primary,
                 colorBG: scheme.surfaceContainerHighest,
                 action: () => _safeLaunchUrl(
                   github.securityUrl,
@@ -831,10 +832,11 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
                 trailing: const Icon(Icons.open_in_new_rounded, size: 18),
               ),
               CardContents.tapIcon(
-                title: 'License & Governance',
-                subtitle: github.licenseName ?? 'Open Source License',
+                title: engine.dict.value('github_security_license_title'),
+                subtitle: github.licenseName ??
+                    engine.dict.value('github_security_open_source_license'),
                 icon: Icons.gavel_rounded,
-                color: Colors.blue,
+                color: scheme.secondary,
                 colorBG: scheme.surfaceContainerHighest,
                 action: () async {
                   await github.selectDocByPath('LICENSE');
@@ -846,14 +848,14 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
           ),
           const SizedBox(height: 12),
           Category.settings(
-            title: 'Open Source Transparency',
+            title: engine.dict.value('github_security_transparency_title'),
             context: context,
           ),
           CardGroup(
             children: [
               CardContents.tapIcon(
-                title: 'GitHub Issues & Bug Reports',
-                subtitle: 'Track regressions, proposals, and community discussions',
+                title: engine.dict.value('github_security_issues_title'),
+                subtitle: engine.dict.value('github_security_issues_desc'),
                 icon: Icons.bug_report_outlined,
                 color: scheme.primary,
                 colorBG: scheme.surfaceContainerHighest,
@@ -861,8 +863,8 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
                 trailing: const Icon(Icons.arrow_forward_rounded, size: 18),
               ),
               CardContents.tapIcon(
-                title: 'Verified Releases',
-                subtitle: 'Review signed release binaries and changelog notes',
+                title: engine.dict.value('github_security_releases_title'),
+                subtitle: engine.dict.value('github_security_releases_desc'),
                 icon: Icons.new_releases_outlined,
                 color: scheme.secondary,
                 colorBG: scheme.surfaceContainerHighest,
@@ -873,8 +875,10 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
           ),
           const SizedBox(height: 12),
           TextPart.info(
-            title: 'All code, assets, and documentation for ${github.owner}/${github.repo} are hosted publicly on GitHub.',
-            subtitle: 'Visit Organization on GitHub',
+            title: engine.dict
+                .value('github_security_public_host_info')
+                .replaceAll('%repo%', '${github.owner}/${github.repo}'),
+            subtitle: engine.dict.value('github_security_visit_org'),
             action: () => _safeLaunchUrl(github.ownerUrl),
             context: context,
           ),
@@ -1073,10 +1077,11 @@ class _IssueDetailsSheetState extends State<_IssueDetailsSheet> {
   }
 
   Widget _buildMarkdownImage(
-    MarkdownImageConfig config,
+    Uri uri,
+    String? alt,
     GitHubService github,
   ) {
-    final uriStr = config.uri.toString();
+    final uriStr = uri.toString();
     final String fullUrl;
     if (uriStr.startsWith('http://') || uriStr.startsWith('https://')) {
       fullUrl = uriStr;
@@ -1097,8 +1102,6 @@ class _IssueDetailsSheetState extends State<_IssueDetailsSheet> {
           borderRadius: BorderRadius.circular(8),
           child: Image.network(
             fullUrl,
-            width: config.width,
-            height: config.height,
             fit: BoxFit.contain,
             loadingBuilder: (context, child, loadingProgress) {
               if (loadingProgress == null) return child;
@@ -1121,8 +1124,8 @@ class _IssueDetailsSheetState extends State<_IssueDetailsSheet> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        config.alt != null && config.alt!.isNotEmpty
-                            ? config.alt!
+                        alt != null && alt.isNotEmpty
+                            ? alt
                             : 'Image ($uriStr)',
                         style: const TextStyle(fontSize: 12),
                       ),
@@ -1197,8 +1200,8 @@ class _IssueDetailsSheetState extends State<_IssueDetailsSheet> {
                   _safeLaunchUrl(href);
                 }
               },
-              sizedImageBuilder: (config) =>
-                  _buildMarkdownImage(config, github),
+              imageBuilder: (uri, title, alt) =>
+                  _buildMarkdownImage(uri, alt, github),
             ),
           ],
         ),
@@ -1317,8 +1320,8 @@ class _IssueDetailsSheetState extends State<_IssueDetailsSheet> {
                     _safeLaunchUrl(href);
                   }
                 },
-                sizedImageBuilder: (config) =>
-                    _buildMarkdownImage(config, github),
+                imageBuilder: (uri, title, alt) =>
+                    _buildMarkdownImage(uri, alt, github),
               ),
 
               // Cached Comments Thread

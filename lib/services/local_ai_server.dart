@@ -1,10 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:geminilocal/engine.dart';
+
+class _PayloadTooLargeException implements Exception {
+  final int maxBytes;
+  const _PayloadTooLargeException(this.maxBytes);
+}
 
 /// Snapshot of a recent HTTP client connected to [PaiosLocalAiServer].
 class LocalServerClientInfo {
@@ -360,8 +367,85 @@ class PaiosLocalAiServer {
   static const int defaultPort = 11435;
   static const String defaultSessionId = '__local_api_default__';
   static const int _maxRecentClients = 8;
+  static const int maxRequestBodyBytes = 20 * 1024 * 1024;
   static const String _backgroundBlockedMessage =
       'PAIOS is in the background on your phone. Reopen PAIOS in the foreground to run Gemini Nano.';
+
+  /// Generates a cryptographically secure 32-byte (64-char hex) bearer token.
+  static String generateApiToken() {
+    final rng = Random.secure();
+    final buf = StringBuffer();
+    for (int i = 0; i < 32; i++) {
+      buf.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+    }
+    return buf.toString();
+  }
+
+  /// Removes any leftover temporary image files created for API requests.
+  static Future<void> cleanupTempApiImages() async {
+    try {
+      final dir = Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}paios_api_images',
+      );
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (_) {}
+  }
+
+  static bool _constantTimeEquals(String a, String b) {
+    final aBytes = utf8.encode(a);
+    final bBytes = utf8.encode(b);
+    if (aBytes.length != bBytes.length) return false;
+    int diff = 0;
+    for (int i = 0; i < aBytes.length; i++) {
+      diff |= aBytes[i] ^ bBytes[i];
+    }
+    return diff == 0;
+  }
+
+  static String _normalizeOpenAiFinishReason(String? raw) {
+    final trimmed = raw?.trim().toLowerCase() ?? '';
+    switch (trimmed) {
+      case '':
+      case '0':
+      case 'null':
+      case 'stop':
+      case '-100':
+        return 'stop';
+      case '1':
+      case 'max_tokens':
+      case 'length':
+        return 'length';
+      case 'content_filter':
+        return 'content_filter';
+      default:
+        return trimmed;
+    }
+  }
+
+  static int _httpStatusForGenerationError(String error) {
+    final lower = error.toLowerCase();
+    if (_isBackgroundBlockedError(error) ||
+        lower.contains('init failed') ||
+        lower.contains('unavailable') ||
+        lower.contains('not initialized') ||
+        lower.contains('busy') ||
+        lower.contains('timed out') ||
+        lower.contains('timeout')) {
+      return HttpStatus.serviceUnavailable;
+    }
+    return HttpStatus.internalServerError;
+  }
+
+  static Map<String, dynamic> _generationErrorPayload(String error) =>
+      <String, dynamic>{
+        'error': <String, dynamic>{
+          'message': error.trim().isNotEmpty ? error.trim() : 'Generation failed',
+          'type': 'server_error',
+          'code': 'generation_error',
+        },
+      };
 
   static Map<String, dynamic> _backgroundBlockedErrorPayload() =>
       <String, dynamic>{
@@ -386,6 +470,8 @@ class PaiosLocalAiServer {
   int _configuredPort = defaultPort;
   bool _allowLan = false;
   bool _webUiEnabled = true;
+  bool _requireAuth = true;
+  String _apiToken;
   int _requestsServed = 0;
   String? _lastError;
   List<String> _cachedLanIps = const <String>[];
@@ -404,9 +490,15 @@ class PaiosLocalAiServer {
     required this.engine,
     int port = defaultPort,
     bool allowLan = false,
+    bool requireAuth = true,
+    String? apiToken,
     this.backgroundWaitTimeout = const Duration(seconds: 60),
   })  : _configuredPort = port,
-        _allowLan = allowLan;
+        _allowLan = allowLan,
+        _requireAuth = requireAuth,
+        _apiToken = (apiToken != null && apiToken.trim().isNotEmpty)
+            ? apiToken.trim()
+            : generateApiToken();
 
   bool get isRunning => _server != null;
   int get port => _server?.port ?? _configuredPort;
@@ -417,6 +509,49 @@ class PaiosLocalAiServer {
     if (_webUiEnabled == value) return;
     _webUiEnabled = value;
     _emitStateChanged();
+  }
+
+  bool get requireAuth => _requireAuth;
+  set requireAuth(bool value) {
+    if (_requireAuth == value) return;
+    _requireAuth = value;
+    _emitStateChanged();
+  }
+
+  String get apiToken => _apiToken;
+  set apiToken(String value) {
+    final trimmed = value.trim();
+    final next = trimmed.isNotEmpty ? trimmed : generateApiToken();
+    if (_apiToken == next) return;
+    _apiToken = next;
+    _emitStateChanged();
+  }
+
+  /// Generates and installs a fresh cryptographically random bearer token.
+  String regenerateApiToken() {
+    _apiToken = generateApiToken();
+    _emitStateChanged();
+    return _apiToken;
+  }
+
+  /// Updates the desired port without binding a socket when stopped.
+  void setDesiredPort(int port) {
+    final normalizedPort = (port >= 0 && port <= 65535) ? port : defaultPort;
+    if (_configuredPort == normalizedPort) return;
+    _configuredPort = normalizedPort;
+    _emitStateChanged();
+  }
+
+  /// Updates the desired LAN binding flag without binding a socket when stopped.
+  void setDesiredAllowLan(bool allowLan) {
+    if (_allowLan == allowLan) return;
+    _allowLan = allowLan;
+    _emitStateChanged();
+  }
+
+  /// Updates whether the built-in Web UI is served at `/`.
+  void setWebUiEnabled(bool enabled) {
+    webUiEnabled = enabled;
   }
   int get requestsServed => _requestsServed;
   String? get lastError => _lastError;
@@ -575,6 +710,7 @@ class PaiosLocalAiServer {
       _allowLan = allowLanOverride;
     }
     await stop();
+    unawaited(cleanupTempApiImages());
     await refreshLanUrls();
     try {
       final bindAddress = _allowLan
@@ -622,6 +758,7 @@ class PaiosLocalAiServer {
         await srv.close(force: true);
       } catch (_) {}
     }
+    unawaited(cleanupTempApiImages());
   }
 
   void _removeEventSubscriber(HttpResponse response) {
@@ -656,7 +793,7 @@ class PaiosLocalAiServer {
 
   Future<void> _handleEvents(HttpRequest request) async {
     final response = request.response;
-    _applyCorsHeaders(response);
+    _applyCorsHeaders(request);
     response.statusCode = HttpStatus.ok;
     response.headers.set(
       HttpHeaders.contentTypeHeader,
@@ -708,8 +845,53 @@ class PaiosLocalAiServer {
     });
   }
 
-  void _applyCorsHeaders(HttpResponse response) {
-    response.headers.set('Access-Control-Allow-Origin', '*');
+  bool _isAllowedCorsOrigin(HttpRequest request, String origin) {
+    final uri = Uri.tryParse(origin.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return false;
+
+    final originHost = uri.host.toLowerCase();
+    if (originHost == 'localhost' ||
+        originHost == '127.0.0.1' ||
+        originHost == '::1' ||
+        originHost == '[::1]') {
+      return true;
+    }
+
+    final int originPort =
+        uri.hasPort ? uri.port : (scheme == 'https' ? 443 : 80);
+
+    final hostHeader = request.headers.host?.trim().toLowerCase();
+    final headerPort = request.headers.port ?? 0;
+    if (hostHeader != null && hostHeader.isNotEmpty) {
+      final effectiveHeaderPort = headerPort > 0 ? headerPort : port;
+      if (originHost == hostHeader && originPort == effectiveHeaderPort) {
+        return true;
+      }
+    }
+
+    if (_allowLan && originPort == port) {
+      for (final ip in _cachedLanIps) {
+        if (originHost == ip.toLowerCase()) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  void _applyCorsHeaders(HttpRequest request) {
+    final response = request.response;
+    response.headers.set('Vary', 'Origin');
+    final origin = request.headers.value('origin')?.trim();
+    if (origin != null &&
+        origin.isNotEmpty &&
+        _isAllowedCorsOrigin(request, origin)) {
+      response.headers.set('Access-Control-Allow-Origin', origin);
+      response.headers.set('Access-Control-Allow-Credentials', 'true');
+    }
     response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     response.headers.set(
       'Access-Control-Allow-Headers',
@@ -717,12 +899,54 @@ class PaiosLocalAiServer {
     );
   }
 
+  bool _requiresAuth(String method, String normalizedPath) {
+    if (!_requireAuth) return false;
+    if (method == 'OPTIONS') return false;
+    if (method == 'GET' && normalizedPath == '/health') return false;
+    if (normalizedPath.startsWith('/v1/') ||
+        normalizedPath.startsWith('/paios/v1/') ||
+        normalizedPath == '/models' ||
+        normalizedPath == '/chat/completions' ||
+        normalizedPath == '/completions') {
+      return true;
+    }
+    return false;
+  }
+
+  bool _isAuthorized(HttpRequest request) {
+    if (!_requireAuth) return true;
+    final authHeader =
+        request.headers.value(HttpHeaders.authorizationHeader)?.trim() ?? '';
+    if (authHeader.length > 7 &&
+        authHeader.substring(0, 7).toLowerCase() == 'bearer ') {
+      final provided = authHeader.substring(7).trim();
+      if (provided.isNotEmpty && _constantTimeEquals(provided, _apiToken)) {
+        return true;
+      }
+    }
+    final queryToken = request.uri.queryParameters['token']?.trim();
+    if (queryToken != null &&
+        queryToken.isNotEmpty &&
+        _constantTimeEquals(queryToken, _apiToken)) {
+      return true;
+    }
+    for (final cookie in request.cookies) {
+      if (cookie.name == 'paios_token' &&
+          cookie.value.isNotEmpty &&
+          _constantTimeEquals(cookie.value, _apiToken)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<void> _sendJson(
-    HttpResponse response,
+    HttpRequest request,
     int statusCode,
     Map<String, dynamic> body,
   ) async {
-    _applyCorsHeaders(response);
+    final response = request.response;
+    _applyCorsHeaders(request);
     response.statusCode = statusCode;
     response.headers.contentType =
         ContentType('application', 'json', charset: 'utf-8');
@@ -731,7 +955,21 @@ class PaiosLocalAiServer {
   }
 
   Future<Map<String, dynamic>> _readJsonBody(HttpRequest request) async {
-    final raw = await utf8.decoder.bind(request).join();
+    if (request.contentLength > maxRequestBodyBytes) {
+      throw const _PayloadTooLargeException(maxRequestBodyBytes);
+    }
+    final builder = BytesBuilder(copy: false);
+    int totalBytes = 0;
+    await for (final chunk in request) {
+      totalBytes += chunk.length;
+      if (totalBytes > maxRequestBodyBytes) {
+        throw const _PayloadTooLargeException(maxRequestBodyBytes);
+      }
+      builder.add(chunk);
+    }
+    final bytes = builder.takeBytes();
+    if (bytes.isEmpty) return <String, dynamic>{};
+    final raw = utf8.decode(bytes);
     if (raw.trim().isEmpty) return <String, dynamic>{};
     final decoded = jsonDecode(raw);
     if (decoded is Map) {
@@ -768,7 +1006,7 @@ class PaiosLocalAiServer {
   }
 
   Future<void> _handleHttpRequest(HttpRequest request) async {
-    _applyCorsHeaders(request.response);
+    _applyCorsHeaders(request);
     if (request.method.toUpperCase() == 'OPTIONS') {
       request.response.statusCode = HttpStatus.noContent;
       await request.response.close();
@@ -782,6 +1020,25 @@ class PaiosLocalAiServer {
     final path = request.uri.path.replaceAll(RegExp(r'/+$'), '');
     final normalizedPath = path.isEmpty ? '/' : path;
     final method = request.method.toUpperCase();
+
+    if (_requiresAuth(method, normalizedPath) && !_isAuthorized(request)) {
+      request.response.headers.set(
+        HttpHeaders.wwwAuthenticateHeader,
+        'Bearer realm="PAIOS Local AI Server"',
+      );
+      await _sendJson(
+        request,
+        HttpStatus.unauthorized,
+        <String, dynamic>{
+          'error': <String, dynamic>{
+            'message': 'Missing or invalid Bearer token',
+            'type': 'authentication_error',
+            'code': 'invalid_api_key',
+          },
+        },
+      );
+      return;
+    }
 
     if (_shouldTriggerExternalClientCallback(method, normalizedPath, request)) {
       engine.onExternalClientConnected?.call();
@@ -884,7 +1141,7 @@ class PaiosLocalAiServer {
       }
 
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.notFound,
         <String, dynamic>{
           'error': <String, dynamic>{
@@ -893,11 +1150,30 @@ class PaiosLocalAiServer {
           },
         },
       );
+    } on _PayloadTooLargeException catch (e) {
+      try {
+        await _sendJson(
+          request,
+          HttpStatus.requestEntityTooLarge,
+          <String, dynamic>{
+            'error': <String, dynamic>{
+              'message':
+                  'Request body exceeds maximum size of ${e.maxBytes} bytes',
+              'type': 'invalid_request_error',
+              'code': 'payload_too_large',
+            },
+          },
+        );
+      } catch (_) {
+        try {
+          await request.response.close();
+        } catch (_) {}
+      }
     } catch (e) {
       _lastError = e.toString();
       try {
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.badRequest,
           <String, dynamic>{
             'error': <String, dynamic>{
@@ -906,7 +1182,11 @@ class PaiosLocalAiServer {
             },
           },
         );
-      } catch (_) {}
+      } catch (_) {
+        try {
+          await request.response.close();
+        } catch (_) {}
+      }
     }
   }
 
@@ -946,7 +1226,7 @@ class PaiosLocalAiServer {
   Future<void> _handleStatus(HttpRequest request) async {
     final activeTools = engine.activePromptToolsForServer;
     await _sendJson(
-      request.response,
+      request,
       HttpStatus.ok,
       <String, dynamic>{
         'ok': true,
@@ -954,6 +1234,7 @@ class PaiosLocalAiServer {
         'port': port,
         'allowLan': _allowLan,
         'webUiEnabled': _webUiEnabled,
+        'requireAuth': _requireAuth,
         'autoDashboard': engine.localServerAutoDashboard,
         'activeModelName': activeVariantModelId,
         'urls': urls,
@@ -976,7 +1257,7 @@ class PaiosLocalAiServer {
 
   Future<void> _handleConfig(HttpRequest request) async {
     await _sendJson(
-      request.response,
+      request,
       HttpStatus.ok,
       <String, dynamic>{
         'theme': engine.themeSnapshot,
@@ -1000,7 +1281,7 @@ class PaiosLocalAiServer {
 
   Future<void> _handleTheme(HttpRequest request) async {
     await _sendJson(
-      request.response,
+      request,
       HttpStatus.ok,
       <String, dynamic>{
         'theme': engine.themeSnapshot,
@@ -1037,7 +1318,7 @@ class PaiosLocalAiServer {
       }
     }
     await _sendJson(
-      request.response,
+      request,
       HttpStatus.ok,
       <String, dynamic>{
         'object': 'list',
@@ -1052,6 +1333,7 @@ class PaiosLocalAiServer {
     required String sessionId,
     required bool resetSession,
     List<Map<String, String>> priorTurns = const <Map<String, String>>[],
+    List<String> systemMessages = const <String>[],
     bool isWebUiClient = false,
     String? initialUserMessage,
   }) async {
@@ -1081,6 +1363,19 @@ class PaiosLocalAiServer {
       final seededMessages = <Map<String, dynamic>>[];
       int tokenEstimate = 0;
       final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final totalSeeded = systemMessages.length + priorTurns.length;
+      int offsetIndex = 0;
+      for (final sysMsg in systemMessages) {
+        final content = sysMsg.trim();
+        if (content.isEmpty) continue;
+        tokenEstimate += content.split(RegExp(r'\s+')).length;
+        seededMessages.add(<String, dynamic>{
+          'user': 'System',
+          'time': (nowMs - ((totalSeeded - offsetIndex) * 1000)).toString(),
+          'message': content,
+        });
+        offsetIndex++;
+      }
       String? firstUserTurnText;
       for (int i = 0; i < priorTurns.length; i++) {
         final turn = priorTurns[i];
@@ -1095,9 +1390,10 @@ class PaiosLocalAiServer {
         seededMessages.add(<String, dynamic>{
           'user': isAssistant ? 'Gemini' : 'User',
           if (isAssistant) 'author': engine.assistantAuthorLabel,
-          'time': (nowMs - ((priorTurns.length - i) * 1000)).toString(),
+          'time': (nowMs - ((totalSeeded - offsetIndex) * 1000)).toString(),
           'message': content,
         });
+        offsetIndex++;
       }
 
       final bool isWebSession = isWebUiClient || sessionId.startsWith('web_');
@@ -1199,6 +1495,16 @@ class PaiosLocalAiServer {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<void> _deleteTempFile(String? path) async {
+    if (path == null || path.isEmpty) return;
+    try {
+      final file = File(path);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
   }
 
   static List<Map<String, dynamic>> _parseOpenAiTools(dynamic rawTools) {
@@ -1435,9 +1741,19 @@ class PaiosLocalAiServer {
       _emitStateChanged();
       if (_isBackgroundBlockedError(res.error)) {
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.serviceUnavailable,
           _backgroundBlockedErrorPayload(),
+        );
+        return;
+      }
+      if (res.error.trim().isNotEmpty || res.finishReason == 'error') {
+        final errMsg =
+            res.error.trim().isNotEmpty ? res.error.trim() : 'Generation failed';
+        await _sendJson(
+          request,
+          _httpStatusForGenerationError(errMsg),
+          _generationErrorPayload(errMsg),
         );
         return;
       }
@@ -1460,8 +1776,11 @@ class PaiosLocalAiServer {
               'role': 'assistant',
               'content': res.text,
             };
+      final finishReason = toolCalls.isNotEmpty
+          ? 'tool_calls'
+          : _normalizeOpenAiFinishReason(res.finishReason);
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.ok,
         <String, dynamic>{
           'id': completionId,
@@ -1472,7 +1791,7 @@ class PaiosLocalAiServer {
             <String, dynamic>{
               'index': 0,
               'message': messageObj,
-              'finish_reason': toolCalls.isNotEmpty ? 'tool_calls' : 'stop',
+              'finish_reason': finishReason,
             },
           ],
           'usage': <String, dynamic>{
@@ -1486,7 +1805,7 @@ class PaiosLocalAiServer {
     }
 
     final response = request.response;
-    _applyCorsHeaders(response);
+    _applyCorsHeaders(request);
     response.statusCode = HttpStatus.ok;
     response.bufferOutput = false;
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1494,7 +1813,32 @@ class PaiosLocalAiServer {
     response.headers.set('Connection', 'keep-alive');
     response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
+    bool streamCompletedNormally = false;
+    bool clientDisconnected = false;
+    bool isActiveForThisRequest = false;
+    unawaited(
+      response.done.then(
+        (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+        onError: (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+      ),
+    );
+
     void writeSseChunk(Map<String, dynamic> delta, {String? finishReason}) {
+      if (clientDisconnected) return;
       final chunkObj = <String, dynamic>{
         'id': completionId,
         'object': 'chat.completion.chunk',
@@ -1511,50 +1855,67 @@ class PaiosLocalAiServer {
       response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
-    writeSseChunk(<String, dynamic>{'role': 'assistant'});
-    String emittedText = '';
-    final bool hasClientTools = allowedToolNames.isNotEmpty;
-
-    final sw = Stopwatch()..start();
-    final res = await _enqueueGeneration(
-      () => engine.runOpenAiPassthroughTurn(
-        systemPrompt: systemPrompt,
-        prompt: promptText,
-        temperature: temperature,
-        maxTokens: maxTokens,
-        onText: (String fullText) {
-          try {
-            if (fullText.isEmpty) return;
-            if (hasClientTools &&
-                emittedText.isEmpty &&
-                (fullText.trimLeft().startsWith('{') ||
-                    fullText.trimLeft().startsWith('[') ||
-                    fullText.trimLeft().startsWith('```'))) {
-              return;
-            }
-            if (fullText.length > emittedText.length &&
-                fullText.startsWith(emittedText)) {
-              final delta = fullText.substring(emittedText.length);
-              emittedText = fullText;
-              if (delta.isNotEmpty) {
-                writeSseChunk(<String, dynamic>{'content': delta});
-              }
-            }
-          } catch (_) {}
-        },
-      ),
-      endpoint: endpoint,
-      clientLabel: clientLabel,
-    );
-    sw.stop();
-    _recordTokensPerSecFromMetrics(
-      tokenCount: res.tokenCount,
-      text: res.text,
-      elapsedMs: sw.elapsedMilliseconds,
-    );
-    _emitStateChanged();
-
     try {
+      writeSseChunk(<String, dynamic>{'role': 'assistant'});
+      String emittedText = '';
+      final bool hasClientTools = allowedToolNames.isNotEmpty;
+
+      final sw = Stopwatch()..start();
+      final res = await _enqueueGeneration(
+        () async {
+          if (clientDisconnected) {
+            return (
+              text: '',
+              finishReason: 'stop',
+              tokenCount: 0,
+              error: '',
+            );
+          }
+          isActiveForThisRequest = true;
+          try {
+            return await engine.runOpenAiPassthroughTurn(
+              systemPrompt: systemPrompt,
+              prompt: promptText,
+              temperature: temperature,
+              maxTokens: maxTokens,
+              onText: (String fullText) {
+                try {
+                  if (clientDisconnected || fullText.isEmpty) return;
+                  if (hasClientTools &&
+                      emittedText.isEmpty &&
+                      (fullText.trimLeft().startsWith('{') ||
+                          fullText.trimLeft().startsWith('[') ||
+                          fullText.trimLeft().startsWith('```'))) {
+                    return;
+                  }
+                  if (fullText.length > emittedText.length &&
+                      fullText.startsWith(emittedText)) {
+                    final delta = fullText.substring(emittedText.length);
+                    emittedText = fullText;
+                    if (delta.isNotEmpty) {
+                      writeSseChunk(<String, dynamic>{'content': delta});
+                    }
+                  }
+                } catch (_) {}
+              },
+            );
+          } finally {
+            isActiveForThisRequest = false;
+          }
+        },
+        endpoint: endpoint,
+        clientLabel: clientLabel,
+      );
+      sw.stop();
+      _recordTokensPerSecFromMetrics(
+        tokenCount: res.tokenCount,
+        text: res.text,
+        elapsedMs: sw.elapsedMilliseconds,
+      );
+      _emitStateChanged();
+
+      if (clientDisconnected) return;
+
       if (_isBackgroundBlockedError(res.error)) {
         response.add(
           utf8.encode(
@@ -1562,7 +1923,17 @@ class PaiosLocalAiServer {
           ),
         );
         response.add(utf8.encode('data: [DONE]\n\n'));
-        await response.close();
+        return;
+      }
+      if (res.error.trim().isNotEmpty || res.finishReason == 'error') {
+        final errMsg =
+            res.error.trim().isNotEmpty ? res.error.trim() : 'Generation failed';
+        response.add(
+          utf8.encode(
+            'data: ${jsonEncode(_generationErrorPayload(errMsg))}\n\n',
+          ),
+        );
+        response.add(utf8.encode('data: [DONE]\n\n'));
         return;
       }
       final toolCalls = _extractOpenAiToolCalls(res.text, allowedToolNames);
@@ -1586,11 +1957,29 @@ class PaiosLocalAiServer {
         } else if (emittedText.isEmpty && res.text.isNotEmpty) {
           writeSseChunk(<String, dynamic>{'content': res.text});
         }
-        writeSseChunk(const <String, dynamic>{}, finishReason: 'stop');
+        writeSseChunk(
+          const <String, dynamic>{},
+          finishReason: _normalizeOpenAiFinishReason(res.finishReason),
+        );
       }
       response.add(utf8.encode('data: [DONE]\n\n'));
-      await response.close();
-    } catch (_) {}
+    } catch (e) {
+      if (!clientDisconnected) {
+        try {
+          response.add(
+            utf8.encode(
+              'data: ${jsonEncode(_generationErrorPayload(e.toString()))}\n\n',
+            ),
+          );
+          response.add(utf8.encode('data: [DONE]\n\n'));
+        } catch (_) {}
+      }
+    } finally {
+      streamCompletedNormally = true;
+      try {
+        await response.close();
+      } catch (_) {}
+    }
   }
 
   Future<void> _handleChatCompletions(
@@ -1607,7 +1996,7 @@ class PaiosLocalAiServer {
       );
       if (!resumed || engine.isAppInBackground || !isRunning) {
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.serviceUnavailable,
           _backgroundBlockedErrorPayload(),
         );
@@ -1647,12 +2036,17 @@ class PaiosLocalAiServer {
       });
     }
 
+    final systemMessages = parsedMessages
+        .where((m) => m['role'] == 'system' || m['role'] == 'developer')
+        .map((m) => (m['content'] ?? '').trim())
+        .where((c) => c.isNotEmpty)
+        .toList();
     final nonSystemTurns = parsedMessages
         .where((m) => m['role'] != 'system' && m['role'] != 'developer')
         .toList();
     if (nonSystemTurns.isEmpty) {
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.badRequest,
         <String, dynamic>{
           'error': <String, dynamic>{
@@ -1707,12 +2101,16 @@ class PaiosLocalAiServer {
       return;
     }
 
-    // If single user message and no session_id was specified, start a clean session
-    if (!hasExplicitSession && nonSystemTurns.length == 1) {
+    // When no session_id is specified, treat the request as stateless and reset
+    // the default session so client-sent priorTurns and system messages are honored.
+    if (!hasExplicitSession) {
       resetSession = true;
     }
 
     final lastUserMessage = nonSystemTurns.last['content'] ?? '';
+    final effectiveUserPrompt = systemMessages.isNotEmpty
+        ? '[System instructions]\n${systemMessages.join('\n\n')}\n\n$lastUserMessage'
+        : lastUserMessage;
     final priorTurns = nonSystemTurns.length > 1
         ? nonSystemTurns.sublist(0, nonSystemTurns.length - 1)
         : const <Map<String, String>>[];
@@ -1739,28 +2137,34 @@ class PaiosLocalAiServer {
 
     if (!stream) {
       String preparedChatKey = '';
-      final trace = await _enqueueGeneration(
-        () async {
-          final prepared = await _prepareSessionChat(
-            sessionId: sessionId,
-            resetSession: resetSession,
-            priorTurns: priorTurns,
-            isWebUiClient: isWebUiClient,
-            initialUserMessage: lastUserMessage,
-          );
-          preparedChatKey = prepared.chatKey;
-          return await engine.runLocalServerTurn(
-            userPrompt: lastUserMessage,
-            sessionId: sessionId,
-            chatKey: prepared.chatKey,
-            isWebUiClient: isWebUiClient,
-            isNewChat: prepared.isNewChat,
-            imagePath: decodedImagePath,
-          );
-        },
-        endpoint: endpoint,
-        clientLabel: clientLabel,
-      );
+      final PaiosEvalTrace trace;
+      try {
+        trace = await _enqueueGeneration(
+          () async {
+            final prepared = await _prepareSessionChat(
+              sessionId: sessionId,
+              resetSession: resetSession,
+              priorTurns: priorTurns,
+              systemMessages: systemMessages,
+              isWebUiClient: isWebUiClient,
+              initialUserMessage: lastUserMessage,
+            );
+            preparedChatKey = prepared.chatKey;
+            return await engine.runLocalServerTurn(
+              userPrompt: effectiveUserPrompt,
+              sessionId: sessionId,
+              chatKey: prepared.chatKey,
+              isWebUiClient: isWebUiClient,
+              isNewChat: prepared.isNewChat,
+              imagePath: decodedImagePath,
+            );
+          },
+          endpoint: endpoint,
+          clientLabel: clientLabel,
+        );
+      } finally {
+        await _deleteTempFile(decodedImagePath);
+      }
       final resolvedChatKey =
           (trace.chatKey.isNotEmpty && trace.chatKey != '0')
               ? trace.chatKey
@@ -1771,9 +2175,19 @@ class PaiosLocalAiServer {
       if (_isBackgroundBlockedError(trace.error) ||
           (engine.isError && _isBackgroundBlockedError(trace.committedText))) {
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.serviceUnavailable,
           _backgroundBlockedErrorPayload(),
+        );
+        return;
+      }
+
+      if (trace.error != null && trace.error!.trim().isNotEmpty) {
+        final errMsg = trace.error!.trim();
+        await _sendJson(
+          request,
+          _httpStatusForGenerationError(errMsg),
+          _generationErrorPayload(errMsg),
         );
         return;
       }
@@ -1782,7 +2196,7 @@ class PaiosLocalAiServer {
           ? 0
           : lastUserMessage.trim().split(RegExp(r'\s+')).length;
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.ok,
         <String, dynamic>{
           'id': completionId,
@@ -1815,7 +2229,7 @@ class PaiosLocalAiServer {
 
     // SSE Streaming response (PAIOS Agent mode — strictly monotonic suffix deltas)
     final response = request.response;
-    _applyCorsHeaders(response);
+    _applyCorsHeaders(request);
     response.statusCode = HttpStatus.ok;
     response.bufferOutput = false;
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1823,7 +2237,32 @@ class PaiosLocalAiServer {
     response.headers.set('Connection', 'keep-alive');
     response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
+    bool streamCompletedNormally = false;
+    bool clientDisconnected = false;
+    bool isActiveForThisRequest = false;
+    unawaited(
+      response.done.then(
+        (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+        onError: (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+      ),
+    );
+
     void writeSseChunk(Map<String, dynamic> delta, {String? finishReason}) {
+      if (clientDisconnected) return;
       final chunkObj = <String, dynamic>{
         'id': completionId,
         'object': 'chat.completion.chunk',
@@ -1840,98 +2279,123 @@ class PaiosLocalAiServer {
       response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
-    writeSseChunk(<String, dynamic>{'role': 'assistant'});
-    String emittedSseText = '';
-    String preparedChatKey = '';
-
-    final trace = await _enqueueGeneration(
-      () async {
-        final prepared = await _prepareSessionChat(
-          sessionId: sessionId,
-          resetSession: resetSession,
-          priorTurns: priorTurns,
-          isWebUiClient: isWebUiClient,
-          initialUserMessage: lastUserMessage,
-        );
-        preparedChatKey = prepared.chatKey;
-        return await engine.runLocalServerTurn(
-          userPrompt: lastUserMessage,
-          sessionId: sessionId,
-          chatKey: prepared.chatKey,
-          isWebUiClient: isWebUiClient,
-          isNewChat: prepared.isNewChat,
-          imagePath: decodedImagePath,
-          onEvent: (PaiosEvalEvent event) {
-            try {
-              switch (event.type) {
-                case PaiosEvalEventType.chunk:
-                  final fullText = event.data['text']?.toString() ?? '';
-                  if (fullText.isEmpty || _looksLikeInternalToolJson(fullText)) {
-                    break;
-                  }
-                  if (fullText.length > emittedSseText.length &&
-                      fullText.startsWith(emittedSseText)) {
-                    final deltaText = fullText.substring(emittedSseText.length);
-                    emittedSseText = fullText;
-                    if (deltaText.isNotEmpty) {
-                      writeSseChunk(<String, dynamic>{'content': deltaText});
-                    }
-                  }
-                  break;
-                case PaiosEvalEventType.thought:
-                  final deltaThought = event.data['delta']?.toString() ?? '';
-                  if (deltaThought.isNotEmpty) {
-                    writeSseChunk(
-                      <String, dynamic>{'reasoning_content': deltaThought},
-                    );
-                  }
-                  break;
-                case PaiosEvalEventType.status:
-                  final statusText = event.data['status']?.toString().trim() ?? '';
-                  if (statusText.isNotEmpty) {
-                    writeSseChunk(<String, dynamic>{'paios_status': statusText});
-                  }
-                  break;
-                case PaiosEvalEventType.toolCall:
-                  emittedSseText = '';
-                  writeSseChunk(<String, dynamic>{
-                    'paios_tool_call': <String, dynamic>{
-                      'app': event.data['app']?.toString() ?? '',
-                      'tool': event.data['tool']?.toString() ?? '',
-                      'arguments': event.data['arguments'] is Map
-                          ? event.data['arguments']
-                          : const <String, dynamic>{},
-                    },
-                  });
-                  break;
-                case PaiosEvalEventType.toolResult:
-                  emittedSseText = '';
-                  writeSseChunk(<String, dynamic>{
-                    'paios_tool_result': <String, dynamic>{
-                      'app': event.data['app']?.toString() ?? '',
-                      'tool': event.data['tool']?.toString() ?? '',
-                      'result': event.data['result'],
-                    },
-                  });
-                  break;
-                default:
-                  break;
-              }
-            } catch (_) {}
-          },
-        );
-      },
-      endpoint: endpoint,
-      clientLabel: clientLabel,
-    );
-    final resolvedChatKey =
-        (trace.chatKey.isNotEmpty && trace.chatKey != '0')
-            ? trace.chatKey
-            : preparedChatKey;
-    _recordTokensPerSec(trace.tokensPerSec);
-    _emitStateChanged();
-
     try {
+      writeSseChunk(<String, dynamic>{'role': 'assistant'});
+      String emittedSseText = '';
+      String preparedChatKey = '';
+
+      final trace = await _enqueueGeneration(
+        () async {
+          if (clientDisconnected) {
+            return PaiosEvalTrace(
+              prompt: lastUserMessage,
+              sessionId: sessionId,
+              chatKey: preparedChatKey,
+              modelVersion: '',
+              isDemoMode: engine.isDemoMode,
+              isNanoV4: engine.isNanoV4Active,
+            );
+          }
+          isActiveForThisRequest = true;
+          try {
+            final prepared = await _prepareSessionChat(
+              sessionId: sessionId,
+              resetSession: resetSession,
+              priorTurns: priorTurns,
+              systemMessages: systemMessages,
+              isWebUiClient: isWebUiClient,
+              initialUserMessage: lastUserMessage,
+            );
+            preparedChatKey = prepared.chatKey;
+            return await engine.runLocalServerTurn(
+              userPrompt: effectiveUserPrompt,
+              sessionId: sessionId,
+              chatKey: prepared.chatKey,
+              isWebUiClient: isWebUiClient,
+              isNewChat: prepared.isNewChat,
+              imagePath: decodedImagePath,
+              onEvent: (PaiosEvalEvent event) {
+                try {
+                  if (clientDisconnected) return;
+                  switch (event.type) {
+                    case PaiosEvalEventType.chunk:
+                      final fullText = event.data['text']?.toString() ?? '';
+                      if (fullText.isEmpty ||
+                          _looksLikeInternalToolJson(fullText)) {
+                        break;
+                      }
+                      if (fullText.length > emittedSseText.length &&
+                          fullText.startsWith(emittedSseText)) {
+                        final deltaText =
+                            fullText.substring(emittedSseText.length);
+                        emittedSseText = fullText;
+                        if (deltaText.isNotEmpty) {
+                          writeSseChunk(<String, dynamic>{'content': deltaText});
+                        }
+                      }
+                      break;
+                    case PaiosEvalEventType.thought:
+                      final deltaThought =
+                          event.data['delta']?.toString() ?? '';
+                      if (deltaThought.isNotEmpty) {
+                        writeSseChunk(
+                          <String, dynamic>{'reasoning_content': deltaThought},
+                        );
+                      }
+                      break;
+                    case PaiosEvalEventType.status:
+                      final statusText =
+                          event.data['status']?.toString().trim() ?? '';
+                      if (statusText.isNotEmpty) {
+                        writeSseChunk(
+                          <String, dynamic>{'paios_status': statusText},
+                        );
+                      }
+                      break;
+                    case PaiosEvalEventType.toolCall:
+                      emittedSseText = '';
+                      writeSseChunk(<String, dynamic>{
+                        'paios_tool_call': <String, dynamic>{
+                          'app': event.data['app']?.toString() ?? '',
+                          'tool': event.data['tool']?.toString() ?? '',
+                          'arguments': event.data['arguments'] is Map
+                              ? event.data['arguments']
+                              : const <String, dynamic>{},
+                        },
+                      });
+                      break;
+                    case PaiosEvalEventType.toolResult:
+                      emittedSseText = '';
+                      writeSseChunk(<String, dynamic>{
+                        'paios_tool_result': <String, dynamic>{
+                          'app': event.data['app']?.toString() ?? '',
+                          'tool': event.data['tool']?.toString() ?? '',
+                          'result': event.data['result'],
+                        },
+                      });
+                      break;
+                    default:
+                      break;
+                  }
+                } catch (_) {}
+              },
+            );
+          } finally {
+            isActiveForThisRequest = false;
+          }
+        },
+        endpoint: endpoint,
+        clientLabel: clientLabel,
+      );
+      final resolvedChatKey =
+          (trace.chatKey.isNotEmpty && trace.chatKey != '0')
+              ? trace.chatKey
+              : preparedChatKey;
+      _recordTokensPerSec(trace.tokensPerSec);
+      _emitStateChanged();
+
+      if (clientDisconnected) return;
+
       if (_isBackgroundBlockedError(trace.error) ||
           (engine.isError && _isBackgroundBlockedError(trace.committedText))) {
         response.add(
@@ -1940,7 +2404,15 @@ class PaiosLocalAiServer {
           ),
         );
         response.add(utf8.encode('data: [DONE]\n\n'));
-        await response.close();
+        return;
+      }
+      if (trace.error != null && trace.error!.trim().isNotEmpty) {
+        response.add(
+          utf8.encode(
+            'data: ${jsonEncode(_generationErrorPayload(trace.error!.trim()))}\n\n',
+          ),
+        );
+        response.add(utf8.encode('data: [DONE]\n\n'));
         return;
       }
       if (trace.committedText.length > emittedSseText.length &&
@@ -1969,8 +2441,24 @@ class PaiosLocalAiServer {
       };
       response.add(utf8.encode('data: ${jsonEncode(finalChunk)}\n\n'));
       response.add(utf8.encode('data: [DONE]\n\n'));
-      await response.close();
-    } catch (_) {}
+    } catch (e) {
+      if (!clientDisconnected) {
+        try {
+          response.add(
+            utf8.encode(
+              'data: ${jsonEncode(_generationErrorPayload(e.toString()))}\n\n',
+            ),
+          );
+          response.add(utf8.encode('data: [DONE]\n\n'));
+        } catch (_) {}
+      }
+    } finally {
+      streamCompletedNormally = true;
+      await _deleteTempFile(decodedImagePath);
+      try {
+        await response.close();
+      } catch (_) {}
+    }
   }
 
   static ({String text, bool stopped}) _applyStopSequences(
@@ -2008,7 +2496,7 @@ class PaiosLocalAiServer {
       );
       if (!resumed || engine.isAppInBackground || !isRunning) {
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.serviceUnavailable,
           _backgroundBlockedErrorPayload(),
         );
@@ -2028,7 +2516,7 @@ class PaiosLocalAiServer {
 
     if (promptText.trim().isEmpty) {
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.badRequest,
         <String, dynamic>{
           'error': <String, dynamic>{
@@ -2067,6 +2555,7 @@ class PaiosLocalAiServer {
       String rawText = '';
       int rawTokenCount = 0;
       String rawError = '';
+      String rawFinishReason = '';
 
       if (engine.isDemoMode) {
         final trace = await _enqueueGeneration(
@@ -2105,6 +2594,7 @@ class PaiosLocalAiServer {
         rawText = res.text;
         rawTokenCount = res.tokenCount;
         rawError = res.error;
+        rawFinishReason = res.finishReason;
         _recordTokensPerSecFromMetrics(
           tokenCount: res.tokenCount,
           text: res.text,
@@ -2116,9 +2606,20 @@ class PaiosLocalAiServer {
       if (_isBackgroundBlockedError(rawError) ||
           (engine.isError && _isBackgroundBlockedError(rawText))) {
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.serviceUnavailable,
           _backgroundBlockedErrorPayload(),
+        );
+        return;
+      }
+
+      if (rawError.trim().isNotEmpty || rawFinishReason == 'error') {
+        final errMsg =
+            rawError.trim().isNotEmpty ? rawError.trim() : 'Generation failed';
+        await _sendJson(
+          request,
+          _httpStatusForGenerationError(errMsg),
+          _generationErrorPayload(errMsg),
         );
         return;
       }
@@ -2133,15 +2634,18 @@ class PaiosLocalAiServer {
           : (finalText.trim().isEmpty
               ? 0
               : finalText.trim().split(RegExp(r'\s+')).length);
-      final finishReason = (!stoppedResult.stopped &&
-              maxTokens != null &&
-              maxTokens > 0 &&
-              completionTokens >= maxTokens)
-          ? 'length'
-          : 'stop';
+      final finishReason = stoppedResult.stopped
+          ? 'stop'
+          : (rawFinishReason.trim().isNotEmpty
+              ? _normalizeOpenAiFinishReason(rawFinishReason)
+              : ((maxTokens != null &&
+                      maxTokens > 0 &&
+                      completionTokens >= maxTokens)
+                  ? 'length'
+                  : 'stop'));
 
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.ok,
         <String, dynamic>{
           'id': completionId,
@@ -2168,7 +2672,7 @@ class PaiosLocalAiServer {
 
     // SSE Streaming response for /v1/completions
     final response = request.response;
-    _applyCorsHeaders(response);
+    _applyCorsHeaders(request);
     response.statusCode = HttpStatus.ok;
     response.bufferOutput = false;
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
@@ -2176,7 +2680,32 @@ class PaiosLocalAiServer {
     response.headers.set('Connection', 'keep-alive');
     response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
+    bool streamCompletedNormally = false;
+    bool clientDisconnected = false;
+    bool isActiveForThisRequest = false;
+    unawaited(
+      response.done.then(
+        (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+        onError: (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+      ),
+    );
+
     void writeSseChunk(String textDelta, {String? finishReason}) {
+      if (clientDisconnected) return;
       final chunkObj = <String, dynamic>{
         'id': completionId,
         'object': 'text_completion',
@@ -2206,7 +2735,7 @@ class PaiosLocalAiServer {
 
     void handleIncomingText(String fullText) {
       try {
-        if (stopTriggered || fullText.isEmpty) return;
+        if (clientDisconnected || stopTriggered || fullText.isEmpty) return;
         final applied = _applyStopSequences(fullText, stopSeqs);
         if (applied.stopped) {
           stopTriggered = true;
@@ -2239,63 +2768,99 @@ class PaiosLocalAiServer {
     String finalRawText = '';
     int rawTokenCount = 0;
     String rawError = '';
-
-    if (engine.isDemoMode) {
-      final trace = await _enqueueGeneration(
-        () async {
-          final prepared = await _prepareSessionChat(
-            sessionId: defaultSessionId,
-            resetSession: true,
-          );
-          return await engine.runLocalServerTurn(
-            userPrompt: promptText,
-            sessionId: defaultSessionId,
-            chatKey: prepared.chatKey,
-            onEvent: (PaiosEvalEvent event) {
-              if (event.type == PaiosEvalEventType.chunk) {
-                final fullText = event.data['text']?.toString() ?? '';
-                if (fullText.isEmpty || _looksLikeInternalToolJson(fullText)) {
-                  return;
-                }
-                handleIncomingText(fullText);
-              }
-            },
-          );
-        },
-        endpoint: endpoint,
-        clientLabel: clientLabel,
-      );
-      finalRawText = trace.committedText;
-      rawTokenCount = trace.tokenCount;
-      rawError = trace.error ?? '';
-      _recordTokensPerSec(trace.tokensPerSec);
-      _emitStateChanged();
-    } else {
-      final sw = Stopwatch()..start();
-      final res = await _enqueueGeneration(
-        () => engine.runOpenAiPassthroughTurn(
-          systemPrompt: '',
-          prompt: promptText,
-          temperature: temperature,
-          maxTokens: maxTokens,
-          onText: handleIncomingText,
-        ),
-        endpoint: endpoint,
-        clientLabel: clientLabel,
-      );
-      sw.stop();
-      finalRawText = res.text;
-      rawTokenCount = res.tokenCount;
-      rawError = res.error;
-      _recordTokensPerSecFromMetrics(
-        tokenCount: res.tokenCount,
-        text: res.text,
-        elapsedMs: sw.elapsedMilliseconds,
-      );
-      _emitStateChanged();
-    }
+    String rawFinishReason = '';
 
     try {
+      if (engine.isDemoMode) {
+        final trace = await _enqueueGeneration(
+          () async {
+            if (clientDisconnected) {
+              return PaiosEvalTrace(
+                prompt: promptText,
+                sessionId: defaultSessionId,
+                chatKey: '',
+                modelVersion: '',
+                isDemoMode: true,
+                isNanoV4: engine.isNanoV4Active,
+              );
+            }
+            isActiveForThisRequest = true;
+            try {
+              final prepared = await _prepareSessionChat(
+                sessionId: defaultSessionId,
+                resetSession: true,
+              );
+              return await engine.runLocalServerTurn(
+                userPrompt: promptText,
+                sessionId: defaultSessionId,
+                chatKey: prepared.chatKey,
+                onEvent: (PaiosEvalEvent event) {
+                  if (clientDisconnected) return;
+                  if (event.type == PaiosEvalEventType.chunk) {
+                    final fullText = event.data['text']?.toString() ?? '';
+                    if (fullText.isEmpty ||
+                        _looksLikeInternalToolJson(fullText)) {
+                      return;
+                    }
+                    handleIncomingText(fullText);
+                  }
+                },
+              );
+            } finally {
+              isActiveForThisRequest = false;
+            }
+          },
+          endpoint: endpoint,
+          clientLabel: clientLabel,
+        );
+        finalRawText = trace.committedText;
+        rawTokenCount = trace.tokenCount;
+        rawError = trace.error ?? '';
+        _recordTokensPerSec(trace.tokensPerSec);
+        _emitStateChanged();
+      } else {
+        final sw = Stopwatch()..start();
+        final res = await _enqueueGeneration(
+          () async {
+            if (clientDisconnected) {
+              return (
+                text: '',
+                finishReason: 'stop',
+                tokenCount: 0,
+                error: '',
+              );
+            }
+            isActiveForThisRequest = true;
+            try {
+              return await engine.runOpenAiPassthroughTurn(
+                systemPrompt: '',
+                prompt: promptText,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                onText: handleIncomingText,
+              );
+            } finally {
+              isActiveForThisRequest = false;
+            }
+          },
+          endpoint: endpoint,
+          clientLabel: clientLabel,
+        );
+        sw.stop();
+        finalRawText = res.text;
+        rawTokenCount = res.tokenCount;
+        rawError = res.error;
+        rawFinishReason = res.finishReason;
+        _recordTokensPerSecFromMetrics(
+          tokenCount: res.tokenCount,
+          text: res.text,
+          elapsedMs: sw.elapsedMilliseconds,
+        );
+        _emitStateChanged();
+      }
+
+      if (clientDisconnected) return;
+
       if (_isBackgroundBlockedError(rawError) ||
           (engine.isError && _isBackgroundBlockedError(finalRawText))) {
         response.add(
@@ -2304,7 +2869,17 @@ class PaiosLocalAiServer {
           ),
         );
         response.add(utf8.encode('data: [DONE]\n\n'));
-        await response.close();
+        return;
+      }
+      if (rawError.trim().isNotEmpty || rawFinishReason == 'error') {
+        final errMsg =
+            rawError.trim().isNotEmpty ? rawError.trim() : 'Generation failed';
+        response.add(
+          utf8.encode(
+            'data: ${jsonEncode(_generationErrorPayload(errMsg))}\n\n',
+          ),
+        );
+        response.add(utf8.encode('data: [DONE]\n\n'));
         return;
       }
       final appliedFinal = _applyStopSequences(finalRawText, stopSeqs);
@@ -2325,16 +2900,34 @@ class PaiosLocalAiServer {
           : (finalText.trim().isEmpty
               ? 0
               : finalText.trim().split(RegExp(r'\s+')).length);
-      final finishReason = (!appliedFinal.stopped &&
-              maxTokens != null &&
-              maxTokens > 0 &&
-              completionTokens >= maxTokens)
-          ? 'length'
-          : 'stop';
+      final finishReason = appliedFinal.stopped
+          ? 'stop'
+          : (rawFinishReason.trim().isNotEmpty
+              ? _normalizeOpenAiFinishReason(rawFinishReason)
+              : ((maxTokens != null &&
+                      maxTokens > 0 &&
+                      completionTokens >= maxTokens)
+                  ? 'length'
+                  : 'stop'));
       writeSseChunk('', finishReason: finishReason);
       response.add(utf8.encode('data: [DONE]\n\n'));
-      await response.close();
-    } catch (_) {}
+    } catch (e) {
+      if (!clientDisconnected) {
+        try {
+          response.add(
+            utf8.encode(
+              'data: ${jsonEncode(_generationErrorPayload(e.toString()))}\n\n',
+            ),
+          );
+          response.add(utf8.encode('data: [DONE]\n\n'));
+        } catch (_) {}
+      }
+    } finally {
+      streamCompletedNormally = true;
+      try {
+        await response.close();
+      } catch (_) {}
+    }
   }
 
   Future<void> _handleEval(
@@ -2375,12 +2968,12 @@ class PaiosLocalAiServer {
       if (trace.error != null && trace.error!.isNotEmpty) {
         payload['error'] = trace.error;
       }
-      await _sendJson(request.response, HttpStatus.ok, payload);
+      await _sendJson(request, HttpStatus.ok, payload);
       return;
     }
 
     final response = request.response;
-    _applyCorsHeaders(response);
+    _applyCorsHeaders(request);
     response.statusCode = HttpStatus.ok;
     response.bufferOutput = false;
     response.headers.set('Content-Type', 'text/event-stream; charset=utf-8');
@@ -2388,33 +2981,75 @@ class PaiosLocalAiServer {
     response.headers.set('Connection', 'keep-alive');
     response.headers.set(HttpHeaders.contentEncodingHeader, 'identity');
 
+    bool streamCompletedNormally = false;
+    bool clientDisconnected = false;
+    bool isActiveForThisRequest = false;
+    unawaited(
+      response.done.then(
+        (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+        onError: (_) {
+          if (!streamCompletedNormally) {
+            clientDisconnected = true;
+            if (isActiveForThisRequest) {
+              unawaited(engine.cancelGeneration());
+            }
+          }
+        },
+      ),
+    );
+
     try {
       final trace = await _enqueueGeneration(
         () async {
-          final prepared = await _prepareSessionChat(
-            sessionId: sessionId,
-            resetSession: resetSession,
-          );
-          return await engine.runLocalServerTurn(
-            userPrompt: promptText,
-            sessionId: sessionId,
-            chatKey: prepared.chatKey,
-            onEvent: (PaiosEvalEvent event) {
-              try {
-                response.add(
-                  utf8.encode(
-                    'event: ${event.sseEventName}\ndata: ${jsonEncode(event.data)}\n\n',
-                  ),
-                );
-              } catch (_) {}
-            },
-          );
+          if (clientDisconnected) {
+            return PaiosEvalTrace(
+              prompt: promptText,
+              sessionId: sessionId,
+              chatKey: '',
+              modelVersion: '',
+              isDemoMode: engine.isDemoMode,
+              isNanoV4: engine.isNanoV4Active,
+            );
+          }
+          isActiveForThisRequest = true;
+          try {
+            final prepared = await _prepareSessionChat(
+              sessionId: sessionId,
+              resetSession: resetSession,
+            );
+            return await engine.runLocalServerTurn(
+              userPrompt: promptText,
+              sessionId: sessionId,
+              chatKey: prepared.chatKey,
+              onEvent: (PaiosEvalEvent event) {
+                try {
+                  if (clientDisconnected) return;
+                  response.add(
+                    utf8.encode(
+                      'event: ${event.sseEventName}\ndata: ${jsonEncode(event.data)}\n\n',
+                    ),
+                  );
+                } catch (_) {}
+              },
+            );
+          } finally {
+            isActiveForThisRequest = false;
+          }
         },
         endpoint: endpoint,
         clientLabel: clientLabel,
       );
       _recordTokensPerSec(trace.tokensPerSec);
       _emitStateChanged();
+
+      if (clientDisconnected) return;
 
       if (trace.error != null && trace.error!.isNotEmpty) {
         response.add(
@@ -2424,15 +3059,20 @@ class PaiosLocalAiServer {
         );
       }
       response.add(utf8.encode('data: [DONE]\n\n'));
-      await response.close();
     } catch (e) {
+      if (!clientDisconnected) {
+        try {
+          response.add(
+            utf8.encode(
+              'event: error\ndata: ${jsonEncode(<String, dynamic>{'error': e.toString()})}\n\n',
+            ),
+          );
+          response.add(utf8.encode('data: [DONE]\n\n'));
+        } catch (_) {}
+      }
+    } finally {
+      streamCompletedNormally = true;
       try {
-        response.add(
-          utf8.encode(
-            'event: error\ndata: ${jsonEncode(<String, dynamic>{'error': e.toString()})}\n\n',
-          ),
-        );
-        response.add(utf8.encode('data: [DONE]\n\n'));
         await response.close();
       } catch (_) {}
     }
@@ -2455,7 +3095,7 @@ class PaiosLocalAiServer {
         }
         engine.startNewChat();
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.ok,
           <String, dynamic>{
             'ok': true,
@@ -2468,7 +3108,7 @@ class PaiosLocalAiServer {
       case 'cancel':
         await engine.cancelGeneration();
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.ok,
           <String, dynamic>{'ok': true, 'action': 'cancel'},
         );
@@ -2478,7 +3118,7 @@ class PaiosLocalAiServer {
         final enabled = body['enabled'] == true;
         await engine.setDemoMode(enabled);
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.ok,
           <String, dynamic>{
             'ok': true,
@@ -2505,7 +3145,7 @@ class PaiosLocalAiServer {
           );
         }
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.ok,
           <String, dynamic>{
             'ok': true,
@@ -2519,7 +3159,7 @@ class PaiosLocalAiServer {
 
       default:
         await _sendJson(
-          request.response,
+          request,
           HttpStatus.badRequest,
           <String, dynamic>{
             'ok': false,
@@ -2573,7 +3213,7 @@ class PaiosLocalAiServer {
     });
 
     await _sendJson(
-      request.response,
+      request,
       HttpStatus.ok,
       <String, dynamic>{'chats': list},
     );
@@ -2598,7 +3238,7 @@ class PaiosLocalAiServer {
     final raw = engine.chatData.chats[chatId];
     if (raw is! Map) {
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.notFound,
         <String, dynamic>{
           'error': <String, dynamic>{
@@ -2633,7 +3273,7 @@ class PaiosLocalAiServer {
     metadata['history'] = responseHistory;
 
     await _sendJson(
-      request.response,
+      request,
       HttpStatus.ok,
       <String, dynamic>{'chat': metadata},
     );
@@ -2645,7 +3285,7 @@ class PaiosLocalAiServer {
     String rawIndex,
   ) async {
     Future<void> sendNotFound(String message) => _sendJson(
-          request.response,
+          request,
           HttpStatus.notFound,
           <String, dynamic>{
             'error': <String, dynamic>{
@@ -2694,11 +3334,32 @@ class PaiosLocalAiServer {
             : 'image/jpeg';
 
     final response = request.response;
-    _applyCorsHeaders(response);
+    _applyCorsHeaders(request);
     response.statusCode = HttpStatus.ok;
     response.headers.set(HttpHeaders.contentTypeHeader, contentType);
     await response.addStream(file.openRead());
     await response.close();
+  }
+
+  String _injectWebUiTokenIntoHtml(String html) {
+    final tokenMeta =
+        '<meta name="paios-token" content="$_apiToken">'
+        '<script>window.__PAIOS_TOKEN__=${jsonEncode(_apiToken)};</script>';
+    if (html.contains('</head>')) {
+      return html.replaceFirst('</head>', '$tokenMeta</head>');
+    }
+    if (html.contains('<head>')) {
+      return html.replaceFirst('<head>', '<head>$tokenMeta');
+    }
+    return '$tokenMeta$html';
+  }
+
+  void _attachWebUiSessionCookie(HttpResponse response) {
+    response.headers.add(
+      HttpHeaders.setCookieHeader,
+      'paios_token=$_apiToken; Path=/; SameSite=Strict',
+    );
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
   }
 
   static String _contentTypeForPath(String assetPath) {
@@ -2732,7 +3393,7 @@ class PaiosLocalAiServer {
         decodedPath.contains('..') ||
         request.uri.path.contains('..')) {
       await _sendJson(
-        request.response,
+        request,
         HttpStatus.badRequest,
         <String, dynamic>{
           'error': <String, dynamic>{
@@ -2754,39 +3415,46 @@ class PaiosLocalAiServer {
       final bytes =
           data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
       final response = request.response;
-      _applyCorsHeaders(response);
+      _applyCorsHeaders(request);
       response.statusCode = HttpStatus.ok;
       response.headers.set(
         HttpHeaders.contentTypeHeader,
         _contentTypeForPath(assetKey),
       );
-      response.add(bytes);
+      if (relPath == 'index.html') {
+        _attachWebUiSessionCookie(response);
+        final injected = _injectWebUiTokenIntoHtml(utf8.decode(bytes));
+        response.add(utf8.encode(injected));
+      } else {
+        response.add(bytes);
+      }
       await response.close();
       return true;
     } catch (_) {
       if (normalizedPath == '/' || normalizedPath == '/index.html') {
         final response = request.response;
-        _applyCorsHeaders(response);
+        _applyCorsHeaders(request);
         response.statusCode = HttpStatus.ok;
         response.headers.set(
           HttpHeaders.contentTypeHeader,
           'text/html; charset=utf-8',
         );
-        response.write(
-          '<!DOCTYPE html>'
-          '<html lang="en">'
-          '<head><meta charset="utf-8">'
-          '<meta name="viewport" content="width=device-width,initial-scale=1">'
-          '<title>PAIOS Local AI Server</title></head>'
-          '<body style="font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;">'
-          '<h1>PAIOS Local AI Server</h1>'
-          '<p>Server is running on port $port.</p>'
-          '<ul>'
-          '<li><a href="/health">/health</a></li>'
-          '<li><a href="/v1/models">/v1/models</a></li>'
-          '</ul>'
-          '</body></html>',
-        );
+        _attachWebUiSessionCookie(response);
+        final fallbackHtml =
+            '<!DOCTYPE html>'
+            '<html lang="en">'
+            '<head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>PAIOS Local AI Server</title></head>'
+            '<body style="font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;">'
+            '<h1>PAIOS Local AI Server</h1>'
+            '<p>Server is running on port $port.</p>'
+            '<ul>'
+            '<li><a href="/health">/health</a></li>'
+            '<li><a href="/v1/models">/v1/models</a></li>'
+            '</ul>'
+            '</body></html>';
+        response.write(_injectWebUiTokenIntoHtml(fallbackHtml));
         await response.close();
         return true;
       }

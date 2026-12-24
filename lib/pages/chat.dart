@@ -460,6 +460,7 @@ class ChatPageState extends State<ChatPage> {
     return Padding(
       padding: const EdgeInsets.only(left: 5),
       child: IconButton(
+        tooltip: engine.dict.value('back'),
         onPressed: () {
           _cleanupDraftOnExit(engine);
           if (engine.currentChat == "testing") {
@@ -468,9 +469,13 @@ class ChatPageState extends State<ChatPage> {
           if (widget.onClose != null) {
             widget.onClose!();
           } else {
-            engine.currentChat = "0";
-            engine.context.clear();
-            engine.contextSize = 0;
+            if (!engine.isLoading &&
+                !engine.isGenerating &&
+                !engine.isContinuing) {
+              engine.currentChat = "0";
+              engine.context.clear();
+              engine.contextSize = 0;
+            }
             Navigator.pop(context);
           }
         },
@@ -1318,10 +1323,7 @@ class ChatPageState extends State<ChatPage> {
                                           const Duration(milliseconds: 500),
                                         );
                                       },
-                                readOnly: !isCurrentRoute ||
-                                    aiCoreUnavailable ||
-                                    engine.isLoading ||
-                                    engine.isContinuing,
+                                readOnly: !isCurrentRoute || aiCoreUnavailable,
                                 decoration: InputDecoration(
                                   isDense: true,
                                   prefixIcon: IconButton(
@@ -1606,6 +1608,16 @@ class ChatPageState extends State<ChatPage> {
         if (!didPop || !mounted) return;
         final engine = readChatController(context);
         _cleanupDraftOnExit(engine);
+        if (engine.currentChat == "testing") {
+          engine.chats.remove("testing");
+        }
+        if (!engine.isLoading &&
+            !engine.isGenerating &&
+            !engine.isContinuing) {
+          engine.currentChat = "0";
+          engine.context.clear();
+          engine.contextSize = 0;
+        }
       },
       child: pageContent,
     );

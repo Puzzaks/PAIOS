@@ -174,31 +174,47 @@ class LogsPageState extends State<LogsPage> {
                 await engine.setDemoMode(val);
               },
             ),
-            if (engine.isDemoMode || !_isAndroid || !engine.isAiCoreAvailable)
+            if (engine.isDemoMode)
               CardContents.tapIcon(
-                title: _dictOrFallback(
-                  engine,
-                  "demo_mode_reset",
-                  "Reset Demo Chats",
-                ),
-                subtitle: _dictOrFallback(
-                  engine,
-                  "demo_mode_reset_desc",
-                  "Restore pre-populated showcase conversations (pinned, tool call, markdown report, archived).",
-                ),
+                title: engine.dict.value("demo_mode_reset"),
+                subtitle: engine.dict.value("demo_mode_reset_desc"),
                 icon: Icons.restore_rounded,
                 colorBG: colorScheme.tertiaryContainer,
                 color: colorScheme.onTertiaryContainer,
                 action: () async {
                   HapticFeedback.lightImpact();
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      title: Text(
+                        engine.dict.value("demo_mode_reset_confirm_title"),
+                      ),
+                      content: Text(
+                        engine.dict.value("demo_mode_reset_confirm_desc"),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(false),
+                          child: Text(engine.dict.value("cancel")),
+                        ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: colorScheme.error,
+                            foregroundColor: colorScheme.onError,
+                          ),
+                          onPressed: () => Navigator.of(dialogContext).pop(true),
+                          child: Text(
+                            engine.dict.value("demo_mode_reset_confirm_action"),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed != true || !context.mounted) return;
                   await engine.resetDemoChats();
                   if (!context.mounted) return;
                   await showAppToast(
-                    _dictOrFallback(
-                      engine,
-                      "demo_chats_restored",
-                      "Demo conversations restored",
-                    ),
+                    engine.dict.value("demo_chats_restored"),
                     context: context,
                   );
                 },

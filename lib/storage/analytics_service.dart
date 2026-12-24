@@ -6,10 +6,16 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 class AnalyticsService {
-  bool analyticsEnabled = true;
+  bool analyticsEnabled = false;
   bool analyticsDone = false;
+  bool _initializedFromHive = false;
+  bool _errorHandlersWired = false;
+  FlutterExceptionHandler? _previousFlutterErrorHandler;
+  bool Function(Object, StackTrace)? _previousPlatformErrorHandler;
   List<Map> logs = [];
   final VoidCallback notifyEngine;
+
+  bool get initializedFromHive => _initializedFromHive;
 
   /// Optional test hook invoked instead of `FirebaseAnalytics.instance.logEvent`
   /// when provided. Kept null in production.
@@ -58,24 +64,43 @@ class AnalyticsService {
     return cleaned.length > 64 ? cleaned.substring(0, 64) : cleaned;
   }
 
-  Future<void> startAnalytics() async {
-    try {
-      if (Hive.isBoxOpen('paios_storage')) {
-        final box = Hive.box('paios_storage');
-        await box.put("analytics", true);
-      }
-    } catch (_) {}
-    analyticsEnabled = true;
-
+  Future<void> _enableFirebaseCollection() async {
     try {
       if (Firebase.apps.isNotEmpty) {
-        FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterError;
+        if (!_errorHandlersWired) {
+          _previousFlutterErrorHandler = FlutterError.onError;
+          _previousPlatformErrorHandler = PlatformDispatcher.instance.onError;
+          _errorHandlersWired = true;
+        }
+        FlutterError.onError = (FlutterErrorDetails details) {
+          if (analyticsEnabled && Firebase.apps.isNotEmpty) {
+            FirebaseCrashlytics.instance.recordFlutterError(details);
+          } else {
+            _previousFlutterErrorHandler?.call(details);
+          }
+        };
+        PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+          if (analyticsEnabled && Firebase.apps.isNotEmpty) {
+            unawaited(
+              FirebaseCrashlytics.instance.recordError(
+                error,
+                stack,
+                fatal: true,
+              ),
+            );
+            return true;
+          }
+          return _previousPlatformErrorHandler?.call(error, stack) ?? false;
+        };
         await Future.wait([
           FirebaseAnalytics.instance
               .setAnalyticsCollectionEnabled(true)
               .timeout(const Duration(seconds: 2)),
           FirebaseAnalytics.instance
-              .setConsent()
+              .setConsent(analyticsStorageConsentGranted: true)
+              .timeout(const Duration(seconds: 2)),
+          FirebaseCrashlytics.instance
+              .setCrashlyticsCollectionEnabled(true)
               .timeout(const Duration(seconds: 2)),
           Firebase.app()
               .setAutomaticDataCollectionEnabled(true)
@@ -91,24 +116,26 @@ class AnalyticsService {
         print("Analytics init failed or timed out: $e");
       }
     }
-
-    unawaited(log("application", "info", "Enabling analytics"));
   }
 
-  Future<void> stopAnalytics() async {
-    try {
-      if (Hive.isBoxOpen('paios_storage')) {
-        final box = Hive.box('paios_storage');
-        await box.put("analytics", false);
-      }
-    } catch (_) {}
-    analyticsEnabled = false;
-
+  Future<void> _disableFirebaseCollection() async {
+    analyticsDone = false;
+    if (_errorHandlersWired) {
+      FlutterError.onError = _previousFlutterErrorHandler;
+      PlatformDispatcher.instance.onError = _previousPlatformErrorHandler;
+      _errorHandlersWired = false;
+    }
     try {
       if (Firebase.apps.isNotEmpty) {
         await Future.wait([
           FirebaseAnalytics.instance
               .setAnalyticsCollectionEnabled(false)
+              .timeout(const Duration(seconds: 2)),
+          FirebaseAnalytics.instance
+              .setConsent(analyticsStorageConsentGranted: false)
+              .timeout(const Duration(seconds: 2)),
+          FirebaseCrashlytics.instance
+              .setCrashlyticsCollectionEnabled(false)
               .timeout(const Duration(seconds: 2)),
           Firebase.app()
               .setAutomaticDataCollectionEnabled(false)
@@ -119,8 +146,52 @@ class AnalyticsService {
         ]);
       }
     } catch (_) {}
+  }
+
+  Future<void> startAnalytics({bool persistPreference = true}) async {
+    if (persistPreference) {
+      try {
+        if (Hive.isBoxOpen('paios_storage')) {
+          final box = Hive.box('paios_storage');
+          await box.put("analytics", true);
+        }
+      } catch (_) {}
+    }
+    analyticsEnabled = true;
+
+    await _enableFirebaseCollection();
+
+    unawaited(log("application", "info", "Enabling analytics"));
+  }
+
+  Future<void> stopAnalytics({bool persistPreference = true}) async {
+    if (persistPreference) {
+      try {
+        if (Hive.isBoxOpen('paios_storage')) {
+          final box = Hive.box('paios_storage');
+          await box.put("analytics", false);
+        }
+      } catch (_) {}
+    }
+    analyticsEnabled = false;
+
+    await _disableFirebaseCollection();
 
     unawaited(log("application", "info", "Disabling analytics"));
+  }
+
+  /// Reconciles Firebase Analytics/Crashlytics collection state once
+  /// `Firebase.initializeApp()` completes, without ever overwriting the
+  /// persisted Hive `"analytics"` consent preference.
+  Future<void> syncCollectionWithFirebase() async {
+    if (Firebase.apps.isEmpty) return;
+    if (_initializedFromHive && analyticsEnabled) {
+      if (!analyticsDone) {
+        await _enableFirebaseCollection();
+      }
+    } else {
+      await _disableFirebaseCollection();
+    }
   }
 
   Future<void> _dispatchRemoteEvent(
@@ -274,15 +345,24 @@ class AnalyticsService {
   }
 
   Future<void> initFromHive() async {
-    if (!Hive.isBoxOpen('paios_storage')) return;
+    if (!Hive.isBoxOpen('paios_storage')) {
+      analyticsEnabled = false;
+      _initializedFromHive = true;
+      await _disableFirebaseCollection();
+      return;
+    }
     final box = Hive.box('paios_storage');
+    _initializedFromHive = true;
     if (box.containsKey("analytics")) {
-      analyticsEnabled = box.get("analytics", defaultValue: true);
+      analyticsEnabled = box.get("analytics", defaultValue: false) == true;
       if (analyticsEnabled) {
-        await startAnalytics();
+        await startAnalytics(persistPreference: false);
+      } else {
+        await stopAnalytics(persistPreference: false);
       }
     } else {
-      await startAnalytics();
+      analyticsEnabled = false;
+      await _disableFirebaseCollection();
     }
   }
 }

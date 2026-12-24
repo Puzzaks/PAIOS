@@ -9,6 +9,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
@@ -96,17 +98,35 @@ class FlutterLocalAiPlugin(
         @androidx.annotation.Keep
         @JvmStatic
         fun deliverAssistantChat(messagesJson: String, unarchived: Boolean = true) {
+            // Always persist pending payload until Dart explicitly receives it (either via
+            // onAssistantChatReceived acknowledgement or getInitialAssistantChat) so cold-start
+            // intents arriving before Dart registers its MethodCallHandler are never lost.
+            pendingAssistantChatPayload = messagesJson
+            pendingAssistantChatUnarchived = unarchived
             val plugin = pluginInstanceRef?.get()
-            if (plugin != null) {
+            if (plugin != null && plugin.isMethodChannelReady()) {
                 plugin.coroutineScope.launch(Dispatchers.Main) {
+                    if (pendingAssistantChatPayload != messagesJson) return@launch
                     plugin.methodChannel.invokeMethod(
                         "onAssistantChatReceived",
-                        mapOf("messages" to messagesJson, "unarchived" to unarchived)
+                        mapOf("messages" to messagesJson, "unarchived" to unarchived),
+                        object : Result {
+                            override fun success(result: Any?) {
+                                if (pendingAssistantChatPayload == messagesJson) {
+                                    pendingAssistantChatPayload = null
+                                }
+                            }
+
+                            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                                // Keep pendingAssistantChatPayload for getInitialAssistantChat().
+                            }
+
+                            override fun notImplemented() {
+                                // Dart MethodCallHandler not registered yet (cold start); keep pending.
+                            }
+                        }
                     )
                 }
-            } else {
-                pendingAssistantChatPayload = messagesJson
-                pendingAssistantChatUnarchived = unarchived
             }
         }
 
@@ -148,7 +168,10 @@ class FlutterLocalAiPlugin(
     @Volatile
     private var instructions: String? = null
     private val coroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var activeStreamJob: Job? = null
+    @Volatile
+    private var activeStreamSink: EventChannel.EventSink? = null
     private val variantDownloadJobs = ConcurrentHashMap<String, Job>()
     private val variantDownloadOutcomes = ConcurrentHashMap<String, VariantDownloadOutcome>()
     private val downloadJobsLock = Any()
@@ -826,6 +849,10 @@ class FlutterLocalAiPlugin(
                 dispose()
                 result.success(null)
             }
+            "cancelGeneration" -> {
+                cancelActiveStream(emitTerminalEvent = true)
+                result.success(true)
+            }
             "isDefaultAssistant" -> {
                 try {
                     val setting = Settings.Secure.getString(context.contentResolver, "voice_interaction_service")
@@ -1075,8 +1102,13 @@ class FlutterLocalAiPlugin(
         imageBase64: String?,
         downsample: Boolean
     ): Bitmap? {
-        try {
-            return when {
+        val hasImageInput = !imagePath.isNullOrBlank() ||
+            (imageBytes != null && imageBytes.isNotEmpty()) ||
+            !imageBase64.isNullOrBlank()
+        if (!hasImageInput) return null
+
+        val decodedBitmap = try {
+            when {
                 !imagePath.isNullOrBlank() -> {
                     if (imagePath.startsWith("content://") || imagePath.startsWith("file://")) {
                         val parsedUri = Uri.parse(imagePath)
@@ -1094,7 +1126,7 @@ class FlutterLocalAiPlugin(
                                 downsample = downsample
                             )
                         } else {
-                            null
+                            throw IllegalArgumentException("Attached image file not found")
                         }
                     }
                 }
@@ -1116,10 +1148,20 @@ class FlutterLocalAiPlugin(
                 }
                 else -> null
             }
-        } catch (e: Exception) {
-            Log.e("FlutterLocalAi", "Error decoding bitmap for vision inference: ${e.message}", e)
-            return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e("FlutterLocalAi", "Error decoding bitmap for vision inference: ${t.javaClass.simpleName} - ${t.message}", t)
+            val reason = if (t is OutOfMemoryError) {
+                "out of memory while decoding image"
+            } else {
+                t.message ?: t.javaClass.simpleName
+            }
+            throw IllegalArgumentException("Failed to decode attached image: $reason", t)
         }
+
+        return decodedBitmap
+            ?: throw IllegalArgumentException("Failed to decode attached image: unsupported or corrupted image data")
     }
 
     private fun buildDirectAiCoreSettingsIntent(): Intent =
@@ -1368,6 +1410,38 @@ class FlutterLocalAiPlugin(
         }
     }
 
+    private fun emitCancelledAndClose(sink: EventChannel.EventSink) {
+        val emit = Runnable {
+            runCatching {
+                sink.success(
+                    mapOf(
+                        "status" to "Done",
+                        "response" to null,
+                        "error" to null,
+                        "reason" to "CANCELLED"
+                    )
+                )
+            }
+            runCatching { sink.endOfStream() }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            emit.run()
+        } else {
+            mainHandler.post(emit)
+        }
+    }
+
+    private fun cancelActiveStream(emitTerminalEvent: Boolean = true) {
+        val previousSink = activeStreamSink
+        activeStreamSink = null
+        val previousJob = activeStreamJob
+        activeStreamJob = null
+        previousJob?.cancel()
+        if (emitTerminalEvent && previousSink != null) {
+            emitCancelledAndClose(previousSink)
+        }
+    }
+
     private fun handleGenerateText(payload: Map<*, *>, events: EventChannel.EventSink) {
         val prompt = payload["prompt"] as? String
         if (prompt == null) {
@@ -1392,7 +1466,8 @@ class FlutterLocalAiPlugin(
         val topKValue = (payload["topK"] as? Number)?.toInt() ?: (configMap?.get("topK") as? Number)?.toInt()
         val seedValue = (payload["seed"] as? Number)?.toInt() ?: (configMap?.get("seed") as? Number)?.toInt()
 
-        activeStreamJob?.cancel()
+        cancelActiveStream(emitTerminalEvent = true)
+        activeStreamSink = events
         activeStreamJob = coroutineScope.launch {
             try {
                 withContext(Dispatchers.Main) {
@@ -1416,6 +1491,7 @@ class FlutterLocalAiPlugin(
                 )
                 withContext(Dispatchers.Main) {
                     if (isActive) {
+                        if (activeStreamSink === events) activeStreamSink = null
                         events.success(
                             mapOf(
                                 "status" to "Done",
@@ -1428,9 +1504,14 @@ class FlutterLocalAiPlugin(
                     }
                 }
             } catch (e: CancellationException) {
+                if (activeStreamSink === events) {
+                    activeStreamSink = null
+                    emitCancelledAndClose(events)
+                }
                 throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
+                    if (activeStreamSink === events) activeStreamSink = null
                     events.success(mapOf("status" to "Error", "response" to null, "error" to e.message))
                     events.endOfStream()
                 }
@@ -1462,7 +1543,8 @@ class FlutterLocalAiPlugin(
         val topKValue = (payload["topK"] as? Number)?.toInt() ?: (configMap?.get("topK") as? Number)?.toInt()
         val seedValue = (payload["seed"] as? Number)?.toInt() ?: (configMap?.get("seed") as? Number)?.toInt()
 
-        activeStreamJob?.cancel()
+        cancelActiveStream(emitTerminalEvent = true)
+        activeStreamSink = events
         var lastFinishReason: String? = null
         var finalDoneResponse: Map<String, Any>? = null
         var streamFailed = false
@@ -1512,6 +1594,7 @@ class FlutterLocalAiPlugin(
                         if (e is CancellationException) throw e
                         streamFailed = true
                         withContext(Dispatchers.Main) {
+                            if (activeStreamSink === events) activeStreamSink = null
                             events.success(mapOf("status" to "Error", "response" to null, "error" to e.message))
                             events.endOfStream()
                         }
@@ -1519,6 +1602,7 @@ class FlutterLocalAiPlugin(
                     .onCompletion { cause ->
                         if (cause == null && !streamFailed && isActive) {
                             withContext(Dispatchers.Main) {
+                                if (activeStreamSink === events) activeStreamSink = null
                                 events.success(
                                     mapOf(
                                         "status" to "Done",
@@ -1533,10 +1617,15 @@ class FlutterLocalAiPlugin(
                     }
                     .collect { }
             } catch (e: CancellationException) {
+                if (activeStreamSink === events) {
+                    activeStreamSink = null
+                    emitCancelledAndClose(events)
+                }
                 throw e
             } catch (e: Exception) {
                 if (!streamFailed) {
                     withContext(Dispatchers.Main) {
+                        if (activeStreamSink === events) activeStreamSink = null
                         events.success(mapOf("status" to "Error", "response" to null, "error" to e.message))
                         events.endOfStream()
                     }
@@ -1550,8 +1639,7 @@ class FlutterLocalAiPlugin(
     }
 
     override fun onCancel(arguments: Any?) {
-        activeStreamJob?.cancel()
-        activeStreamJob = null
+        cancelActiveStream(emitTerminalEvent = false)
     }
 
     private suspend fun initAiCore(
@@ -2088,8 +2176,7 @@ class FlutterLocalAiPlugin(
     }
 
     private fun dispose() {
-        activeStreamJob?.cancel()
-        activeStreamJob = null
+        cancelActiveStream(emitTerminalEvent = true)
         variantDownloadJobs.values.forEach { it.cancel() }
         variantDownloadJobs.clear()
         variantDownloadOutcomes.clear()

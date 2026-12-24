@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -31,6 +29,7 @@ class ChatSettingsPage extends StatefulWidget {
 
 class ChatSettingsPageState extends State<ChatSettingsPage> {
   List recentTitles = [];
+  bool _isRegeneratingTitle = false;
 
   @override
   void initState() {
@@ -92,7 +91,7 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                       ),
                     if (activeChatId != "0")
                       cards.cardGroup([
-                        if (!engine.isLoading)
+                        if (!_isRegeneratingTitle)
                           CardContents.doubleTap(
                             title: (() {
                               final raw =
@@ -245,46 +244,30 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                             },
                             icon: Icons.auto_awesome_rounded,
                             secondAction: () async {
-                              String newTitle =
-                                  engine.dict.value("generating_title");
+                              if (_isRegeneratingTitle) return;
                               setState(() {
-                                engine.isLoading = true;
+                                _isRegeneratingTitle = true;
                               });
-                              if (!recentTitles.contains(
-                                engine.chats[activeChatId]?["name"],
-                              )) {
-                                recentTitles
-                                    .add(engine.chats[activeChatId]?["name"]);
+                              final prevName =
+                                  engine.chats[activeChatId]?["name"]?.toString();
+                              if (prevName != null &&
+                                  prevName.isNotEmpty &&
+                                  prevName != "Still loading" &&
+                                  !recentTitles.contains(prevName)) {
+                                recentTitles.add(prevName);
                               }
-                              String composeConversation = "";
-                              if (jsonDecode(
-                                    engine.chats[activeChatId]?["history"],
-                                  ).length >
-                                  2) {
-                                for (var line in jsonDecode(
-                                  engine.chats[activeChatId]?["history"],
-                                )) {
-                                  composeConversation =
-                                      "$composeConversation\n - ${line["message"]}";
+                              try {
+                                await engine.regenerateChatTitle(activeChatId);
+                              } finally {
+                                if (mounted) {
+                                  setState(() {
+                                    _isRegeneratingTitle = false;
+                                  });
                                 }
-                              } else {
-                                composeConversation = jsonDecode(
-                                  engine.chats[activeChatId]?["history"],
-                                )[0]["message"];
                               }
-                              await engine
-                                  .generateChatTitle(composeConversation)
-                                  .then((output) {
-                                newTitle = output;
-                              });
-                              if (!mounted) return;
-                              setState(() {
-                                engine.chats[activeChatId]?["name"] = newTitle;
-                                engine.isLoading = false;
-                              });
                             },
                           ),
-                        if (engine.isLoading)
+                        if (_isRegeneratingTitle)
                           CardContents.progress(
                             title: engine.dict.value("generating_title"),
                             subtitle: "",

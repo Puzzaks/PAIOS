@@ -21,7 +21,7 @@
  - [x] **AICore controls** `1.2.0`, `1.8.0`, `1.8.3`, `1.8.8`, `1.8.9`
     - Shipped Stable (`gemini-nano-v3`) & Preview/Beta (`gemini-nano-v4-full` / `fast`) switching, unified Multi-Model Manager & parallel background downloader, live capability badges, ML Kit GenAI `1.0.0-beta5` (`warmup()`, `PromptPrefix` caching, native multi-image `Content` `ImagePart`s, `countTokens`/`getTokenLimit`, `FunctionCall` streaming, `topK`/`seed`, non-deprecated `getAvailableFeatures()`), accurate `GenAiException.ErrorCode` classification (`BUSY (9)` vs `AICORE_INCOMPATIBLE (-101)` / `FEATURE_NOT_FOUND (606)`), and auto-continuation with mid-clause/contraction `STOP` cutoff rescue
  - [x] **Documentation in-app & 3-Tier SWR Multi-Page Explorer** `1.5.3`, `1.5.4`, `1.5.5`
-    - In-app Google ML Kit GenAI & AICore 23-page comprehensive offline & SWR documentation hub (`DocExplorerPage`), authentic Google developer specifications (`com.google.mlkit:genai-prompt:1.0.0-beta4`), live Google DevSite HTML-to-Markdown SWR synchronization engine with fallback fetching, canonical Google developer URL routing, cross-page term-frequency search engine, and `query_aicore_documentation` on-device RAG mesh tool
+    - In-app Google ML Kit GenAI & AICore 23-page comprehensive offline & SWR documentation hub (`DocExplorerPage`), authentic Google developer specifications (`com.google.mlkit:genai-prompt:1.0.0-beta5`), live Google DevSite `.md.txt` SWR synchronization engine with fallback fetching, canonical Google developer URL routing, cross-page term-frequency search engine, and `query_aicore_documentation` on-device RAG mesh tool
  - [x] **Dual-Branch Onboarding & SWR Remote Slides** `1.5.0`
     - PTK-style Material 3 onboarding wizard with animated pill indicators, device hardware validation, SWR remote slides from GitHub, assistant setup, and troubleshooting dashboard
  - [ ] **Contributions and open-source licenses**
@@ -41,7 +41,7 @@
     - Polishing and fixing issues, supporting users and optimisations
 
 
-## Phase 2 `AI Core - Improved` 15/18
+## Phase 2 `AI Core - Improved` 20/24
  - [x] **Agentism** `1.2.0`
     - Add agentic and RAG capabilities to the model with tool use loops, tool usage protocol
  - [ ] **Context expansion**
@@ -57,7 +57,7 @@
  - [x] **Assistant Overlay Expansion, Mesh Tool Loop & Synthesis Recovery** `1.5.4`
     - Full-screen fill drag physics, autonomous mesh tool execution and synthesis loop, bubble UX polish, Chat ID "0" persistence race resolution, and onboarding & settings refinements.
  - [x] **Modular Extensions & Built-in/Online Tools** `1.5.7`, `1.7.0`, `1.8.6`
-    - Dedicated Extensions Settings (`Allow all new extensions`, per-app & per-module toggles, live schema inspector), 6-turn tool chaining, built-in offline modules (**AICore Docs**, **Device & Battery**), opt-in online modules (**Wikipedia**, **DuckDuckGo**, **Open-Meteo Weather**), and synchronized `toolRegistry` filtering.
+    - Dedicated Extensions Settings (`Allow all new extensions`, per-app & per-module toggles, live schema inspector), 6-turn tool chaining, built-in offline modules (**AICore Docs**, **Device & Battery**), opt-in online modules (**Wikipedia**, **self-hosted SearXNG Web Search**, **Open-Meteo Weather**), and synchronized `toolRegistry` filtering.
  - [x] **Nano v4, Thinking Mode & Multi-Model Downloader** `1.8.0`, `1.8.3`
     - `Stable` (`gemini-nano-v3`) & `Preview` (`gemini-nano-v4-full` / `fast`) model switcher, live capability badges, collapsible streaming `ChatThoughtsBlock`, and decoupled parallel background downloader with speed (`B/s`–`GB/s`) & remaining-bytes progress.
  - [x] **Overlay Camera & On-Demand `inspect_screen` (3-Turn TTL)** `1.6.0`, `1.8.5`, `1.8.6`
@@ -86,6 +86,10 @@
     - Kept the subtle Cloud Gemini sparkle icon hidden by default under AI messages and revealed it on message tap (alongside timestamps); still evaluating whether the TTS voiceover button should follow suit.
  - [x] **Web UI: Fix "I know a guy…" Cloud Gemini Handoff & Split-Pane SnackBars** `1.10.1`
     - Preserved browser user-gesture launch, added a selectable copy dialog fallback for non-HTTPS LAN HTTP origins, and isolated split-pane `ScaffoldMessenger` instances.
+ - [x] **Nano v4 Thinking/CoT Controls, Copy/Share, Perf Stats, Blank Prompt & Self-Hosted F-Droid Repo** `1.10.2`
+    - Re-exposed Nano v4 **Thinking mode** and **Show live thoughts** toggles, added one-tap Copy/Share response & conversation export, opt-in TTFT/tok/s performance stats, built-in **Blank (No System Prompt)** mode, flavor-aware extension store links, and launched the self-hosted F-Droid repository (`https://puzzaks.github.io/fdroid/`).
+ - [x] **Privacy, Backup, Local Server & Inter-App Security Hardening + Full Docs Audit** `1.10.3`
+    - Enforced strict opt-in defaults for telemetry/online sync, added `PaiosBackupAgent` + `data_extraction_rules.xml` excluding MCP secrets, hardened Local AI Server with Bearer Token auth & loopback/same-origin CORS, added `MeshOverlayActivity` signing-certificate verification, and audited all user-facing docs & localizations.
 
 ## Phase 3 `Model-agnosticizm` 1/4
  - [ ] **Custom models**

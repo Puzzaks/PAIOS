@@ -77,6 +77,12 @@ import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +100,6 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -125,6 +130,11 @@ class MeshOverlayActivity : Activity() {
         private const val SCREEN_CONTEXT_TTL_TURNS = PaiosModelHelper.SCREEN_CONTEXT_TTL_TURNS
         private const val MAX_EXTERNAL_TOOL_SCHEMA_CHARS = 3500
         private const val MESH_TOOL_QUERY_TIMEOUT_MS = 1500L
+        private const val MESH_TOOL_CALL_TIMEOUT_MS = 8000L
+
+        private val meshBinderExecutor: ExecutorService = Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "PaiosMeshBinder").apply { isDaemon = true }
+        }
 
         // =========================================================================
         // GEOMETRY & LAYOUT CONSTANTS (COLORS DERIVED DYNAMICALLY VIA THEMEPALETTE)
@@ -345,6 +355,7 @@ class MeshOverlayActivity : Activity() {
 
     private val activityScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var activeStreamJob: Job? = null
+    private var toolSynthesisJob: Job? = null
     private var visualSummaryJob: Job? = null
     @Volatile
     private var cachedResolvedClient: PaiosModelHelper.ResolvedModelClient? = null
@@ -1053,8 +1064,16 @@ class MeshOverlayActivity : Activity() {
     private fun handleIncomingIntent(launchIntent: Intent) {
         teardownOverlaySpeech()
         activeStreamJob?.cancel()
+        toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
         overlayTurnSequence++
+
+        // Archive any non-empty interactive session before clearing so repeated launches
+        // do not silently wipe conversation history.
+        if (isInteractiveMode && sessionMessages.isNotEmpty() && !skipPendingArchiveOnDismiss) {
+            archivePendingSessionMessagesIfNeeded()
+        }
+
         isDismissing = false
         skipPendingArchiveOnDismiss = false
         userSwitchedToTextMode = false
@@ -1458,7 +1477,13 @@ class MeshOverlayActivity : Activity() {
 
                 try {
                     val uri = Uri.parse("content://$authority")
-                    val toolsBundle = contentResolver.call(uri, "query_tools", null, null)
+                    val toolsBundle = callContentProviderWithTimeout(
+                        uri = uri,
+                        method = "query_tools",
+                        arg = null,
+                        extras = null,
+                        timeoutMs = MESH_TOOL_QUERY_TIMEOUT_MS
+                    )
                     val toolsJsonStr = toolsBundle?.getString("response") ?: return@launch
                     val toolsArr = JSONArray(toolsJsonStr)
                     for (i in 0 until toolsArr.length()) {
@@ -1478,7 +1503,13 @@ class MeshOverlayActivity : Activity() {
                                 put("params", JSONObject())
                             }.toString()
                             val extras = Bundle().apply { putString("payload", callPayload) }
-                            val resBundle = contentResolver.call(uri, "call_tool", callPayload, extras)
+                            val resBundle = callContentProviderWithTimeout(
+                                uri = uri,
+                                method = "call_tool",
+                                arg = callPayload,
+                                extras = extras,
+                                timeoutMs = MESH_TOOL_CALL_TIMEOUT_MS
+                            )
                             val resStr = resBundle?.getString("response")
                             if (!resStr.isNullOrBlank() && !resStr.contains("HEADLESS_OVERLAY_REQUIRED")) {
                                 val parsed = JSONObject(resStr)
@@ -1557,20 +1588,79 @@ class MeshOverlayActivity : Activity() {
     }
 
     /**
+     * Checks whether a filesystem path targets PAIOS's private app storage or chat image directories.
+     */
+    private fun isPrivateAppStoragePath(rawPath: String): Boolean {
+        val normalized = try {
+            File(rawPath).canonicalPath
+        } catch (_: Exception) {
+            rawPath
+        }.replace('\\', '/')
+        val lower = normalized.lowercase(Locale.ROOT)
+        val pkgLower = packageName.lowercase(Locale.ROOT)
+        val privateRoots = listOfNotNull(
+            runCatching { filesDir.canonicalPath }.getOrNull(),
+            runCatching { cacheDir.canonicalPath }.getOrNull(),
+            runCatching { applicationInfo.dataDir }.getOrNull(),
+            "/data/data/$packageName",
+            "/data/user/0/$packageName"
+        ).map { it.replace('\\', '/').lowercase(Locale.ROOT) }
+        if (privateRoots.any { root -> lower == root || lower.startsWith("$root/") }) {
+            return true
+        }
+        if (lower.startsWith("/data/data/") || lower.startsWith("/data/user/")) {
+            return true
+        }
+        return lower.contains("/$pkgLower/") || lower.contains("/chat_images")
+    }
+
+    /**
+     * Checks whether an internal camera photo file is strictly inside PAIOS's own cache directory.
+     */
+    private fun isOwnedInternalCacheFile(rawPath: String): Boolean {
+        return try {
+            val fileCanonical = File(rawPath).canonicalPath
+            val cacheCanonical = cacheDir.canonicalPath
+            fileCanonical.startsWith("$cacheCanonical${File.separator}")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Decodes a Bitmap from [imageUriStr] or [imageBase64] with EXIF orientation correction
      * and optionally downsamples so the longest edge is at most [MAX_DOWNSAMPLE_DIMENSION] (768px).
+     *
+     * Security: External/intent URIs are strictly restricted to `content://` URIs outside PAIOS's
+     * own private storage/FileProvider to prevent confused-deputy local file reads. Bare filesystem
+     * paths are only permitted when [allowInternalFile] is explicitly `true` for PAIOS-owned camera
+     * cache files.
      */
     private fun decodeVisualBitmap(
         imageBase64: String?,
         imageUriStr: String?,
-        downsample: Boolean
+        downsample: Boolean,
+        allowInternalFile: Boolean = false
     ): Bitmap? {
         try {
             var exif: ExifInterface? = null
             val rawBitmap: Bitmap = when {
                 !imageUriStr.isNullOrBlank() -> {
-                    if (imageUriStr.startsWith("content://") || imageUriStr.startsWith("file://")) {
-                        val parsedUri = Uri.parse(imageUriStr)
+                    val trimmedUri = imageUriStr.trim()
+                    val parsedUri = Uri.parse(trimmedUri)
+                    val scheme = parsedUri.scheme?.lowercase(Locale.ROOT)
+                    if (scheme == "content") {
+                        val authority = parsedUri.authority?.lowercase(Locale.ROOT).orEmpty()
+                        val selfPkgLower = packageName.lowercase(Locale.ROOT)
+                        val uriPath = parsedUri.path?.lowercase(Locale.ROOT).orEmpty()
+                        if (authority.isEmpty() ||
+                            authority == selfPkgLower ||
+                            authority.startsWith("$selfPkgLower.") ||
+                            (uriPath.contains("chat_images") && authority.contains(selfPkgLower))
+                        ) {
+                            Log.w(TAG, "Blocked content URI targeting PAIOS private authority: $authority")
+                            return null
+                        }
                         exif = try {
                             contentResolver.openInputStream(parsedUri)?.use { ExifInterface(it) }
                         } catch (_: Exception) {
@@ -1594,8 +1684,8 @@ class MeshOverlayActivity : Activity() {
                         contentResolver.openInputStream(parsedUri)?.use {
                             BitmapFactory.decodeStream(it, null, decodeOpts)
                         }
-                    } else {
-                        val file = File(imageUriStr)
+                    } else if (allowInternalFile && scheme == null && isOwnedInternalCacheFile(trimmedUri)) {
+                        val file = File(trimmedUri)
                         if (file.exists()) {
                             exif = try {
                                 ExifInterface(file.absolutePath)
@@ -1619,6 +1709,13 @@ class MeshOverlayActivity : Activity() {
                         } else {
                             null
                         }
+                    } else {
+                        val blockedPath = parsedUri.path ?: trimmedUri
+                        Log.w(
+                            TAG,
+                            "Blocked non-content image URI (scheme=${scheme ?: "bare_path"}, private=${isPrivateAppStoragePath(blockedPath)})"
+                        )
+                        return null
                     }
                 }
                 !imageBase64.isNullOrBlank() -> {
@@ -1757,6 +1854,43 @@ class MeshOverlayActivity : Activity() {
     // =========================================================================
     // MODE C: SUPER-MINIMAL SILENT HEADLESS MODE FOR BACKGROUND / TIMED TASKS
     // =========================================================================
+    private fun resolveVerifiedCallingPackage(): String? {
+        val fromCallingActivity = callingActivity?.packageName?.trim()
+        if (!fromCallingActivity.isNullOrEmpty()) return fromCallingActivity
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fromLaunched = try {
+                launchedFromPackage?.trim()
+            } catch (_: Exception) {
+                null
+            }
+            if (!fromLaunched.isNullOrEmpty()) return fromLaunched
+        }
+        return null
+    }
+
+    private fun isCallerAuthorizedForSilentMode(callerPkg: String?): Boolean {
+        if (callerPkg.isNullOrBlank()) return false
+        if (callerPkg == packageName) return true
+        if (hasMatchingSigningCertificate(callerPkg)) {
+            return isExtensionEnabledInPrefs(callerPkg)
+        }
+        return try {
+            val canon = canonicalAppId(callerPkg)
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val specificKeyFlutter = "flutter.mesh_extension_${canon}_enabled"
+            val specificKeyDirect = "mesh_extension_${canon}_enabled"
+            val rawKeyFlutter = "flutter.mesh_extension_${callerPkg}_enabled"
+            when {
+                prefs.contains(specificKeyFlutter) -> prefs.getBoolean(specificKeyFlutter, false)
+                prefs.contains(specificKeyDirect) -> prefs.getBoolean(specificKeyDirect, false)
+                prefs.contains(rawKeyFlutter) -> prefs.getBoolean(rawKeyFlutter, false)
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun setupSilentHeadlessMode(
         methodName: String,
         promptText: String,
@@ -1764,6 +1898,26 @@ class MeshOverlayActivity : Activity() {
         imageUri: String?,
         downsample: Boolean
     ) {
+        val verifiedCallerPkg = resolveVerifiedCallingPackage()
+        if (!isCallerAuthorizedForSilentMode(verifiedCallerPkg)) {
+            Log.w(
+                TAG,
+                "[SECURITY] Rejected unauthorized silent headless request from verifiedCaller=${verifiedCallerPkg ?: "unknown"}"
+            )
+            val errorObj = JSONObject().apply {
+                put("code", -32001)
+                put("message", "Unauthorized caller for silent headless mode")
+            }
+            val responseJson = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("id", callId)
+                put("error", errorObj)
+            }.toString()
+            sendResult(responseJson)
+            finishAndRemoveTask()
+            return
+        }
+
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.addFlags(
@@ -4113,6 +4267,7 @@ class MeshOverlayActivity : Activity() {
             stopOverlayTts()
         }
         activeStreamJob?.cancel()
+        toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
         if (activeTurnIdPendingTtlConsume > 0L) {
             // Cancelled mid-turn for a retry; don't prematurely burn screen TTL.
@@ -4533,10 +4688,18 @@ class MeshOverlayActivity : Activity() {
                 put("message", streamedText)
                 put("time", System.currentTimeMillis().toString())
             }
-            sessionMessages.add(toolCallMsg)
 
-            withContext(Dispatchers.Main) {
-                bubbleViews.hideThought()
+            val shouldProceed = withContext(Dispatchers.Main) {
+                if (overlayTurnSequence != turnId || isDismissing) {
+                    false
+                } else {
+                    sessionMessages.add(toolCallMsg)
+                    bubbleViews.hideThought()
+                    true
+                }
+            }
+            if (!shouldProceed) {
+                return Pair(false, "")
             }
             launchToolSynthesis(
                 userPrompt = userPrompt,
@@ -4623,6 +4786,7 @@ class MeshOverlayActivity : Activity() {
         }
 
         withContext(Dispatchers.Main) {
+            if (overlayTurnSequence != turnId || isDismissing) return@withContext
             sheetProgressBar?.visibility = View.GONE
             if (cleanStreamedText != streamedText) {
                 aiBubbleView.text = formatMarkdownToSpannable(cleanStreamedText)
@@ -5008,7 +5172,9 @@ class MeshOverlayActivity : Activity() {
                     put("message", cleanRetryText)
                     put("time", System.currentTimeMillis().toString())
                 }
-                sessionMessages.add(aiMsg)
+                if (overlayTurnSequence == turnId && !isDismissing) {
+                    sessionMessages.add(aiMsg)
+                }
                 bindCompletedBubbleSpeech(
                     bubbleViews = bubbleViews,
                     responseText = cleanRetryText,
@@ -5064,14 +5230,19 @@ class MeshOverlayActivity : Activity() {
         turnId: Long = overlayTurnSequence,
         submittedViaVoice: Boolean = false
     ) {
-        activityScope.launch(Dispatchers.IO) {
+        toolSynthesisJob?.cancel()
+        toolSynthesisJob = activityScope.launch(Dispatchers.IO) {
+            val synthTurnId = turnId
             withContext(Dispatchers.Main) {
+                if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                 applyToolChipStyle(toolBubble, description)
                 sheetProgressBar?.visibility = View.VISIBLE
             }
+            if (overlayTurnSequence != synthTurnId || isDismissing) return@launch
 
             // 1. Execute tool call via ContentProvider or local handler
             val resultPayload = executeMeshToolCall(toolName, appName, arguments)
+            if (overlayTurnSequence != synthTurnId || isDismissing) return@launch
             val isToolError = try {
                 val parsed = JSONObject(resultPayload)
                 parsed.has("error") && !parsed.has("statuspage") && !parsed.has("incidents") && !parsed.has("statuspages")
@@ -5101,18 +5272,22 @@ class MeshOverlayActivity : Activity() {
                 put("message", toolResultBanner)
                 put("time", System.currentTimeMillis().toString())
             }
-            sessionMessages.add(sysMsg)
 
-            // 2. Add synthesis AI bubble below tool chip
+            // 2. Record tool result and add synthesis AI bubble on Dispatchers.Main (scoped to turnId)
             val synthesisBubbleViews = withContext(Dispatchers.Main) {
-                addAiThinkingBubble(tr("assistant_thinking")).also { views ->
-                    resetStreamingTtsForTurn(
-                        turnId = turnId,
-                        bubbleViews = views,
-                        enabled = submittedViaVoice && isSpeechAvailable
-                    )
+                if (overlayTurnSequence != synthTurnId || isDismissing) {
+                    null
+                } else {
+                    sessionMessages.add(sysMsg)
+                    addAiThinkingBubble(tr("assistant_thinking")).also { views ->
+                        resetStreamingTtsForTurn(
+                            turnId = synthTurnId,
+                            bubbleViews = views,
+                            enabled = submittedViaVoice && isSpeechAvailable
+                        )
+                    }
                 }
-            }
+            } ?: return@launch
             val synthesisBubble = synthesisBubbleViews.answerView
 
             // 3. Build natural language synthesis prompt
@@ -5136,7 +5311,6 @@ class MeshOverlayActivity : Activity() {
                 }
             }
 
-            val synthTurnId = turnId
             var synthText = ""
             var synthError: Throwable? = null
             var lastSynthFinishReason: String? = null
@@ -5171,6 +5345,7 @@ class MeshOverlayActivity : Activity() {
                         if (cleanPreview.isNotBlank()) {
                             val formatted = formatMarkdownToSpannable(cleanPreview)
                             withContext(Dispatchers.Main) {
+                                if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                                 synthesisBubble.text = formatted
                                 feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, cleanPreview)
                                 outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
@@ -5217,6 +5392,7 @@ class MeshOverlayActivity : Activity() {
                                 val snapshotSynth = synthText
                                 val formatted = formatMarkdownToSpannable(snapshotSynth)
                                 withContext(Dispatchers.Main) {
+                                    if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                                     synthesisBubble.text = formatted
                                     feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, snapshotSynth)
                                     outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
@@ -5335,6 +5511,7 @@ class MeshOverlayActivity : Activity() {
                 if (finalSynthErr != null) {
                     Log.e(TAG, "[SYNTHESIS STREAM ERROR] ${finalSynthErr.message}", finalSynthErr)
                     withContext(Dispatchers.Main) {
+                        if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                         sheetProgressBar?.visibility = View.GONE
                         val errMsg = if (PaiosModelHelper.isPolicyCheckException(finalSynthErr)) {
                             resolvePolicyCheckFallbackMessage()
@@ -5351,6 +5528,7 @@ class MeshOverlayActivity : Activity() {
                         )
                     )
                     withContext(Dispatchers.Main) {
+                        if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                         sheetProgressBar?.visibility = View.GONE
                         if (cleanSynthText.isNotBlank()) {
                             if (cleanSynthText != synthText) {
@@ -5389,6 +5567,7 @@ class MeshOverlayActivity : Activity() {
             } catch (e: Exception) {
                 Log.e(TAG, "[SYNTHESIS INIT ERROR] ${e.message}", e)
                 withContext(Dispatchers.Main) {
+                    if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                     sheetProgressBar?.visibility = View.GONE
                     val errMsg = if (PaiosModelHelper.isPolicyCheckException(e)) {
                         resolvePolicyCheckFallbackMessage()
@@ -5578,6 +5757,41 @@ class MeshOverlayActivity : Activity() {
         return providers
     }
 
+    /**
+     * Executes a blocking [contentResolver.call] Binder IPC on [meshBinderExecutor] with a hard
+     * [timeoutMs] bound so one stalled Mesh provider can never block `coroutineScope` or hang
+     * every assistant reply.
+     */
+    private fun callContentProviderWithTimeout(
+        uri: Uri,
+        method: String,
+        arg: String?,
+        extras: Bundle?,
+        timeoutMs: Long
+    ): Bundle? {
+        val future = meshBinderExecutor.submit(Callable<Bundle?> {
+            contentResolver.call(uri, method, arg, extras)
+        })
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            future.cancel(true)
+            Log.w(TAG, "Binder IPC timeout (${timeoutMs}ms) calling '$method' on $uri")
+            null
+        } catch (e: InterruptedException) {
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            null
+        } catch (e: ExecutionException) {
+            Log.d(TAG, "Binder IPC error calling '$method' on $uri: ${e.cause?.message ?: e.message}")
+            null
+        } catch (e: Exception) {
+            future.cancel(true)
+            Log.d(TAG, "Binder IPC failed calling '$method' on $uri: ${e.message}")
+            null
+        }
+    }
+
     private suspend fun fetchExternalMeshToolEntries(): List<String> = withContext(Dispatchers.IO) {
         val providers = discoverMeshProviders()
         val aliasMap = HashMap<String, String>()
@@ -5595,54 +5809,58 @@ class MeshOverlayActivity : Activity() {
         val perAppResults = coroutineScope {
             candidates.map { (pkg, authority) ->
                 async(Dispatchers.IO) {
-                    withTimeoutOrNull(MESH_TOOL_QUERY_TIMEOUT_MS) {
-                        val entries = mutableListOf<String>()
-                        val localAliases = HashMap<String, String>()
-                        try {
-                            val uri = Uri.parse("content://$authority")
-                            val toolsBundle = contentResolver.call(uri, "query_tools", null, null)
-                            val toolsJsonStr = toolsBundle?.getString("response")
-                            if (!toolsJsonStr.isNullOrBlank()) {
-                                val arr = JSONArray(toolsJsonStr)
-                                val shortPkg = pkg.substringAfterLast('.').lowercase(Locale.ROOT)
-                                if (shortPkg.isNotEmpty()) {
-                                    localAliases[shortPkg] = pkg
-                                }
-                                for (i in 0 until arr.length()) {
-                                    val toolObj = arr.optJSONObject(i) ?: continue
-                                    val name = toolObj.optString("name", "").trim()
-                                    if (name.isEmpty() ||
-                                        name == InternalToolsHelper.TOOL_INSPECT_SCREEN ||
-                                        name == "query_aicore_documentation" ||
-                                        name == "get_battery_status" ||
-                                        name == "query_local_ai" ||
-                                        name == "get_ai_status"
-                                    ) {
-                                        continue
-                                    }
-                                    val declaredApp = toolObj.optString("app", "").trim()
-                                    if (declaredApp.isNotEmpty() && !declaredApp.contains('.')) {
-                                        localAliases[declaredApp.lowercase(Locale.ROOT)] = pkg
-                                    }
-                                    val rawDesc = toolObj.optString("description", "")
-                                        .trim()
-                                        .replace(Regex("\\s+"), " ")
-                                    val desc = if (rawDesc.length > 140) {
-                                        rawDesc.take(137) + "..."
-                                    } else {
-                                        rawDesc
-                                    }
-                                    val compactParams = formatCompactToolParams(toolObj.optJSONObject("parameters"))
-                                    entries.add(
-                                        "\n - $name (app: \"$pkg\"): $desc\n   args: $compactParams"
-                                    )
-                                }
+                    val entries = mutableListOf<String>()
+                    val localAliases = HashMap<String, String>()
+                    try {
+                        val uri = Uri.parse("content://$authority")
+                        val toolsBundle = callContentProviderWithTimeout(
+                            uri = uri,
+                            method = "query_tools",
+                            arg = null,
+                            extras = null,
+                            timeoutMs = MESH_TOOL_QUERY_TIMEOUT_MS
+                        )
+                        val toolsJsonStr = toolsBundle?.getString("response")
+                        if (!toolsJsonStr.isNullOrBlank()) {
+                            val arr = JSONArray(toolsJsonStr)
+                            val shortPkg = pkg.substringAfterLast('.').lowercase(Locale.ROOT)
+                            if (shortPkg.isNotEmpty()) {
+                                localAliases[shortPkg] = pkg
                             }
-                        } catch (e: Exception) {
-                            Log.d(TAG, "query_tools skipped for $pkg ($authority): ${e.message}")
+                            for (i in 0 until arr.length()) {
+                                val toolObj = arr.optJSONObject(i) ?: continue
+                                val name = toolObj.optString("name", "").trim()
+                                if (name.isEmpty() ||
+                                    name == InternalToolsHelper.TOOL_INSPECT_SCREEN ||
+                                    name == "query_aicore_documentation" ||
+                                    name == "get_battery_status" ||
+                                    name == "query_local_ai" ||
+                                    name == "get_ai_status"
+                                ) {
+                                    continue
+                                }
+                                val declaredApp = toolObj.optString("app", "").trim()
+                                if (declaredApp.isNotEmpty() && !declaredApp.contains('.')) {
+                                    localAliases[declaredApp.lowercase(Locale.ROOT)] = pkg
+                                }
+                                val rawDesc = toolObj.optString("description", "")
+                                    .trim()
+                                    .replace(Regex("\\s+"), " ")
+                                val desc = if (rawDesc.length > 140) {
+                                    rawDesc.take(137) + "..."
+                                } else {
+                                    rawDesc
+                                }
+                                val compactParams = formatCompactToolParams(toolObj.optJSONObject("parameters"))
+                                entries.add(
+                                    "\n - $name (app: \"$pkg\"): $desc\n   args: $compactParams"
+                                )
+                            }
                         }
-                        Triple(pkg, authority, Pair(localAliases, entries))
+                    } catch (e: Exception) {
+                        Log.d(TAG, "query_tools skipped for $pkg ($authority): ${e.message}")
                     }
+                    Triple(pkg, authority, Pair(localAliases, entries))
                 }
             }.awaitAll()
         }
@@ -5849,7 +6067,13 @@ class MeshOverlayActivity : Activity() {
                 for ((pkg, authority) in providers) {
                     if (pkg == selfPkg) continue
                     try {
-                        val toolsBundle = contentResolver.call(Uri.parse("content://$authority"), "query_tools", null, null)
+                        val toolsBundle = callContentProviderWithTimeout(
+                            uri = Uri.parse("content://$authority"),
+                            method = "query_tools",
+                            arg = null,
+                            extras = null,
+                            timeoutMs = MESH_TOOL_QUERY_TIMEOUT_MS
+                        )
                         val toolsJson = toolsBundle?.getString("response") ?: continue
                         val arr = JSONArray(toolsJson)
                         for (i in 0 until arr.length()) {
@@ -5866,20 +6090,32 @@ class MeshOverlayActivity : Activity() {
         return trimmed
     }
 
+    private fun hasMatchingSigningCertificate(targetPkg: String): Boolean {
+        if (targetPkg.isBlank()) return false
+        if (targetPkg == packageName) return true
+        return try {
+            @Suppress("DEPRECATION")
+            packageManager.checkSignatures(packageName, targetPkg) == PackageManager.SIGNATURE_MATCH
+        } catch (e: Exception) {
+            Log.w(TAG, "Signature check failed for $targetPkg: ${e.message}")
+            false
+        }
+    }
+
     private fun isExtensionEnabledInPrefs(appPackage: String): Boolean {
         val canon = canonicalAppId(appPackage)
-        if (canon == packageName || canon == "page.puzzak.paios") return true
+        if (canon == packageName) return true
         return try {
             val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val specificKeyFlutter = "flutter.mesh_extension_${canon}_enabled"
             val specificKeyDirect = "mesh_extension_${canon}_enabled"
             val rawKeyFlutter = "flutter.mesh_extension_${appPackage}_enabled"
             if (prefs.contains(specificKeyFlutter)) {
-                prefs.getBoolean(specificKeyFlutter, true)
+                prefs.getBoolean(specificKeyFlutter, false)
             } else if (prefs.contains(specificKeyDirect)) {
-                prefs.getBoolean(specificKeyDirect, true)
+                prefs.getBoolean(specificKeyDirect, false)
             } else if (prefs.contains(rawKeyFlutter)) {
-                prefs.getBoolean(rawKeyFlutter, true)
+                prefs.getBoolean(rawKeyFlutter, false)
             } else {
                 val allowAllKeyFlutter = "flutter.mesh_allow_all_new"
                 val allowAllKeyDirect = "mesh_allow_all_new"
@@ -5890,14 +6126,14 @@ class MeshOverlayActivity : Activity() {
                 } else {
                     false
                 }
-                if (canon.startsWith("page.puzzak.") || canon.startsWith("com.puzzak.")) {
+                if (hasMatchingSigningCertificate(canon)) {
                     true
                 } else {
                     allowAllNew
                 }
             }
         } catch (_: Exception) {
-            true
+            false
         }
     }
 
@@ -6137,7 +6373,13 @@ class MeshOverlayActivity : Activity() {
                         putString("payload", callPayload)
                         putString("call", callPayload)
                     }
-                    val resBundle = contentResolver.call(uri, "call_tool", callPayload, extras)
+                    val resBundle = callContentProviderWithTimeout(
+                        uri = uri,
+                        method = "call_tool",
+                        arg = callPayload,
+                        extras = extras,
+                        timeoutMs = MESH_TOOL_CALL_TIMEOUT_MS
+                    )
                     val resStr = resBundle?.getString("response")
                     if (!resStr.isNullOrBlank() && !resStr.contains("HEADLESS_OVERLAY_REQUIRED")) {
                         val parsed = JSONObject(resStr)
@@ -6166,7 +6408,13 @@ class MeshOverlayActivity : Activity() {
                 putString("payload", callPayload)
                 putString("call", callPayload)
             }
-            val resBundle = contentResolver.call(uri, "call_tool", callPayload, extras)
+            val resBundle = callContentProviderWithTimeout(
+                uri = uri,
+                method = "call_tool",
+                arg = callPayload,
+                extras = extras,
+                timeoutMs = MESH_TOOL_CALL_TIMEOUT_MS
+            )
             val resStr = resBundle?.getString("response")
             if (!resStr.isNullOrBlank() && !resStr.contains("HEADLESS_OVERLAY_REQUIRED")) {
                 val parsed = JSONObject(resStr)
@@ -6212,40 +6460,45 @@ class MeshOverlayActivity : Activity() {
         }.toString()
     }
 
+    private fun archivePendingSessionMessagesIfNeeded() {
+        if (sessionMessages.isEmpty() || skipPendingArchiveOnDismiss) return
+        try {
+            val serializedMessages = JSONArray(sessionMessages).toString()
+            if (FlutterLocalAiPlugin.hasActivePlugin()) {
+                FlutterLocalAiPlugin.deliverAssistantChat(serializedMessages, unarchived = false)
+            } else {
+                val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                val autoArchive = prefs.getBoolean("flutter.autoArchiveAssistantChats", true)
+                val existingPendingStr = prefs.getString("flutter.pending_assistant_chats", null)
+                val pendingArr = if (!existingPendingStr.isNullOrBlank()) {
+                    JSONArray(existingPendingStr)
+                } else {
+                    JSONArray()
+                }
+                val sessionItem = JSONObject().apply {
+                    put("messages", JSONArray(sessionMessages))
+                    put("unarchived", !autoArchive)
+                    put("timestamp", System.currentTimeMillis())
+                }
+                pendingArr.put(sessionItem)
+                prefs.edit().putString("flutter.pending_assistant_chats", pendingArr.toString()).apply()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error saving pending assistant session: ${e.message}")
+        }
+    }
+
     private fun closeInteractiveSession() {
         teardownOverlaySpeech()
         PaiosVoiceInteractionSession.dismissActiveSession()
 
         // Auto-archive assistant session if messages were exchanged
-        if (sessionMessages.isNotEmpty() && !skipPendingArchiveOnDismiss) {
-            try {
-                val serializedMessages = JSONArray(sessionMessages).toString()
-                if (FlutterLocalAiPlugin.hasActivePlugin()) {
-                    FlutterLocalAiPlugin.deliverAssistantChat(serializedMessages, unarchived = false)
-                } else {
-                    val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                    val autoArchive = prefs.getBoolean("flutter.autoArchiveAssistantChats", true)
-                    val existingPendingStr = prefs.getString("flutter.pending_assistant_chats", null)
-                    val pendingArr = if (!existingPendingStr.isNullOrBlank()) {
-                        JSONArray(existingPendingStr)
-                    } else {
-                        JSONArray()
-                    }
-                    val sessionItem = JSONObject().apply {
-                        put("messages", JSONArray(sessionMessages))
-                        put("unarchived", !autoArchive)
-                        put("timestamp", System.currentTimeMillis())
-                    }
-                    pendingArr.put(sessionItem)
-                    prefs.edit().putString("flutter.pending_assistant_chats", pendingArr.toString()).apply()
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error saving pending assistant session: ${e.message}")
-            }
-        }
+        archivePendingSessionMessagesIfNeeded()
 
         // Explicitly clear all assist state and cached model client on session close
         PaiosModelHelper.overlayActiveFlag = false
+        activeStreamJob?.cancel()
+        toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
         overlayTurnSequence++
         closeCachedClient()
@@ -6327,7 +6580,12 @@ class MeshOverlayActivity : Activity() {
                     val bmp = withContext(Dispatchers.IO) {
                         try {
                             if (photoFile != null && photoFile.exists() && photoFile.length() > 0L) {
-                                decodeVisualBitmap(null, photoFile.absolutePath, downsampleSetting)
+                                decodeVisualBitmap(
+                                    imageBase64 = null,
+                                    imageUriStr = photoFile.absolutePath,
+                                    downsample = downsampleSetting,
+                                    allowInternalFile = true
+                                )
                             } else {
                                 @Suppress("DEPRECATION")
                                 val thumb = data?.extras?.get("data") as? Bitmap
@@ -6421,6 +6679,7 @@ class MeshOverlayActivity : Activity() {
         activeSheetAnimator?.cancel()
         activeSheetAnimator = null
         activeStreamJob?.cancel()
+        toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
         overlayTurnSequence++
         PaiosModelHelper.overlayActiveFlag = false

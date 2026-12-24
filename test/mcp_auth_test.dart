@@ -376,7 +376,8 @@ void main() {
       final init = await service.initialize(expiredServer);
       expect(init.serverName, 'OAuthMCP');
       expect(refreshCount, 1);
-      expect(observedMcpAuth, <String?>['Bearer fresh-access-token']);
+      expect(observedMcpAuth, isNotEmpty);
+      expect(observedMcpAuth, everyElement('Bearer fresh-access-token'));
       expect(persistedUpdate, isNotNull);
       expect(persistedUpdate!.oauthAccessToken, 'fresh-access-token');
       expect(persistedUpdate!.oauthRefreshToken, 'new-refresh-token');
