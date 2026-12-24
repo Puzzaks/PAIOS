@@ -1,0 +1,23 @@
+name: Feature Request
+description: Suggest a new capability, integration, or UI improvement for PAIOS
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or pain point would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you'd like it to work (keeping PAIOS's offline-first, privacy-first design in mind).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered (optional)

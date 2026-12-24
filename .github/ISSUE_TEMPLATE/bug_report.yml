@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a crash, bug, or unexpected behavior in PAIOS
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: PAIOS Version & Channel
+      description: Found in Settings → About (e.g., 1.10.3-GitHub, 1.10.3-PlayStore, 1.10.3-FDroid)
+      placeholder: "1.10.3-PlayStore"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device & Android Version
+      placeholder: "Pixel 9 Pro / Android 16 (API 36)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. See error
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots (optional)
+      description: Export logs from Settings → Logs or attach screenshots. Do not include personal tokens or API keys.

@@ -1,0 +1,36 @@
+name: Device / AICore Compatibility Report
+description: Report Gemini Nano / Android AICore support status or ErrorCode on your device
+title: "[Compatibility] "
+labels: ["documentation"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device Model & SoC
+      placeholder: "Samsung Galaxy S25 Ultra / Snapdragon 8 Elite"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Android Version & AICore Status
+      placeholder: "Android 15, AICore installed, Bootloader locked"
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result in PAIOS
+      options:
+        - "Works — Gemini Nano v4"
+        - "Works — Gemini Nano v3"
+        - "Works — Gemini Nano v2"
+        - "Fails — ErrorCode 606 (FEATURE_NOT_FOUND)"
+        - "Fails — AICore Unavailable / Other Error"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details / Error Output
+      description: Paste any error code or observations from Setup / Model Settings.

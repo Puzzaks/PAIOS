@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 💬 Questions & Ideas (GitHub Discussions)
+    url: https://github.com/Puzzaks/PAIOS/discussions
+    about: Ask general questions, share prompts, or discuss ideas with the community.
+  - name: 📖 Wiki & AICore Troubleshooting Guide
+    url: https://github.com/Puzzaks/PAIOS/wiki
+    about: Check device compatibility matrices, FAQ, and ErrorCode solutions first.
+  - name: 🔒 Report a Security Vulnerability
+    url: https://github.com/Puzzaks/PAIOS/blob/main/SECURITY.md
+    about: Please follow SECURITY.md instead of posting sensitive security bugs publicly.
