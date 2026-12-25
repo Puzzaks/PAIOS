@@ -1067,6 +1067,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       logEvent: logger.log,
       getDefaultPromptId: () => config.defaultPromptId,
     );
+    llamaService.onLog = (level, msg) {
+      unawaited(log('model', level, msg, sendRemote: false));
+    };
     llamaService.addListener(_onLlamaServiceUpdated);
   }
 

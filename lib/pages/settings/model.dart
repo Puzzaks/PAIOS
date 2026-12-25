@@ -391,114 +391,116 @@ class ModelSettingsState extends State<ModelSettings> {
             ],
           ),
         ),
-        CardContents.turn(
-          title: engine.dict.value("gguf_npu_toggle"),
-          subtitle: engine.dict.value("gguf_npu_toggle_desc"),
-          action: () {
-            HapticFeedback.selectionClick();
-            engine.setLlamaUseNpu(!engine.llamaUseNpu);
-          },
-          switcher: (value) {
-            HapticFeedback.selectionClick();
-            engine.setLlamaUseNpu(value);
-          },
-          value: engine.llamaUseNpu,
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          engine.dict.value("gguf_kernels_title"),
-                          style: textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
+        if (isG6) ...[
+          CardContents.turn(
+            title: engine.dict.value("gguf_npu_toggle"),
+            subtitle: engine.dict.value("gguf_npu_toggle_desc"),
+            action: () {
+              HapticFeedback.selectionClick();
+              engine.setLlamaUseNpu(!engine.llamaUseNpu);
+            },
+            switcher: (value) {
+              HapticFeedback.selectionClick();
+              engine.setLlamaUseNpu(value);
+            },
+            value: engine.llamaUseNpu,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            engine.dict.value("gguf_kernels_title"),
+                            style: textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          kernelsInstalled
-                              ? engine.dict.value("gguf_kernels_installed")
-                              : engine.dict.value("gguf_kernels_missing"),
-                          style: textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
+                          const SizedBox(height: 2),
+                          Text(
+                            kernelsInstalled
+                                ? engine.dict.value("gguf_kernels_installed")
+                                : engine.dict.value("gguf_kernels_missing"),
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (isDownloadingKernels)
-                    TextButton(
-                      onPressed: () {
-                        HapticFeedback.lightImpact();
-                        llama.cancelDownload();
-                      },
-                      child: Text(engine.dict.value("gguf_cancel_download")),
-                    )
-                  else if (kernelsInstalled)
-                    OutlinedButton.icon(
-                      onPressed: llama.isDownloading
-                          ? null
-                          : () async {
-                              HapticFeedback.lightImpact();
-                              await llama.deleteG6NpuKernels();
-                            },
-                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                      label: Text(engine.dict.value("gguf_kernels_delete")),
-                    )
-                  else
-                    FilledButton.tonalIcon(
-                      onPressed: llama.isDownloading
-                          ? null
-                          : () async {
-                              HapticFeedback.lightImpact();
-                              final ok = await llama.downloadG6NpuKernels();
-                              if (!ok && context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      engine.dict.value("gguf_download_failed"),
+                    const SizedBox(width: 8),
+                    if (isDownloadingKernels)
+                      TextButton(
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          llama.cancelDownload();
+                        },
+                        child: Text(engine.dict.value("gguf_cancel_download")),
+                      )
+                    else if (kernelsInstalled)
+                      OutlinedButton.icon(
+                        onPressed: llama.isDownloading
+                            ? null
+                            : () async {
+                                HapticFeedback.lightImpact();
+                                await llama.deleteG6NpuKernels();
+                              },
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        label: Text(engine.dict.value("gguf_kernels_delete")),
+                      )
+                    else
+                      FilledButton.tonalIcon(
+                        onPressed: llama.isDownloading
+                            ? null
+                            : () async {
+                                HapticFeedback.lightImpact();
+                                final ok = await llama.downloadG6NpuKernels();
+                                if (!ok && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        engine.dict.value("gguf_download_failed"),
+                                      ),
                                     ),
-                                  ),
-                                );
-                              }
-                            },
-                      icon: const Icon(Icons.download_rounded, size: 18),
-                      label: Text(engine.dict.value("gguf_kernels_download")),
-                    ),
-                ],
-              ),
-              if (isDownloadingKernels) ...[
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: LinearProgressIndicator(
-                    value: llama.downloadProgress > 0
-                        ? llama.downloadProgress
-                        : null,
-                    minHeight: 5,
-                  ),
+                                  );
+                                }
+                              },
+                        icon: const Icon(Icons.download_rounded, size: 18),
+                        label: Text(engine.dict.value("gguf_kernels_download")),
+                      ),
+                  ],
                 ),
-                if (llama.downloadStatusText.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    llama.downloadStatusText,
-                    style: textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
+                if (isDownloadingKernels) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      value: llama.downloadProgress > 0
+                          ? llama.downloadProgress
+                          : null,
+                      minHeight: 5,
                     ),
                   ),
+                  if (llama.downloadStatusText.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      llama.downloadStatusText,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ],
               ],
-            ],
+            ),
           ),
-        ),
+        ],
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           child: Column(

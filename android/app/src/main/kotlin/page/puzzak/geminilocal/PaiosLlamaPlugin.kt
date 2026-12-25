@@ -171,7 +171,7 @@ class PaiosLlamaPlugin :
             }
 
             "loadModel" -> {
-                val modelPath = call.argument<String>("modelPath")
+                val modelPath = call.argument<String>("modelPath") ?: call.argument<String>("path")
                 if (modelPath.isNullOrBlank()) {
                     result.error("BAD_ARGS", "modelPath is required", null)
                     return

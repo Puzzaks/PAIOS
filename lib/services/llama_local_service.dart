@@ -180,6 +180,10 @@ class LlamaLocalService extends ChangeNotifier {
   bool _downloadCancelled = false;
   bool _disposed = false;
 
+  void Function(String level, String message)? onLog;
+
+  void _log(String level, String message) => onLog?.call(level, message);
+
   LlamaDeviceInfo? get deviceInfo => _deviceInfo;
   List<LocalGgufModel> get localModels =>
       List<LocalGgufModel>.unmodifiable(_localModels);
@@ -267,6 +271,7 @@ class LlamaLocalService extends ChangeNotifier {
   }) async {
     if (!_isAndroidPlatform) {
       _lastError = 'Local GGUF inference is only available on Android.';
+      _log('error', 'GGUF: Load failed: $_lastError');
       _safeNotifyListeners();
       return false;
     }
@@ -277,14 +282,17 @@ class LlamaLocalService extends ChangeNotifier {
     _lastError = null;
     _safeNotifyListeners();
 
-    final bool effectiveUseNpu =
-        useNpu && (_deviceInfo?.kernelsInstalled ?? false);
+    final bool effectiveUseNpu = useNpu &&
+        (_deviceInfo?.isTensorG6 ?? false) &&
+        (_deviceInfo?.kernelsInstalled ?? false);
+    final String name = path.replaceAll('\\', '/').split('/').last;
+    _log('info', 'GGUF: Loading $name (ctx=$nCtx, npu=$effectiveUseNpu)');
     bool ok = false;
     try {
       final res = await _methodChannel.invokeMethod<dynamic>(
         'loadModel',
         <String, dynamic>{
-          'path': path,
+          'modelPath': path,
           'nCtx': nCtx,
           'useNpu': effectiveUseNpu,
         },
@@ -307,15 +315,26 @@ class LlamaLocalService extends ChangeNotifier {
       if (!ok && (_lastError == null || _lastError!.isEmpty)) {
         _lastError = _deviceInfo?.loadError ?? 'Failed to load GGUF model.';
       }
+      if (ok) {
+        _log(
+          'info',
+          'GGUF: Loaded $name (backends=${_deviceInfo?.backends ?? ''}, npu=${_deviceInfo?.npuActive ?? false})',
+        );
+      } else {
+        _log('error', 'GGUF: Load failed: $_lastError');
+      }
       return ok;
     } on MissingPluginException {
       _lastError = 'Native llama.cpp plugin is unavailable on this platform.';
+      _log('error', 'GGUF: Load failed: $_lastError');
       return false;
     } on UnsupportedError {
       _lastError = 'Native llama.cpp plugin is unavailable on this platform.';
+      _log('error', 'GGUF: Load failed: $_lastError');
       return false;
     } catch (e) {
       _lastError = e.toString();
+      _log('error', 'GGUF: Load failed: $_lastError');
       await refreshStatus();
       return false;
     } finally {
@@ -328,12 +347,14 @@ class LlamaLocalService extends ChangeNotifier {
     if (!_isAndroidPlatform) return;
     try {
       await _methodChannel.invokeMethod<dynamic>('unloadModel');
+      _log('info', 'GGUF: Unloaded model');
     } on MissingPluginException {
       return;
     } on UnsupportedError {
       return;
     } catch (e) {
       _lastError = e.toString();
+      _log('error', 'GGUF: Unload failed: $_lastError');
     }
     await refreshStatus();
   }
@@ -395,10 +416,12 @@ class LlamaLocalService extends ChangeNotifier {
     int topK = 40,
   }) {
     if (!_isAndroidPlatform) {
+      const err = 'Local GGUF inference is only available on Android.';
+      _log('error', 'GGUF: Generation error: $err');
       return Stream<AiEvent>.value(
         AiEvent(
           status: AiEventStatus.error,
-          error: 'Local GGUF inference is only available on Android.',
+          error: err,
         ),
       );
     }
@@ -410,11 +433,34 @@ class LlamaLocalService extends ChangeNotifier {
     };
     return _eventChannel.receiveBroadcastStream(arguments).map((dynamic event) {
       if (event is Map) {
-        return AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
+        final aiEvent = AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
+        if (aiEvent.status == AiEventStatus.done) {
+          final resp = aiEvent.response;
+          final rawResp = event['response'];
+          final respMap = rawResp is Map ? rawResp : null;
+          final tokenCount = resp?.tokenCount ?? 0;
+          final genTimeMs = resp?.generationTimeMs ?? 0;
+          final rawTps = respMap?['tps'];
+          final double tpsVal = rawTps is num
+              ? rawTps.toDouble()
+              : (genTimeMs > 0 ? (tokenCount * 1000.0 / genTimeMs) : 0.0);
+          final tps = tpsVal.toStringAsFixed(1);
+          final ttftMs = (respMap?['ttftMs'] as num?)?.toInt() ?? 0;
+          _log(
+            'info',
+            'GGUF: Generation completed: ${tokenCount}t in ${genTimeMs}ms ($tps t/s, ttft=${ttftMs}ms)',
+          );
+        } else if (aiEvent.status == AiEventStatus.error) {
+          final err = aiEvent.error ?? 'Unknown error';
+          _log('error', 'GGUF: Generation error: $err');
+        }
+        return aiEvent;
       }
+      const err = 'Malformed llama event payload';
+      _log('error', 'GGUF: Generation error: $err');
       return AiEvent(
         status: AiEventStatus.error,
-        error: 'Malformed llama event payload',
+        error: err,
       );
     });
   }
@@ -527,6 +573,7 @@ class LlamaLocalService extends ChangeNotifier {
     _lastError = null;
     _downloadCancelled = false;
     _safeNotifyListeners();
+    _log('info', 'GGUF: Downloading ${preset.name} (${preset.sizeLabel})');
 
     final client = http.Client();
     _activeHttpClient = client;
@@ -548,6 +595,7 @@ class LlamaLocalService extends ChangeNotifier {
       final streamedResponse = await client.send(request);
       if (streamedResponse.statusCode != 200) {
         _lastError = 'Download failed (HTTP ${streamedResponse.statusCode}).';
+        _log('error', 'GGUF: Download failed (${preset.name}): $_lastError');
         return null;
       }
 
@@ -586,6 +634,7 @@ class LlamaLocalService extends ChangeNotifier {
         if (await partFile.exists()) {
           await partFile.delete();
         }
+        _log('warning', 'GGUF: Download cancelled (${preset.name})');
         return null;
       }
 
@@ -595,6 +644,7 @@ class LlamaLocalService extends ChangeNotifier {
           await partFile.delete();
         }
         _lastError = 'Downloaded file is not a valid GGUF model.';
+        _log('error', 'GGUF: Download failed (${preset.name}): $_lastError');
         return null;
       }
 
@@ -608,6 +658,7 @@ class LlamaLocalService extends ChangeNotifier {
       _downloadProgress = 1.0;
       final finalMb = (receivedBytes / (1024 * 1024)).round();
       _downloadStatusText = '$finalMb / $totalMb MB';
+      _log('info', 'GGUF: Downloaded ${preset.name} ($finalMb MB)');
       await refreshStatus();
       return finalPath;
     } catch (e) {
@@ -619,8 +670,11 @@ class LlamaLocalService extends ChangeNotifier {
           await partFile.delete();
         }
       } catch (_) {}
-      if (!_downloadCancelled) {
+      if (_downloadCancelled) {
+        _log('warning', 'GGUF: Download cancelled (${preset.name})');
+      } else {
         _lastError = e.toString();
+        _log('error', 'GGUF: Download failed (${preset.name}): $_lastError');
       }
       return null;
     } finally {
@@ -681,21 +735,29 @@ class LlamaLocalService extends ChangeNotifier {
         }
       }
       if (path != null) {
+        final importedName = path.replaceAll('\\', '/').split('/').last;
+        _log('info', 'GGUF: Imported local model ($importedName)');
         await refreshStatus();
         return path;
+      }
+      if (_lastError != null && _lastError!.isNotEmpty) {
+        _log('error', 'GGUF: Import failed: $_lastError');
       }
       _safeNotifyListeners();
       return null;
     } on MissingPluginException {
       _lastError = 'File picker is unavailable on this platform.';
+      _log('error', 'GGUF: Import failed: $_lastError');
       _safeNotifyListeners();
       return null;
     } on UnsupportedError {
       _lastError = 'File picker is unavailable on this platform.';
+      _log('error', 'GGUF: Import failed: $_lastError');
       _safeNotifyListeners();
       return null;
     } catch (e) {
       _lastError = e.toString();
+      _log('error', 'GGUF: Import failed: $_lastError');
       _safeNotifyListeners();
       return null;
     }
@@ -740,6 +802,7 @@ class LlamaLocalService extends ChangeNotifier {
     _lastError = null;
     _downloadCancelled = false;
     _safeNotifyListeners();
+    _log('info', 'GGUF: Downloading Tensor G6 NPU kernels');
 
     final client = http.Client();
     _activeHttpClient = client;
@@ -759,17 +822,22 @@ class LlamaLocalService extends ChangeNotifier {
         treeResp = await client.get(Uri.parse(datasetsTreeUrl));
       }
 
-      if (_downloadCancelled || _disposed) return false;
+      if (_downloadCancelled || _disposed) {
+        _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
+        return false;
+      }
 
       if (treeResp.statusCode != 200) {
         _lastError =
             'Failed to list G6 NPU kernels (HTTP ${treeResp.statusCode}).';
+        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
         return false;
       }
 
       final decoded = jsonDecode(treeResp.body);
       if (decoded is! List) {
         _lastError = 'Unexpected kernel repository listing format.';
+        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
         return false;
       }
 
@@ -790,6 +858,7 @@ class LlamaLocalService extends ChangeNotifier {
 
       if (filePaths.isEmpty) {
         _lastError = 'No kernel files found in repository.';
+        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
         return false;
       }
 
@@ -804,7 +873,10 @@ class LlamaLocalService extends ChangeNotifier {
       _safeNotifyListeners();
 
       for (final relPath in filePaths) {
-        if (_downloadCancelled || _disposed) return false;
+        if (_downloadCancelled || _disposed) {
+          _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
+          return false;
+        }
 
         final encodedPath = relPath
             .split('/')
@@ -823,6 +895,7 @@ class LlamaLocalService extends ChangeNotifier {
         if (streamed.statusCode != 200) {
           _lastError =
               'Failed to download kernel "$relPath" (HTTP ${streamed.statusCode}).';
+          _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
           return false;
         }
 
@@ -837,7 +910,10 @@ class LlamaLocalService extends ChangeNotifier {
           await sink.close();
         }
 
-        if (_downloadCancelled || _disposed) return false;
+        if (_downloadCancelled || _disposed) {
+          _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
+          return false;
+        }
 
         completed++;
         _downloadProgress = (completed / totalFiles).clamp(0.0, 1.0);
@@ -845,11 +921,15 @@ class LlamaLocalService extends ChangeNotifier {
         _safeNotifyListeners();
       }
 
+      _log('info', 'GGUF: Downloaded Tensor G6 NPU kernels ($totalFiles files)');
       await refreshStatus();
       return true;
     } catch (e) {
-      if (!_downloadCancelled) {
+      if (_downloadCancelled) {
+        _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
+      } else {
         _lastError = e.toString();
+        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
       }
       return false;
     } finally {

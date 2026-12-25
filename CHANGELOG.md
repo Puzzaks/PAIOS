@@ -1,3 +1,9 @@
+## Update 1.11.0-alpha.2 ([1.11.0-alpha.2] - 2026-12-25)
+#### Fixes
+- **Local GGUF Model Loading (`lib/services/llama_local_service.dart`, `PaiosLlamaPlugin.kt`)**: Fixed the `PlatformException(BAD_ARGS, modelPath is required)` argument key mismatch when tapping **Load** on downloaded/imported `.gguf` models and gated `useNpu` strictly on Tensor G6 devices with installed kernels.
+- **Tensor G6 NPU UI Guard (`lib/pages/settings/model.dart`)**: Hid the **Tensor G6 NPU Acceleration** toggle and **Tensor G6 NPU Kernels** download card on non-G6 devices (e.g., Pixel 9 / Tensor G4, Pixel 10 / Tensor G5).
+- **GGUF In-App Logging (`lib/services/llama_local_service.dart`, `lib/engine.dart`)**: Wired GGUF model downloads, loads, unloads, native errors, and generation speed metrics (`tokens`, `ms`, `t/s`, `ttftMs`) into PAIOS's in-app **Logs and Analytics** view.
+
 ## Update 1.11.0-alpha.1 ([1.11.0-alpha.1] - 2026-12-25)
 #### New Features
 - **Experimental Local GGUF Engine (`llama.cpp` + Tensor G6 NPU `GGML_G6NPU`, `android/app/src/main/cpp/paios_llama_jni.cpp`, `PaiosLlamaBridge.kt`, `PaiosLlamaPlugin.kt`, `lib/services/llama_local_service.dart`, `lib/pages/settings/model.dart`, `lib/engine.dart`)**: Embedded a native ARM64 `llama.cpp` inference library (`libpaios_llama.so`) with `pixel-tensor-npu` (`GGML_G6NPU`) support alongside Google AICore (which remains the #1 default). Includes an Inference Engine switcher in Model Settings, curated 1-tap HuggingFace GGUF presets (Qwen2.5 1.5B, Gemma 3 1B, Llama 3.2 3B), SAF `.gguf` local file import, context window selector (`2048`/`4096`/`8192`), and an on-demand **Tensor G6 NPU Kernels** downloader (`xThr45hx/Tensor_G6-NPU-kernels`).
