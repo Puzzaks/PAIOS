@@ -114,14 +114,20 @@ jobs:
           if [ "${{ inputs.enable_vulkan }}" = "false" ]; then
             VULKAN_FLAG="OFF"
           fi
+          SPIRV_CFG_DIR="$(dirname "$(find /usr -name 'SPIRV-HeadersConfig.cmake' 2>/dev/null | head -n 1)")"
+          mkdir -p native_work/vk_headers
+          cp -r /usr/include/vulkan native_work/vk_headers/
+          cp -r /usr/include/spirv native_work/vk_headers/ || true
+          VK_INC="$(pwd)/native_work/vk_headers"
           cmake -S native_work/wrapper -B native_work/out_arm64 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="${NDK_HOME}/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-31 \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm -O3" \
-            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm -O3" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm -O3 -I${VK_INC}" \
             -DGGML_VULKAN="${VULKAN_FLAG}" \
+            -DSPIRV-Headers_DIR="${SPIRV_CFG_DIR}" \
             -DVulkan_GLSLC_EXECUTABLE="${GLSLC}"
           cmake --build native_work/out_arm64 -j$(nproc)
           "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded native_work/out_arm64/libpaios_llama.so
