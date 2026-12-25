@@ -133,7 +133,13 @@
  - [ ] **Markdown Transcript Local RAG**
     - Local in-memory retrieval-augmented generation (RAG) over exported `.md` conversation transcripts and project notes, allowing Gemini Nano to reference past chats and offline knowledge bases.
 
-## Phase 4.6 `Google ML Kit GenAI Suite Integration` 0/3
+## Phase 4.6 `Google ML Kit GenAI Suite Integration` 1/5
+ - [x] **ML Kit GenAI Prompt API `1.0.0` GA & Exact `countTokens()`** `1.11.0-beta.4`
+    - Upgraded `com.google.mlkit:genai-prompt` to General Availability `1.0.0` with exact `countTokens()` output reporting.
+ - [ ] **ML Kit `genai-decision` Tool Gatekeeper & Confidence Scorer (Nano v4)**
+    - Optional fast-path MCP/Mesh tool gatekeeper & calibrated confidence scorer using `com.google.mlkit:genai-decision` (Alpha, Nano v4-only) with lexical fallback on Nano v3 / Local GGUF.
+ - [ ] **Structured Outputs & `sessionId` Prefix Caching (`@OptIn(ExperimentalGenAiApi)`)**
+    - Adopt `genai-prompt` `1.0.0` experimental Structured Outputs for rock-solid MCP/Mesh tool JSON schemas and `sessionId` session prefix caching.
  - [ ] **On-Device Neural Speech-to-Text (STT)**
     - Real-time on-device voice transcription allowing hands-free prompt input without external cloud API roundtrips.
  - [ ] **On-Device Neural Text-to-Speech (TTS)**

@@ -220,6 +220,8 @@ class LlamaLocalService extends ChangeNotifier {
       MethodChannel('page.puzzak.paios/llama');
   static const EventChannel _eventChannel =
       EventChannel('page.puzzak.paios/llama_events');
+  static const EventChannel _downloadEventChannel =
+      EventChannel('page.puzzak.paios/llama_download_events');
 
   static const List<CuratedGgufPreset> curatedPresets = [
     CuratedGgufPreset(
@@ -272,6 +274,9 @@ class LlamaLocalService extends ChangeNotifier {
   http.Client? _activeHttpClient;
   File? _activePartFile;
   bool _downloadCancelled = false;
+  bool _usingNativeDownloader = false;
+  StreamSubscription<dynamic>? _nativeDownloadSub;
+  Completer<String?>? _nativeDownloadCompleter;
   bool _disposed = false;
 
   void Function(String level, String message)? onLog;
@@ -570,6 +575,20 @@ class LlamaLocalService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> setServerKeepAlive(bool enabled) async {
+    if (!_isAndroidPlatform) return;
+    try {
+      await _methodChannel.invokeMethod<dynamic>(
+        'setServerKeepAlive',
+        <String, dynamic>{'enabled': enabled},
+      );
+    } on MissingPluginException {
+      return;
+    } on UnsupportedError {
+      return;
+    } catch (_) {}
+  }
+
   static String _fallbackFormatChat(List<Map<String, String>> messages) {
     final buffer = StringBuffer();
     for (final msg in messages) {
@@ -838,6 +857,25 @@ class LlamaLocalService extends ChangeNotifier {
       'GGUF: Downloading $name${approxMb > 0 ? ' (~$approxMb MB)' : ''}',
     );
 
+    if (_isAndroidPlatform) {
+      final nativeResult = await _tryNativeParallelDownload(
+        id: id,
+        name: name,
+        filename: safeFilename,
+        url: url,
+        expectedBytes: expectedBytes,
+        hfToken: hfToken,
+      );
+      if (nativeResult.handled) {
+        _isDownloading = false;
+        _activeDownloadId = null;
+        _activeDownloadName = null;
+        _downloadBytesPerSec = 0.0;
+        _safeNotifyListeners();
+        return nativeResult.path;
+      }
+    }
+
     final client = http.Client();
     _activeHttpClient = client;
 
@@ -981,8 +1019,173 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  Future<({bool handled, String? path})> _tryNativeParallelDownload({
+    required String id,
+    required String name,
+    required String filename,
+    required String url,
+    required int expectedBytes,
+    String? hfToken,
+  }) async {
+    final completer = Completer<String?>();
+    _nativeDownloadCompleter = completer;
+    _usingNativeDownloader = true;
+    bool fallbackToDart = false;
+
+    final sub = _downloadEventChannel.receiveBroadcastStream().listen(
+      (dynamic event) {
+        if (event is! Map) return;
+        final eventId = event['id']?.toString();
+        if (eventId != null && eventId.isNotEmpty && eventId != id) return;
+
+        final status = event['status']?.toString() ?? '';
+        final int receivedBytes = LlamaDeviceInfo._asInt(event['receivedBytes']);
+        final int totalBytesRaw = LlamaDeviceInfo._asInt(event['totalBytes']);
+        final int totalBytes = totalBytesRaw > 0
+            ? totalBytesRaw
+            : (expectedBytes > 0 ? expectedBytes : _downloadTotalBytes);
+        final rawBps = event['bytesPerSec'];
+        final double bps = rawBps is num
+            ? rawBps.toDouble()
+            : (double.tryParse(rawBps?.toString() ?? '') ?? 0.0);
+
+        if (receivedBytes >= 0) {
+          _downloadReceivedBytes = receivedBytes;
+        }
+        if (totalBytes > 0) {
+          _downloadTotalBytes = totalBytes;
+        }
+        _downloadBytesPerSec = bps >= 0 ? bps : 0.0;
+        if (_downloadTotalBytes > 0) {
+          _downloadProgress =
+              (_downloadReceivedBytes / _downloadTotalBytes).clamp(0.0, 1.0);
+        }
+        final int recMb = (_downloadReceivedBytes / (1024 * 1024)).round();
+        final int totalMb = _downloadTotalBytes > 0
+            ? (_downloadTotalBytes / (1024 * 1024)).round().clamp(1, 1 << 30)
+            : 0;
+        _downloadStatusText =
+            totalMb > 0 ? '$recMb / $totalMb MB' : '$recMb MB';
+
+        if (status == 'done') {
+          _downloadProgress = 1.0;
+          _downloadBytesPerSec = 0.0;
+          final path = event['path']?.toString().trim();
+          _log('info', 'GGUF: Downloaded $name ($recMb MB)');
+          _safeNotifyListeners();
+          if (!completer.isCompleted) {
+            completer.complete(
+              (path != null && path.isNotEmpty) ? path : null,
+            );
+          }
+        } else if (status == 'cancelled') {
+          _log('warning', 'GGUF: Download cancelled ($name)');
+          _safeNotifyListeners();
+          if (!completer.isCompleted) {
+            completer.complete(null);
+          }
+        } else if (status == 'error') {
+          final err = event['error']?.toString().trim();
+          _lastError =
+              (err != null && err.isNotEmpty) ? err : 'Download failed.';
+          _log('error', 'GGUF: Download failed ($name): $_lastError');
+          _safeNotifyListeners();
+          if (!completer.isCompleted) {
+            completer.complete(null);
+          }
+        } else {
+          _safeNotifyListeners();
+        }
+      },
+      onError: (Object error) {
+        if (error is MissingPluginException || error is UnsupportedError) {
+          fallbackToDart = true;
+        } else {
+          _lastError = error.toString();
+          _log('error', 'GGUF: Download failed ($name): $_lastError');
+          _safeNotifyListeners();
+        }
+        if (!completer.isCompleted) {
+          completer.complete(null);
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.complete(null);
+        }
+      },
+    );
+    _nativeDownloadSub = sub;
+
+    try {
+      final trimmedToken = hfToken?.trim();
+      await _methodChannel.invokeMethod<dynamic>(
+        'startParallelDownload',
+        <String, dynamic>{
+          'id': id,
+          'name': name,
+          'filename': filename,
+          'url': url,
+          'hfToken':
+              (trimmedToken != null && trimmedToken.isNotEmpty) ? trimmedToken : null,
+        },
+      );
+
+      final resultPath = await completer.future;
+      if (fallbackToDart) {
+        return (handled: false, path: null);
+      }
+      if (resultPath != null && resultPath.isNotEmpty) {
+        await refreshStatus();
+        return (handled: true, path: resultPath);
+      }
+      return (handled: true, path: null);
+    } on MissingPluginException {
+      return (handled: false, path: null);
+    } on UnsupportedError {
+      return (handled: false, path: null);
+    } catch (e) {
+      if (_downloadCancelled) {
+        _log('warning', 'GGUF: Download cancelled ($name)');
+      } else {
+        _lastError = e.toString();
+        _log('error', 'GGUF: Download failed ($name): $_lastError');
+      }
+      return (handled: true, path: null);
+    } finally {
+      if (identical(_nativeDownloadSub, sub)) {
+        _nativeDownloadSub = null;
+      }
+      try {
+        await sub.cancel();
+      } catch (_) {}
+      if (identical(_nativeDownloadCompleter, completer)) {
+        _nativeDownloadCompleter = null;
+      }
+      _usingNativeDownloader = false;
+    }
+  }
+
   void cancelDownload() {
     _downloadCancelled = true;
+    if (_usingNativeDownloader) {
+      _usingNativeDownloader = false;
+      unawaited(
+        _methodChannel
+            .invokeMethod<dynamic>('cancelParallelDownload')
+            .catchError((_) {}),
+      );
+      final sub = _nativeDownloadSub;
+      _nativeDownloadSub = null;
+      if (sub != null) {
+        unawaited(sub.cancel().catchError((_) {}));
+      }
+      final completer = _nativeDownloadCompleter;
+      _nativeDownloadCompleter = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(null);
+      }
+    }
     final client = _activeHttpClient;
     _activeHttpClient = null;
     try {

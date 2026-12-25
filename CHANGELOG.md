@@ -1,3 +1,9 @@
+## Update 1.11.0-beta.4 ([1.11.0-beta.4] - 2026-12-25)
+#### New Features & Performance
+- **Native 6-Connection Parallel HTTP `Range` Downloader with Pause/Resume (`PaiosLlamaPlugin.kt`, `PaiosBackgroundService.kt`, `lib/services/llama_local_service.dart`)**: Replaced single-stream Dart downloads on Android with a native Kotlin 6-coroutine parallel HTTP `Range` downloader using 512 KB buffered `RandomAccessFile` writes, `.part.meta` chunk-level resume support, GGUF magic validation, and `StatFs` free-space checks.
+- **Android Foreground Service for Background Server & Downloads (`PaiosBackgroundService.kt`, `AndroidManifest.xml`, `lib/engine.dart`)**: Added a lightweight `dataSync` foreground service that keeps PAIOS's LAN Local AI Server and multi-GB GGUF downloads alive when backgrounded or screen-off (fixing Android's Cached Apps Freezer killing the web server in the background).
+- **ML Kit GenAI Prompt `1.0.0` GA & Exact `countTokens()` (`android/app/build.gradle.kts`, `FlutterLocalAiPlugin.kt`)**: Upgraded `com.google.mlkit:genai-prompt` from `1.0.0-beta5` to General Availability `1.0.0` and wired real `countTokens()` on AICore completions (with safe fallback).
+
 ## Update 1.11.0-beta.3 ([1.11.0-beta.3] - 2026-12-25)
 #### Fixes & UX
 - **Chats Header GGUF Loading State (`lib/pages/chats.dart`, `lib/engine.dart`)**: Show `Loading…` (`gguf_loading`) in the Chats header chip and `activeModelName` while a local GGUF model is loading instead of flashing `"No GGUF Loaded"`.

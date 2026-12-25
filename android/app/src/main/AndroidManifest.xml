@@ -2,6 +2,8 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Note on hardware gating: Do NOT use <uses-feature android:name="android.hardware.npu" android:required="true" />.
          Google Play Console's Device Catalog currently only maps `android.hardware.npu` to Android 17 (API 37) devices
          (excluding Pixel 8/9, Galaxy S24, and all Android 14/15/16 AICore hardware).
@@ -110,6 +112,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".PaiosBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

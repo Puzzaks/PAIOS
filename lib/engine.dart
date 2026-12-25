@@ -644,10 +644,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
     await _localAiServer.refreshLanUrls();
     if (_localServerEnabled && !isFlutterTestHost) {
-      await _localAiServer.start(
+      final started = await _localAiServer.start(
         portOverride: savedPort,
         allowLanOverride: savedAllowLan,
       );
+      if (started) {
+        unawaited(llamaService.setServerKeepAlive(true));
+      }
     } else {
       _localAiServer.setDesiredPort(savedPort);
       _localAiServer.setDesiredAllowLan(savedAllowLan);
@@ -684,9 +687,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _localServerEnabled = enabled;
     _persistLocalServerSetting('local_server_enabled', enabled);
     if (enabled) {
-      await _localAiServer.start();
+      final started = await _localAiServer.start();
+      if (started) {
+        unawaited(llamaService.setServerKeepAlive(true));
+      }
     } else {
       await _localAiServer.stop();
+      unawaited(llamaService.setServerKeepAlive(false));
     }
     notifyListeners();
   }
@@ -695,7 +702,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _persistLocalServerSetting('local_server_allow_lan', allowLan);
     await _localAiServer.refreshLanUrls();
     if (_localServerEnabled || _localAiServer.isRunning) {
-      await _localAiServer.start(allowLanOverride: allowLan);
+      final started = await _localAiServer.start(allowLanOverride: allowLan);
+      unawaited(llamaService.setServerKeepAlive(started));
     } else {
       _localAiServer.setDesiredAllowLan(allowLan);
     }
@@ -708,7 +716,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         : PaiosLocalAiServer.defaultPort;
     _persistLocalServerSetting('local_server_port', normalizedPort);
     if (_localServerEnabled || _localAiServer.isRunning) {
-      await _localAiServer.start(portOverride: normalizedPort);
+      final started = await _localAiServer.start(portOverride: normalizedPort);
+      unawaited(llamaService.setServerKeepAlive(started));
     } else {
       _localAiServer.setDesiredPort(normalizedPort);
     }
@@ -10632,6 +10641,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _passthroughSubscription?.cancel();
     _aiSubscription?.cancel(); // Cancel stream
     unawaited(_localAiServer.stop());
+    unawaited(llamaService.setServerKeepAlive(false));
     _mcpClient.dispose();
     llamaService.removeListener(_onLlamaServiceUpdated);
     llamaService.dispose();

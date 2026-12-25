@@ -1,3 +1,5 @@
+@file:OptIn(com.google.mlkit.genai.common.ExperimentalGenAiApi::class)
+
 package page.puzzak.geminilocal
 
 import android.app.Activity
@@ -1715,6 +1717,21 @@ class FlutterLocalAiPlugin(
         }
     }
 
+    private suspend fun resolveExactTokenCount(
+        resolved: PaiosModelHelper.ResolvedModelClient,
+        text: String
+    ): Int {
+        val fallback = PaiosModelHelper.countEstimatedTokens(text)
+        if (text.isEmpty()) return fallback
+        val exactTokens = runCatching {
+            val countRequest = PaiosModelHelper.buildRequest(prompt = text)
+            resolved.model.countTokens(countRequest).totalTokens
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+        }.getOrNull()
+        return if (exactTokens != null && exactTokens > 0) exactTokens else fallback
+    }
+
     private suspend fun generateTextAsync(
         prompt: String,
         configMap: Map<*, *>?,
@@ -1777,7 +1794,7 @@ class FlutterLocalAiPlugin(
                 ?: ""
             val thoughtText = response.thoughtProcess.joinToString("") { it.text }
             val finishReason = candidate?.finishReason?.toString()
-            val tokenCount = PaiosModelHelper.countEstimatedTokens(generatedText)
+            val tokenCount = resolveExactTokenCount(resolved, generatedText)
             val resultMap = mutableMapOf<String, Any>(
                 "text" to generatedText,
                 "generationTimeMs" to generationTime,
@@ -2047,7 +2064,7 @@ class FlutterLocalAiPlugin(
                                         candidate?.finishReason
                                     )
                                     val generationTime = System.currentTimeMillis() - startTime
-                                    val tokenCount = PaiosModelHelper.countEstimatedTokens(finalText)
+                                    val tokenCount = resolveExactTokenCount(resolved, finalText)
                                     val doneMap = mutableMapOf<String, Any>(
                                         "status" to "done",
                                         "text" to finalText,
@@ -2104,7 +2121,7 @@ class FlutterLocalAiPlugin(
 
                         val fullResponse = fullResponseBuilder.toString()
                         val generationTime = System.currentTimeMillis() - startTime
-                        val tokenCount = PaiosModelHelper.countEstimatedTokens(fullResponse)
+                        val tokenCount = resolveExactTokenCount(resolved, fullResponse)
                         val doneMap = mutableMapOf<String, Any>(
                             "status" to "done",
                             "text" to fullResponse,
