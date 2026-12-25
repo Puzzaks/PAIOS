@@ -40,6 +40,9 @@ class ChatsPageState extends State<ChatsPage> {
     try {
       final dynamic dynEngine = engine;
       if (dynEngine.isLlamaBackend == true) {
+        if (dynEngine.llamaService?.isLoadingModel == true) {
+          return engine.dict.value("gguf_loading");
+        }
         final String? loadedName =
             dynEngine.llamaService?.loadedModelName as String?;
         if (loadedName != null && loadedName.trim().isNotEmpty) {

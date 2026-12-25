@@ -1,3 +1,8 @@
+## Update 1.11.0-beta.3 ([1.11.0-beta.3] - 2026-12-25)
+#### Fixes & UX
+- **Chats Header GGUF Loading State (`lib/pages/chats.dart`, `lib/engine.dart`)**: Show `Loading…` (`gguf_loading`) in the Chats header chip and `activeModelName` while a local GGUF model is loading instead of flashing `"No GGUF Loaded"`.
+- **HuggingFace Explorer Parameter/Size & Fits-RAM Filters (`lib/services/hf_gguf_service.dart`, `lib/pages/settings/hf_explorer.dart`, `lib/pages/settings/model.dart`)**: Added `expand[]=gguf` metadata parsing (`paramCount`, `architecture`, `contextLength`, `tags`), Parameter/Size filter chips (`All`, `≤ 2B`, `2–4B`, `4–9B`, `9B+`), a `Fits RAM` file filter chip, compact `params · architecture · context` badges on every repo card, moved active custom GGUF download cards into **Installed Models** (instead of the active model status card), and resolved 2 `use_build_context_synchronously` lint infos.
+
 ## Update 1.11.0-beta.2 ([1.11.0-beta.2] - 2026-12-25)
 #### New Features & Performance
 - **KV Prefix Caching & Live Prefill Progress (`paios_llama_jni.cpp`, `PaiosLlamaBridge.kt`, `PaiosLlamaPlugin.kt`, `lib/services/llama_local_service.dart`, `lib/pages/chat.dart`)**: Reuses the longest common prompt prefix in the KV cache across turns (dramatically slashing follow-up TTFT on multi-turn & MCP chats, with safe fallback for recurrent RWKV models), and streams live 256-token prefill progress (`Reading prompt X / Y` + determinate progress bar) during long TTFT spool-up.

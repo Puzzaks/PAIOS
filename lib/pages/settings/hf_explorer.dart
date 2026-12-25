@@ -19,6 +19,8 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
 
   String _sort = 'downloads';
   String _quantFilter = 'ALL';
+  String _paramSizeFilter = 'ALL';
+  bool _fitsRamOnly = false;
   String? _hfToken;
 
   bool _isSearching = false;
@@ -65,6 +67,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
         includeGated: _hfToken != null && _hfToken!.isNotEmpty,
         limit: 20,
         hfToken: _hfToken,
+        paramSizeFilter: _paramSizeFilter,
       );
       if (!mounted) return;
       setState(() {
@@ -122,6 +125,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
   }
 
   Future<void> _showTokenDialog(BuildContext context, AIEngine engine) async {
+    final messenger = ScaffoldMessenger.of(context);
     final controller = TextEditingController(text: _hfToken ?? '');
     final bool hasExisting = _hfToken != null && _hfToken!.isNotEmpty;
 
@@ -180,7 +184,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
       await _hfService.clearToken();
       if (!mounted) return;
       setState(() => _hfToken = null);
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text(engine.dict.value('hf_token_cleared'))),
       );
       await _runSearch();
@@ -188,10 +192,27 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
       await _hfService.saveToken(entered);
       if (!mounted) return;
       setState(() => _hfToken = entered);
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text(engine.dict.value('hf_token_saved'))),
       );
       await _runSearch();
+    }
+  }
+
+  String _paramSizeLabel(AIEngine engine, String filter) {
+    switch (filter) {
+      case 'ALL':
+        return engine.dict.value('hf_quant_all');
+      case '<=2B':
+        return '≤ 2B';
+      case '2B-4B':
+        return '2–4B';
+      case '4B-9B':
+        return '4–9B';
+      case '9B+':
+        return '9B+';
+      default:
+        return filter;
     }
   }
 
@@ -558,6 +579,26 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final bool isExpanded = _expandedRepoId == repo.id;
+    final List<String> metaParts = <String>[
+      if (repo.formattedParams != null && repo.formattedParams!.isNotEmpty)
+        repo.formattedParams!,
+      if (repo.architecture != null && repo.architecture!.isNotEmpty)
+        repo.architecture!,
+      if (repo.formattedContext != null && repo.formattedContext!.isNotEmpty)
+        repo.formattedContext!,
+    ];
+    final List<HfGgufFile> visibleFiles = _fitsRamOnly
+        ? _expandedFiles
+            .where(
+              (HfGgufFile f) =>
+                  llama.evaluateRamFit(
+                    f.sizeBytes,
+                    nCtx: engine.llamaContextSize,
+                  ) !=
+                  RamFitLevel.mayOom,
+            )
+            .toList()
+        : _expandedFiles;
 
     return Card(
       clipBehavior: Clip.hardEdge,
@@ -589,6 +630,28 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                        if (metaParts.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              metaParts.join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelSmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 6),
                         Wrap(
                           spacing: 10,
@@ -701,7 +764,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                   ],
                 ),
               )
-            else if (_expandedFiles.isEmpty)
+            else if (visibleFiles.isEmpty)
               Padding(
                 padding: const EdgeInsets.all(14),
                 child: Text(
@@ -712,7 +775,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                 ),
               )
             else
-              for (int i = 0; i < _expandedFiles.length; i++) ...[
+              for (int i = 0; i < visibleFiles.length; i++) ...[
                 if (i > 0)
                   Divider(
                     height: 1,
@@ -720,7 +783,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                     endIndent: 14,
                     color: colorScheme.outlineVariant.withValues(alpha: 0.35),
                   ),
-                _buildFileRow(context, engine, llama, repo, _expandedFiles[i]),
+                _buildFileRow(context, engine, llama, repo, visibleFiles[i]),
               ],
           ],
         ],
@@ -855,7 +918,53 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                                     _runSearch();
                                   },
                                 ),
+                                FilterChip(
+                                  label: Text(
+                                    engine.dict.value('gguf_ram_fits'),
+                                  ),
+                                  selected: _fitsRamOnly,
+                                  visualDensity: VisualDensity.compact,
+                                  materialTapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  onSelected: (bool selected) {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _fitsRamOnly = selected);
+                                  },
+                                ),
                               ],
+                            ),
+                            const SizedBox(height: 8),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: HfGgufService.paramSizeFilters
+                                    .map((String sizeFilter) {
+                                  final bool selected =
+                                      _paramSizeFilter == sizeFilter;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      label: Text(
+                                        _paramSizeLabel(engine, sizeFilter),
+                                      ),
+                                      selected: selected,
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      onSelected: (_) {
+                                        if (_paramSizeFilter == sizeFilter) {
+                                          return;
+                                        }
+                                        HapticFeedback.selectionClick();
+                                        setState(
+                                          () => _paramSizeFilter = sizeFilter,
+                                        );
+                                        _runSearch();
+                                      },
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
                             ),
                             const SizedBox(height: 8),
                             SingleChildScrollView(

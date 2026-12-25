@@ -1990,6 +1990,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   String get activeModelName {
     if (isLlamaBackend) {
+      if (llamaService.isLoadingModel) {
+        return dict.value('gguf_loading');
+      }
       return llamaService.loadedModelName ?? dict.value('gguf_no_model_loaded');
     }
     final raw = modelInfo["baseModelName"]?.toString().trim();

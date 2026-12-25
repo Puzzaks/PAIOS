@@ -638,10 +638,6 @@ class ModelSettingsState extends State<ModelSettings> {
                   ],
                 ),
               ],
-              if (isDownloadingOtherCustom) ...[
-                const SizedBox(height: 10),
-                _buildGgufDownloadCardSection(context, engine, llama),
-              ],
               if (llama.lastError != null &&
                   llama.lastError!.trim().isNotEmpty) ...[
                 const SizedBox(height: 10),
@@ -817,7 +813,12 @@ class ModelSettingsState extends State<ModelSettings> {
         context: context,
       ),
       cards.cardGroup([
-        if (llama.localModels.isEmpty)
+        if (isDownloadingOtherCustom)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: _buildGgufDownloadCardSection(context, engine, llama),
+          ),
+        if (llama.localModels.isEmpty && !isDownloadingOtherCustom)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             child: Text(

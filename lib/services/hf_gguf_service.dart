@@ -10,6 +10,10 @@ class HfModelRepo {
   final int likes;
   final String? lastModified;
   final bool gated;
+  final int? paramCount;
+  final String? architecture;
+  final int? contextLength;
+  final List<String> tags;
 
   const HfModelRepo({
     required this.id,
@@ -18,13 +22,85 @@ class HfModelRepo {
     required this.likes,
     this.lastModified,
     required this.gated,
+    this.paramCount,
+    this.architecture,
+    this.contextLength,
+    this.tags = const <String>[],
   });
+
+  static final RegExp _paramIdRegex = RegExp(
+    r'(?<![a-z0-9])(\d+(?:\.\d+)?)([bm])(?![a-z0-9])',
+    caseSensitive: false,
+  );
 
   static int _asInt(dynamic value) {
     if (value is int) return value;
     if (value is num) return value.toInt();
     if (value is String) return int.tryParse(value.trim()) ?? 0;
     return 0;
+  }
+
+  static int? _asPositiveIntOrNull(dynamic value) {
+    final parsed = _asInt(value);
+    return parsed > 0 ? parsed : null;
+  }
+
+  static int? _parseParamCountFromId(String id) {
+    final repoName = id.contains('/') ? id.split('/').last : id;
+    final match = _paramIdRegex.firstMatch(repoName);
+    if (match == null) return null;
+    final numVal = double.tryParse(match.group(1) ?? '');
+    final unit = match.group(2)?.toLowerCase();
+    if (numVal == null || numVal <= 0 || unit == null) return null;
+    if (unit == 'b') {
+      return (numVal * 1000000000.0).round();
+    }
+    if (unit == 'm') {
+      return (numVal * 1000000.0).round();
+    }
+    return null;
+  }
+
+  String? get formattedParams {
+    final count = paramCount;
+    if (count == null || count <= 0) return null;
+    if (count >= 1000000000) {
+      final b = count / 1000000000.0;
+      if (b >= 100) return '${b.round()}B';
+      final fixed = b.toStringAsFixed(1);
+      final cleaned =
+          fixed.endsWith('.0') ? fixed.substring(0, fixed.length - 2) : fixed;
+      return '${cleaned}B';
+    }
+    if (count >= 1000000) {
+      return '${(count / 1000000.0).round()}M';
+    }
+    if (count >= 1000) {
+      return '${(count / 1000.0).round()}K';
+    }
+    return count.toString();
+  }
+
+  String? get formattedContext {
+    final ctx = contextLength;
+    if (ctx == null || ctx <= 0) return null;
+    if (ctx >= 1000000) {
+      if (ctx % 1048576 == 0) {
+        return '${ctx ~/ 1048576}M';
+      }
+      final m = ctx / 1000000.0;
+      final fixed = m.toStringAsFixed(1);
+      final cleaned =
+          fixed.endsWith('.0') ? fixed.substring(0, fixed.length - 2) : fixed;
+      return '${cleaned}M';
+    }
+    if (ctx >= 1024) {
+      if (ctx % 1024 == 0) {
+        return '${ctx ~/ 1024}K';
+      }
+      return '${(ctx / 1000.0).round()}K';
+    }
+    return ctx.toString();
   }
 
   factory HfModelRepo.fromJson(Map<String, dynamic> json) {
@@ -37,6 +113,31 @@ class HfModelRepo {
     final bool isGated = rawGated != null && rawGated != false;
     final rawModified = json['lastModified']?.toString().trim();
 
+    int? paramCount;
+    String? architecture;
+    int? contextLength;
+    final dynamic rawGguf = json['gguf'];
+    if (rawGguf is Map) {
+      paramCount = _asPositiveIntOrNull(rawGguf['total']);
+      final rawArch = rawGguf['architecture']?.toString().trim();
+      if (rawArch != null && rawArch.isNotEmpty) {
+        architecture = rawArch;
+      }
+      contextLength = _asPositiveIntOrNull(rawGguf['context_length']);
+    }
+    paramCount ??= _parseParamCountFromId(id);
+
+    final tags = <String>[];
+    final dynamic rawTags = json['tags'];
+    if (rawTags is List) {
+      for (final tag in rawTags) {
+        final s = tag?.toString().trim();
+        if (s != null && s.isNotEmpty) {
+          tags.add(s);
+        }
+      }
+    }
+
     return HfModelRepo(
       id: id,
       author: author,
@@ -45,6 +146,10 @@ class HfModelRepo {
       lastModified:
           (rawModified != null && rawModified.isNotEmpty) ? rawModified : null,
       gated: isGated,
+      paramCount: paramCount,
+      architecture: architecture,
+      contextLength: contextLength,
+      tags: List<String>.unmodifiable(tags),
     );
   }
 }
@@ -85,6 +190,33 @@ class HfGgufService {
     'Q8_0',
     'IQ4_XS',
   ];
+
+  static const List<String> paramSizeFilters = <String>[
+    'ALL',
+    '<=2B',
+    '2B-4B',
+    '4B-9B',
+    '9B+',
+  ];
+
+  static bool matchesParamFilter(HfModelRepo repo, String filter) {
+    final normalized = filter.trim().toUpperCase();
+    if (normalized.isEmpty || normalized == 'ALL') return true;
+    final count = repo.paramCount;
+    if (count == null || count <= 0) return false;
+    switch (normalized) {
+      case '<=2B':
+        return count <= 2300000000;
+      case '2B-4B':
+        return count > 2000000000 && count <= 4500000000;
+      case '4B-9B':
+        return count > 4000000000 && count <= 9500000000;
+      case '9B+':
+        return count > 9000000000;
+      default:
+        return true;
+    }
+  }
 
   static final RegExp _quantRegex = RegExp(
     r'(IQ[1-4]_[A-Z0-9_]+|Q[2-8]_[0-9A-Z_]+|F16|BF16|F32)',
@@ -152,22 +284,39 @@ class HfGgufService {
     String sort = 'downloads',
     bool includeGated = false,
     int limit = 20,
+    String paramSizeFilter = 'ALL',
     String? hfToken,
   }) async {
     const allowedSorts = <String>{'downloads', 'likes', 'lastModified'};
     final effectiveSort = allowedSorts.contains(sort) ? sort : 'downloads';
     final effectiveLimit = limit.clamp(1, 100);
     final trimmedQuery = query.trim();
+    final normalizedParamFilter = paramSizeFilter.trim().toUpperCase();
+    final hasParamFilter =
+        normalizedParamFilter.isNotEmpty && normalizedParamFilter != 'ALL';
+    final requestLimit = hasParamFilter
+        ? (effectiveLimit > 50 ? effectiveLimit : 50)
+        : effectiveLimit;
 
-    final queryParams = <String, String>{
-      if (trimmedQuery.isNotEmpty) 'search': trimmedQuery,
-      'filter': 'gguf',
-      'sort': effectiveSort,
-      'direction': '-1',
-      'limit': effectiveLimit.toString(),
-    };
+    final queryParts = <String>[
+      if (trimmedQuery.isNotEmpty)
+        'search=${Uri.encodeQueryComponent(trimmedQuery)}',
+      'filter=gguf',
+      'sort=${Uri.encodeQueryComponent(effectiveSort)}',
+      'direction=-1',
+      'limit=$requestLimit',
+      'expand[]=gguf',
+      'expand[]=tags',
+      'expand[]=downloads',
+      'expand[]=likes',
+      'expand[]=lastModified',
+      'expand[]=gated',
+      'expand[]=pipeline_tag',
+    ];
 
-    final uri = Uri.https('huggingface.co', '/api/models', queryParams);
+    final uri = Uri.parse(
+      'https://huggingface.co/api/models?${queryParts.join('&')}',
+    );
     final client = _client ?? http.Client();
     final ownsClient = _client == null;
     try {
@@ -189,7 +338,12 @@ class HfGgufService {
         final repo = HfModelRepo.fromJson(Map<String, dynamic>.from(item));
         if (repo.id.isEmpty) continue;
         if (repo.gated && !includeGated) continue;
+        if (hasParamFilter &&
+            !matchesParamFilter(repo, normalizedParamFilter)) {
+          continue;
+        }
         results.add(repo);
+        if (results.length >= effectiveLimit) break;
       }
       return results;
     } finally {
