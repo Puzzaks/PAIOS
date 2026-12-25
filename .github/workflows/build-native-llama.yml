@@ -50,9 +50,10 @@ jobs:
           llama = work / "llama.cpp"
           npu = work / "pixel-tensor-npu"
 
-          # Copy ggml-g6npu backend
+          # Copy ggml-g6npu backend & core/
           dst = llama / "ggml/src/ggml-g6npu"
           shutil.copytree(npu / "backends/ggml", dst, dirs_exist_ok=True)
+          shutil.copytree(npu / "core", llama / "ggml/core", dirs_exist_ok=True)
           shutil.copy2(npu / "backends/ggml/ggml-g6npu.h", llama / "ggml/include/ggml-g6npu.h")
 
           # Vanilla llama.cpp compatibility fix for is_turbo
@@ -61,10 +62,6 @@ jobs:
               "bool is_turbo(ggml_type t) { return t == GGML_TYPE_TURBO2_0 || t == GGML_TYPE_TURBO3_0 || t == GGML_TYPE_TURBO4_0; }",
               'bool is_turbo(ggml_type t) { const char * n = ggml_type_name(t); return n && strncmp(n, "turbo", 5) == 0; }'
           ))
-
-          # Point ggml-g6npu CMakeLists.txt to core/
-          cm = dst / "CMakeLists.txt"
-          cm.write_text(cm.read_text().replace("${CMAKE_CURRENT_SOURCE_DIR}/../../core", str((npu / "core").resolve())))
 
           # Wire into ggml/CMakeLists.txt and ggml/src/CMakeLists.txt
           ggml_cm = llama / "ggml/CMakeLists.txt"
