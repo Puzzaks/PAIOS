@@ -63,9 +63,9 @@ class PaiosLlamaPlugin :
         private const val EVENT_CHANNEL = "page.puzzak.paios/llama_events"
         private const val DOWNLOAD_EVENT_CHANNEL = "page.puzzak.paios/llama_download_events"
         private const val REQUEST_PICK_GGUF = 4209
-        private const val PARALLEL_CONNECTIONS = 6
+        private const val PARALLEL_CONNECTIONS = 3
         private const val PARALLEL_MIN_BYTES = 8L * 1024L * 1024L
-        private const val DOWNLOAD_BUFFER_BYTES = 512 * 1024
+        private const val DOWNLOAD_BUFFER_BYTES = 1024 * 1024
         private const val STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
         private const val MAX_REDIRECTS = 8
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
@@ -1435,6 +1435,7 @@ class PaiosLlamaPlugin :
                 connectTimeout = 20_000
                 readTimeout = 30_000
                 setRequestProperty("User-Agent", "PAIOS-Android/1.0")
+                setRequestProperty("Accept-Encoding", "identity")
                 if (!hfToken.isNullOrBlank() && isHuggingFaceHost(urlObj.host)) {
                     setRequestProperty("Authorization", "Bearer $hfToken")
                 }
@@ -1591,17 +1592,30 @@ class PaiosLlamaPlugin :
                     RandomAccessFile(partFile, "rw").use { raf ->
                         raf.seek(rangeStart)
                         conn.inputStream.use { input ->
-                            val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                            // Accumulate TCP packets into a 1 MB userspace write buffer so we only
+                            // issue 1 random-offset flash write syscall per 1 MB instead of per 4-16 KB packet.
+                            val writeBuf = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                            var buffered = 0
                             while (written < chunkLength) {
                                 coroutineContext.ensureActive()
-                                val read = input.read(buffer)
+                                val remaining = chunkLength - written - buffered
+                                if (remaining <= 0L) break
+                                val space = minOf((writeBuf.size - buffered).toLong(), remaining).toInt()
+                                val read = input.read(writeBuf, buffered, space)
                                 if (read <= 0) break
-                                val remaining = chunkLength - written
-                                val toWrite = minOf(read.toLong(), remaining).toInt()
-                                raf.write(buffer, 0, toWrite)
-                                written += toWrite
+                                buffered += read
+                                totalReceived.addAndGet(read.toLong())
+                                if (buffered >= writeBuf.size || (written + buffered) >= chunkLength) {
+                                    raf.write(writeBuf, 0, buffered)
+                                    written += buffered
+                                    chunkCounter.set(written)
+                                    buffered = 0
+                                }
+                            }
+                            if (buffered > 0) {
+                                raf.write(writeBuf, 0, buffered)
+                                written += buffered
                                 chunkCounter.set(written)
-                                totalReceived.addAndGet(toWrite.toLong())
                             }
                         }
                     }
@@ -1639,7 +1653,7 @@ class PaiosLlamaPlugin :
             if (code !in 200..299) {
                 throw IOException("HTTP $code")
             }
-            FileOutputStream(partFile).use { output ->
+            java.io.BufferedOutputStream(FileOutputStream(partFile), DOWNLOAD_BUFFER_BYTES).use { output ->
                 conn.inputStream.use { input ->
                     val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                     while (true) {

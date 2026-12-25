@@ -1,3 +1,7 @@
+## Update 1.11.0-beta.5 ([1.11.0-beta.5] - 2026-12-25)
+#### Fixes & Performance
+- **Parallel GGUF Downloader Throughput Fix (`PaiosLlamaPlugin.kt`)**: Fixed flash write-amplification & TCP contention in the native Range downloader by accumulating TCP reads into a **1 MB userspace write buffer** before flushing to `RandomAccessFile` (eliminating per-packet 4–16 KB random-offset syscalls), tuning concurrency from 6 → **3** parallel connections for steady Wi-Fi/CDN throughput, and sending `Accept-Encoding: identity` to skip transparent gzip wrapper overhead on binary `.gguf` files.
+
 ## Update 1.11.0-beta.4 ([1.11.0-beta.4] - 2026-12-25)
 #### New Features & Performance
 - **Native 6-Connection Parallel HTTP `Range` Downloader with Pause/Resume (`PaiosLlamaPlugin.kt`, `PaiosBackgroundService.kt`, `lib/services/llama_local_service.dart`)**: Replaced single-stream Dart downloads on Android with a native Kotlin 6-coroutine parallel HTTP `Range` downloader using 512 KB buffered `RandomAccessFile` writes, `.part.meta` chunk-level resume support, GGUF magic validation, and `StatFs` free-space checks.
