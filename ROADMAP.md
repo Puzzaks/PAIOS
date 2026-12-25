@@ -119,6 +119,12 @@
     - Add an opt-in Android Jetpack `androidx.appfunctions` bridge to `m3x_mesh` so third-party developers and Puzzak apps can build once for `m3x_mesh` and optionally expose safe actions to Android 16/17+ system Automation / AppFunctions as well.
  - [ ] **Voice chat**
     - Real-time, low-latency voice interaction (running locally). Possibly, ability to join chats on social media apps or act on behalf of user
+ - [ ] **Optional Shizuku Integration — Background Server Whitelist & Live Native `logcat`** *(Planned `1.11.0-beta.3`)*
+    - Opt-in Shizuku (`uid=2000 shell`) helper to whitelist PAIOS from Android Doze/App Standby (`dumpsys deviceidle whitelist`) for rock-solid background GGUF / LAN Local AI Server uptime and capture native C++/AICore `logcat` directly in **Logs and Analytics** for 1-tap bug reports.
+ - [ ] **Optional Shizuku Integration — Offline UI Automation & Silent Screen Context** *(Planned `1.12.x`)*
+    - Use `uiautomator dump` (compact UI hierarchy XML), `screencap -p` (no MediaProjection popup), and user-confirmed `input tap/swipe/text` so PAIOS's on-device agent can inspect and automate any Android app completely offline.
+ - [ ] **Optional Shizuku Integration — System Control Agent Tools** *(Planned later)*
+    - Safe, user-confirmed OS control tools (`settings put`, app launch/stop, connectivity/Doze toggles) without requiring root or companion apps for every system setting.
  - [ ] **And much, much more**
 
 ## Phase 4.5 `Context Compacting & Local RAG` 0/2
