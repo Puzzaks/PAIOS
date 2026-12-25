@@ -1,6 +1,11 @@
 name: Build Native llama.cpp (G6NPU + Vulkan)
 
 on:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/build-native-llama.yml'
+      - 'android/app/src/main/cpp/paios_llama_jni.cpp'
   workflow_dispatch:
     inputs:
       llama_commit:
@@ -32,7 +37,7 @@ jobs:
           mkdir llama.cpp && cd llama.cpp
           git init
           git remote add origin https://github.com/ggml-org/llama.cpp.git
-          git fetch --depth 1 origin "${{ inputs.llama_commit }}"
+          git fetch --depth 1 origin "${{ inputs.llama_commit || 'fd27b2034905f8dadd8bd6d2cc44595f4929d391' }}"
           git checkout FETCH_HEAD
 
       - name: Wire GGML_G6NPU & patches
@@ -105,9 +110,9 @@ jobs:
           add_library(paios_llama SHARED ${CMAKE_CURRENT_SOURCE_DIR}/../../android/app/src/main/cpp/paios_llama_jni.cpp)
           target_link_libraries(paios_llama PRIVATE llama ggml log dl)
           EOF
-          VULKAN_FLAG="OFF"
-          if [ "${{ inputs.enable_vulkan }}" = "true" ]; then
-            VULKAN_FLAG="ON"
+          VULKAN_FLAG="ON"
+          if [ "${{ inputs.enable_vulkan }}" = "false" ]; then
+            VULKAN_FLAG="OFF"
           fi
           cmake -S native_work/wrapper -B native_work/out_arm64 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="${NDK_HOME}/build/cmake/android.toolchain.cmake" \
