@@ -24,6 +24,11 @@ class LlamaDeviceInfo {
   final String? loadedModelPath;
   final String? loadedModelDesc;
   final String? loadError;
+  final int totalRamBytes;
+  final int availRamBytes;
+  final bool lowMemory;
+  final int freeStorageBytes;
+  final int totalStorageBytes;
 
   const LlamaDeviceInfo({
     required this.abi,
@@ -41,6 +46,11 @@ class LlamaDeviceInfo {
     this.loadedModelPath,
     this.loadedModelDesc,
     this.loadError,
+    this.totalRamBytes = 0,
+    this.availRamBytes = 0,
+    this.lowMemory = false,
+    this.freeStorageBytes = 0,
+    this.totalStorageBytes = 0,
   });
 
   static String? _nonEmptyString(dynamic value) {
@@ -60,6 +70,13 @@ class LlamaDeviceInfo {
     return false;
   }
 
+  static int _asInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? 0;
+    return 0;
+  }
+
   factory LlamaDeviceInfo.fromMap(Map<dynamic, dynamic> map) {
     return LlamaDeviceInfo(
       abi: (map['abi'] ?? '').toString(),
@@ -77,6 +94,71 @@ class LlamaDeviceInfo {
       loadedModelPath: _nonEmptyString(map['loadedModelPath']),
       loadedModelDesc: _nonEmptyString(map['loadedModelDesc']),
       loadError: _nonEmptyString(map['loadError']),
+      totalRamBytes: _asInt(map['totalRamBytes']),
+      availRamBytes: _asInt(map['availRamBytes']),
+      lowMemory: _asBool(map['lowMemory']),
+      freeStorageBytes: _asInt(map['freeStorageBytes']),
+      totalStorageBytes: _asInt(map['totalStorageBytes']),
+    );
+  }
+}
+
+enum RamFitLevel { fits, tight, mayOom, unknown }
+
+class LlamaStorageBreakdown {
+  final int ggufModelsBytes;
+  final int ggufModelsCount;
+  final int npuKernelsBytes;
+  final int npuPackCacheBytes;
+  final int chatImagesBytes;
+  final int chatImagesCount;
+  final int hiveDbBytes;
+  final int freeStorageBytes;
+  final int totalStorageBytes;
+  final int totalRamBytes;
+  final int availRamBytes;
+
+  const LlamaStorageBreakdown({
+    this.ggufModelsBytes = 0,
+    this.ggufModelsCount = 0,
+    this.npuKernelsBytes = 0,
+    this.npuPackCacheBytes = 0,
+    this.chatImagesBytes = 0,
+    this.chatImagesCount = 0,
+    this.hiveDbBytes = 0,
+    this.freeStorageBytes = 0,
+    this.totalStorageBytes = 0,
+    this.totalRamBytes = 0,
+    this.availRamBytes = 0,
+  });
+
+  int get totalPaiosBytes =>
+      ggufModelsBytes +
+      npuKernelsBytes +
+      npuPackCacheBytes +
+      chatImagesBytes +
+      hiveDbBytes;
+
+  static int _asInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? 0;
+    return 0;
+  }
+
+  factory LlamaStorageBreakdown.fromMap(Map<dynamic, dynamic> map) {
+    return LlamaStorageBreakdown(
+      ggufModelsBytes: _asInt(map['ggufModelsBytes']),
+      ggufModelsCount: _asInt(map['ggufModelsCount']),
+      npuKernelsBytes: _asInt(map['npuKernelsBytes']),
+      npuPackCacheBytes: _asInt(map['npuPackCacheBytes']),
+      chatImagesBytes: _asInt(map['chatImagesBytes']),
+      chatImagesCount: _asInt(map['chatImagesCount']),
+      hiveDbBytes: _asInt(map['hiveDbBytes']),
+      freeStorageBytes: _asInt(map['freeStorageBytes']),
+      totalStorageBytes: _asInt(map['totalStorageBytes']),
+      totalRamBytes: _asInt(map['totalRamBytes']),
+      availRamBytes: _asInt(map['availRamBytes']),
     );
   }
 }
@@ -172,8 +254,12 @@ class LlamaLocalService extends ChangeNotifier {
   String? _lastError;
   bool _isDownloading = false;
   String? _activeDownloadId;
+  String? _activeDownloadName;
   double _downloadProgress = 0.0;
   String _downloadStatusText = '';
+  int _downloadReceivedBytes = 0;
+  int _downloadTotalBytes = 0;
+  double _downloadBytesPerSec = 0.0;
 
   http.Client? _activeHttpClient;
   File? _activePartFile;
@@ -209,8 +295,104 @@ class LlamaLocalService extends ChangeNotifier {
   String? get lastError => _lastError;
   bool get isDownloading => _isDownloading;
   String? get activeDownloadId => _activeDownloadId;
+  String? get activeDownloadName => _activeDownloadName;
   double get downloadProgress => _downloadProgress;
   String get downloadStatusText => _downloadStatusText;
+  int get downloadReceivedBytes => _downloadReceivedBytes;
+  int get downloadTotalBytes => _downloadTotalBytes;
+  double get downloadBytesPerSec => _downloadBytesPerSec;
+  int get downloadRemainingBytes =>
+      _downloadTotalBytes > _downloadReceivedBytes
+          ? _downloadTotalBytes - _downloadReceivedBytes
+          : 0;
+
+  RamFitLevel evaluateRamFit(int modelBytes, {int nCtx = 4096}) {
+    if (_deviceInfo == null ||
+        _deviceInfo!.totalRamBytes <= 0 ||
+        modelBytes <= 0) {
+      return RamFitLevel.unknown;
+    }
+    final int footprint = modelBytes + (nCtx * 64 * 1024);
+    final int usable = (_deviceInfo!.totalRamBytes * 0.55).round();
+    if (footprint <= usable * 0.75) {
+      return RamFitLevel.fits;
+    }
+    if (footprint <= usable) {
+      return RamFitLevel.tight;
+    }
+    return RamFitLevel.mayOom;
+  }
+
+  Future<LlamaStorageBreakdown?> getStorageBreakdown() async {
+    if (!_isAndroidPlatform) return null;
+    try {
+      final raw = await _methodChannel
+          .invokeMapMethod<dynamic, dynamic>('getStorageBreakdown');
+      if (raw != null) {
+        return LlamaStorageBreakdown.fromMap(raw);
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on UnsupportedError {
+      return null;
+    } catch (e) {
+      _lastError = e.toString();
+      return null;
+    }
+  }
+
+  static int _parseFreedBytes(dynamic res) {
+    if (res is int) return res;
+    if (res is num) return res.toInt();
+    if (res is Map) {
+      final raw = res['freedBytes'] ?? res['bytes'];
+      if (raw is int) return raw;
+      if (raw is num) return raw.toInt();
+      return int.tryParse(raw?.toString() ?? '') ?? 0;
+    }
+    return int.tryParse(res?.toString() ?? '') ?? 0;
+  }
+
+  Future<int> clearNpuPackCache() async {
+    if (!_isAndroidPlatform) return 0;
+    try {
+      final res =
+          await _methodChannel.invokeMethod<dynamic>('clearNpuPackCache');
+      final freed = _parseFreedBytes(res);
+      _log('info', 'GGUF: Cleared NPU pack cache ($freed bytes)');
+      await refreshStatus();
+      return freed;
+    } on MissingPluginException {
+      return 0;
+    } on UnsupportedError {
+      return 0;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotifyListeners();
+      return 0;
+    }
+  }
+
+  Future<int> clearTempMediaCache() async {
+    if (!_isAndroidPlatform) return 0;
+    try {
+      final res =
+          await _methodChannel.invokeMethod<dynamic>('clearTempMediaCache');
+      final freed = _parseFreedBytes(res);
+      _log('info', 'GGUF: Cleared temp media cache ($freed bytes)');
+      await refreshStatus();
+      return freed;
+    } on MissingPluginException {
+      return 0;
+    } on UnsupportedError {
+      return 0;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotifyListeners();
+      return 0;
+    }
+  }
 
   static bool get _isAndroidPlatform {
     if (kIsWeb) return false;
@@ -553,7 +735,24 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
-  Future<String?> downloadPreset(CuratedGgufPreset preset) async {
+  Future<String?> downloadPreset(CuratedGgufPreset preset) {
+    return downloadCustomGguf(
+      id: preset.id,
+      name: preset.name,
+      filename: preset.filename,
+      url: preset.url,
+      expectedBytes: preset.approxBytes,
+    );
+  }
+
+  Future<String?> downloadCustomGguf({
+    required String id,
+    required String name,
+    required String filename,
+    required String url,
+    int expectedBytes = 0,
+    String? hfToken,
+  }) async {
     if (_isDownloading) return null;
     if (_deviceInfo == null || _deviceInfo!.modelsDir.isEmpty) {
       await refreshStatus();
@@ -565,15 +764,45 @@ class LlamaLocalService extends ChangeNotifier {
       return null;
     }
 
+    final int freeBytes = _deviceInfo?.freeStorageBytes ?? 0;
+    const int safetyMarginBytes = 256 * 1024 * 1024;
+    if (freeBytes > 0 &&
+        expectedBytes > 0 &&
+        (expectedBytes + safetyMarginBytes) > freeBytes) {
+      _lastError = 'insufficient_storage';
+      _log(
+        'warning',
+        'GGUF: Insufficient storage for $name (need ~${((expectedBytes + safetyMarginBytes) / (1024 * 1024)).round()} MB, free ${(freeBytes / (1024 * 1024)).round()} MB)',
+      );
+      _safeNotifyListeners();
+      return null;
+    }
+
+    final safeFilename =
+        filename.replaceAll('\\', '/').split('/').last.trim();
+    if (safeFilename.isEmpty) {
+      _lastError = 'Invalid model filename.';
+      _safeNotifyListeners();
+      return null;
+    }
+
     _isDownloading = true;
-    _activeDownloadId = preset.id;
+    _activeDownloadId = id;
+    _activeDownloadName = name;
     _downloadProgress = 0.0;
-    final approxMb = (preset.approxBytes / (1024 * 1024)).round();
-    _downloadStatusText = '0 / $approxMb MB';
+    _downloadReceivedBytes = 0;
+    _downloadTotalBytes = expectedBytes > 0 ? expectedBytes : 0;
+    _downloadBytesPerSec = 0.0;
+    final approxMb =
+        expectedBytes > 0 ? (expectedBytes / (1024 * 1024)).round() : 0;
+    _downloadStatusText = approxMb > 0 ? '0 / $approxMb MB' : '0 MB';
     _lastError = null;
     _downloadCancelled = false;
     _safeNotifyListeners();
-    _log('info', 'GGUF: Downloading ${preset.name} (${preset.sizeLabel})');
+    _log(
+      'info',
+      'GGUF: Downloading $name${approxMb > 0 ? ' (~$approxMb MB)' : ''}',
+    );
 
     final client = http.Client();
     _activeHttpClient = client;
@@ -582,7 +811,7 @@ class LlamaLocalService extends ChangeNotifier {
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    final finalPath = '${dir.path}${Platform.pathSeparator}${preset.filename}';
+    final finalPath = '${dir.path}${Platform.pathSeparator}$safeFilename';
     final partFile = File('$finalPath.part');
     _activePartFile = partFile;
 
@@ -591,11 +820,15 @@ class LlamaLocalService extends ChangeNotifier {
       if (await partFile.exists()) {
         await partFile.delete();
       }
-      final request = http.Request('GET', Uri.parse(preset.url));
+      final request = http.Request('GET', Uri.parse(url));
+      final trimmedToken = hfToken?.trim();
+      if (trimmedToken != null && trimmedToken.isNotEmpty) {
+        request.headers['Authorization'] = 'Bearer $trimmedToken';
+      }
       final streamedResponse = await client.send(request);
       if (streamedResponse.statusCode != 200) {
         _lastError = 'Download failed (HTTP ${streamedResponse.statusCode}).';
-        _log('error', 'GGUF: Download failed (${preset.name}): $_lastError');
+        _log('error', 'GGUF: Download failed ($name): $_lastError');
         return null;
       }
 
@@ -603,12 +836,17 @@ class LlamaLocalService extends ChangeNotifier {
           (streamedResponse.contentLength != null &&
                   streamedResponse.contentLength! > 0)
               ? streamedResponse.contentLength!
-              : preset.approxBytes;
-      final int totalMb = (totalBytes / (1024 * 1024)).round().clamp(1, 1 << 30);
+              : expectedBytes;
+      _downloadTotalBytes = totalBytes > 0 ? totalBytes : 0;
+      final int totalMb = totalBytes > 0
+          ? (totalBytes / (1024 * 1024)).round().clamp(1, 1 << 30)
+          : 0;
 
       sink = partFile.openWrite();
       int receivedBytes = 0;
+      int lastSpeedBytes = 0;
       final uiThrottle = Stopwatch()..start();
+      final speedWatch = Stopwatch()..start();
 
       await for (final chunk in streamedResponse.stream) {
         if (_downloadCancelled || _disposed) {
@@ -617,11 +855,23 @@ class LlamaLocalService extends ChangeNotifier {
         sink.add(chunk);
         receivedBytes += chunk.length;
         if (uiThrottle.elapsedMilliseconds >= 150) {
+          final elapsedMs = speedWatch.elapsedMilliseconds;
+          if (elapsedMs > 0) {
+            final deltaBytes = receivedBytes - lastSpeedBytes;
+            final double instantBps = (deltaBytes * 1000.0) / elapsedMs;
+            _downloadBytesPerSec = _downloadBytesPerSec <= 0
+                ? instantBps
+                : (_downloadBytesPerSec * 0.65 + instantBps * 0.35);
+            lastSpeedBytes = receivedBytes;
+            speedWatch.reset();
+          }
           uiThrottle.reset();
+          _downloadReceivedBytes = receivedBytes;
           _downloadProgress =
               totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
           final recMb = (receivedBytes / (1024 * 1024)).round();
-          _downloadStatusText = '$recMb / $totalMb MB';
+          _downloadStatusText =
+              totalMb > 0 ? '$recMb / $totalMb MB' : '$recMb MB';
           _safeNotifyListeners();
         }
       }
@@ -634,7 +884,7 @@ class LlamaLocalService extends ChangeNotifier {
         if (await partFile.exists()) {
           await partFile.delete();
         }
-        _log('warning', 'GGUF: Download cancelled (${preset.name})');
+        _log('warning', 'GGUF: Download cancelled ($name)');
         return null;
       }
 
@@ -644,7 +894,7 @@ class LlamaLocalService extends ChangeNotifier {
           await partFile.delete();
         }
         _lastError = 'Downloaded file is not a valid GGUF model.';
-        _log('error', 'GGUF: Download failed (${preset.name}): $_lastError');
+        _log('error', 'GGUF: Download failed ($name): $_lastError');
         return null;
       }
 
@@ -656,9 +906,13 @@ class LlamaLocalService extends ChangeNotifier {
       _activePartFile = null;
 
       _downloadProgress = 1.0;
+      _downloadReceivedBytes = receivedBytes;
+      _downloadTotalBytes = totalBytes > 0 ? totalBytes : receivedBytes;
+      _downloadBytesPerSec = 0.0;
       final finalMb = (receivedBytes / (1024 * 1024)).round();
-      _downloadStatusText = '$finalMb / $totalMb MB';
-      _log('info', 'GGUF: Downloaded ${preset.name} ($finalMb MB)');
+      _downloadStatusText =
+          totalMb > 0 ? '$finalMb / $totalMb MB' : '$finalMb MB';
+      _log('info', 'GGUF: Downloaded $name ($finalMb MB)');
       await refreshStatus();
       return finalPath;
     } catch (e) {
@@ -671,10 +925,10 @@ class LlamaLocalService extends ChangeNotifier {
         }
       } catch (_) {}
       if (_downloadCancelled) {
-        _log('warning', 'GGUF: Download cancelled (${preset.name})');
+        _log('warning', 'GGUF: Download cancelled ($name)');
       } else {
         _lastError = e.toString();
-        _log('error', 'GGUF: Download failed (${preset.name}): $_lastError');
+        _log('error', 'GGUF: Download failed ($name): $_lastError');
       }
       return null;
     } finally {
@@ -687,6 +941,8 @@ class LlamaLocalService extends ChangeNotifier {
       _activePartFile = null;
       _isDownloading = false;
       _activeDownloadId = null;
+      _activeDownloadName = null;
+      _downloadBytesPerSec = 0.0;
       _safeNotifyListeners();
     }
   }
@@ -711,7 +967,11 @@ class LlamaLocalService extends ChangeNotifier {
     }
     _isDownloading = false;
     _activeDownloadId = null;
+    _activeDownloadName = null;
     _downloadProgress = 0.0;
+    _downloadReceivedBytes = 0;
+    _downloadTotalBytes = 0;
+    _downloadBytesPerSec = 0.0;
     _downloadStatusText = '';
     _safeNotifyListeners();
   }
@@ -797,7 +1057,11 @@ class LlamaLocalService extends ChangeNotifier {
 
     _isDownloading = true;
     _activeDownloadId = 'g6_kernels';
+    _activeDownloadName = 'Tensor G6 NPU Kernels';
     _downloadProgress = 0.0;
+    _downloadReceivedBytes = 0;
+    _downloadTotalBytes = 0;
+    _downloadBytesPerSec = 0.0;
     _downloadStatusText = '0 / 0';
     _lastError = null;
     _downloadCancelled = false;
@@ -941,6 +1205,8 @@ class LlamaLocalService extends ChangeNotifier {
       }
       _isDownloading = false;
       _activeDownloadId = null;
+      _activeDownloadName = null;
+      _downloadBytesPerSec = 0.0;
       _safeNotifyListeners();
     }
   }

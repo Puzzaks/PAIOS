@@ -6,8 +6,8 @@ Thank you for your interest in contributing! PAIOS is a Flutter application desi
 
 ### Project Structure
 To help you navigate the codebase, here are the key components:
-- **Core Logic**: `lib/engine.dart` (`AIEngine`) is the central state management provider. It handles initialization, AI generation streams, and app-wide state.
-- **AI Interaction**: `lib/parts/gemini.dart` wraps the raw API calls to the local model.
+- **Core Logic**: `lib/engine.dart` (`AIEngine`) is the central state management provider. It handles initialization, AI generation streams (Google AICore default + optional local GGUF `llama.cpp` backend), and app-wide state.
+- **AI Interaction**: `lib/parts/gemini.dart` wraps Google AICore (`Gemini Nano`), alongside the native `llama.cpp` GGUF engine (`libpaios_llama.so`, ARMv8.2+ SIMD CPU + experimental Pixel 11 Tensor G6 NPU `GGML_G6NPU`), HuggingFace GGUF Explorer, and `Settings -> Storage` management.
 - **Prompt Engineering**: `lib/parts/prompt.dart` constructs the prompts sent to the model (system prompt + user history + context). The **Master Prompt** itself is located at `assets/prompts/system_default.md`.
 - **UI**: All screens are located in `lib/pages/`. `chat.dart` manages the individual chat interface.
 
@@ -54,8 +54,12 @@ I need your help to make PAIOS available to everyone!
 - **Testing**: If you modify the engine, please ensure you test the "Happy Path" (sending a message, getting a response) on a supported device if possible.
 - **Changelog**: The `CHANGELOG.md` will be updated with update notes after the release, I will do my best to include all the changes from the maintainers with due attribution.
 
+### Release & Pre-Release Distribution Policy
+- **Pre-Releases (`alpha` / `beta`)**: Distributed to the **Telegram Testing Group**, **GitHub Pre-Releases**, and **Google Play Internal Testing**.
+- **Stable Releases**: Published across all channels including **Google Play**, **GitHub Releases**, and the self-hosted **F-Droid** repository (`Puzzaks/fdroid`, which receives **stable releases only**).
+
 ### Issues
-- **Bug Reports**: Please include your device model and Android version, as device support is the most critical factor for this app. Make sure that your device is in the [supported devices list](https://developers.google.com/ml-kit/genai#prompt-device) and does not have an unlocked bootloader - this is a Google's AI Core requirement.
+- **Bug Reports**: Please include your device model, Android version, and active backend/model (**Gemini Nano via AI Core** vs. **Local GGUF** on CPU / Tensor G6 NPU). For Gemini Nano issues, make sure your device is in the [supported devices list](https://developers.google.com/ml-kit/genai#prompt-device) and has a locked bootloader (a Google AI Core requirement). Local GGUF inference runs on any ARM64 Android 13+ device without AI Core.
 - **Feature Requests**: I love new ideas! Please check the [Roadmap](ROADMAP.md) to see if it's already planned.
 
 Thank you for helping make local AI better!

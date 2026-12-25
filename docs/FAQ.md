@@ -1,6 +1,6 @@
 # Frequently Asked Questions (FAQ)
 
-Everything you need to know about **PAIOS** (Personal AI Operating System): Assistant Mode, screen context, on-device privacy, M3x Mesh cross-app tools, camera/image attachments, and known limits. For an overview and downloads, see the [README](../README.md).
+Everything you need to know about **PAIOS** (Personal AI Operating System): Assistant Mode, screen context, on-device privacy, optional local GGUF models (`llama.cpp`), M3x Mesh cross-app tools, camera/image attachments, storage management, and known limits. For an overview and downloads, see the [README](../README.md).
 
 ## Table of Contents
 
@@ -24,6 +24,10 @@ Everything you need to know about **PAIOS** (Personal AI Operating System): Assi
   - [13. Why are answers short, cut off, or less detailed than cloud LLMs?](#13-why-are-answers-short-cut-off-or-less-detailed-than-cloud-llms)
   - [14. Why do older versions (below 1.1.2) fail to work or update?](#14-why-do-older-versions-below-112-fail-to-work-or-update)
   - [15. Where can I report a bug or request a feature?](#15-where-can-i-report-a-bug-or-request-a-feature)
+- [Local GGUF Models, Storage & Local Server](#local-gguf-models-storage--local-server)
+  - [16. How does the optional Local GGUF Engine (`llama.cpp`) work, and what models/hardware are supported?](#16-how-does-the-optional-local-gguf-engine-llamacpp-work-and-what-modelshardware-are-supported)
+  - [17. How do I manage GGUF model storage and cache space?](#17-how-do-i-manage-gguf-model-storage-and-cache-space)
+  - [18. Can the Local AI Server (`:11435`) serve GGUF models in the background?](#18-can-the-local-ai-server-11435-serve-gguf-models-in-the-background)
 - [More Resources](#more-resources)
 
 ---
@@ -57,9 +61,10 @@ Once disabled, Android stops sending screen captures and UI text to PAIOS. You c
 ## Privacy and On-Device Gemini Nano
 
 ### 4. Does PAIOS send any data to external servers?
-Core AI inference is **100% offline and on-device** through **Google AI Core** (`Gemini Nano`). No prompt text, screenshot, camera photo, or conversation history is sent to cloud AI servers during local inference.
+Core AI inference is **100% offline and on-device** through **Google AI Core** (`Gemini Nano`, default) or the optional local **GGUF engine (`llama.cpp`)**. No prompt text, screenshot, camera photo, or conversation history is sent to cloud AI servers during local inference.
 
-All network features in PAIOS are **strictly opt-in and OFF by default** until you explicitly enable or trigger them:
+All network features in PAIOS are **strictly opt-in or user-initiated and OFF by default** until you explicitly enable or trigger them:
+- **HuggingFace GGUF & NPU kernel downloads (`huggingface.co`)**: Strictly user-initiated when you browse the built-in **Search HuggingFace** explorer, download a curated or custom `.gguf` model, or fetch on-demand `Tensor_G6-NPU-kernels` on Pixel 11. No chat content is ever sent to HuggingFace, and optional read-only HF tokens for gated repos are stored in encrypted local storage (excluded from Android Cloud Backup).
 - **Opt-in online extensions**: Wikipedia, self-hosted SearXNG Web Search, and Open-Meteo Weather (`Settings` -> `Extensions`).
 - **Remote MCP servers**: Only contacted when you manually add and enable an external MCP server (`Settings` -> `Extensions`).
 - **Local AI Server (LAN mode)**: Binds to `127.0.0.1` (device-only) by default; LAN exposure (`0.0.0.0`) is opt-in and protected by Bearer Token authentication.
@@ -76,8 +81,8 @@ By default, PAIOS operates in a **100% offline, sandboxed on-device privacy arch
 When a request requires an unsupported OS command, external access you haven't enabled, or a tool that isn't installed, PAIOS refuses honestly rather than fabricating output.
 
 ### 6. Where are my chats and settings stored, and how does multi-turn history work?
-- **Local app-private storage**: Multi-turn conversations, personas, prompts, and preferences are stored locally in app-private **Hive** storage and `SharedPreferences` under Android's internal app data sandbox (`page.puzzak.paios`). Android Cloud Backup is **disabled by default** and toggleable by the user, while MCP secrets and secure credentials are always excluded from backups via `PaiosBackupAgent` and `data_extraction_rules.xml` (see the [Security Policy](../SECURITY.md) for details).
-- **Multi-turn conversational history**: Previous turns in the active chat are kept locally and fed back to Gemini Nano on-device using a token-budgeted sliding window so follow-up questions preserve context without overflowing the model's context limit. Starting a new chat or archiving clears the active turn window.
+- **Local app-private storage**: Multi-turn conversations, personas, prompts, downloaded GGUF models, NPU kernel packs, and preferences are stored locally in app-private **Hive** storage, `SharedPreferences`, and internal app directories under Android's app data sandbox (`page.puzzak.paios`). You can inspect and clean up storage anytime in **Settings -> Storage**. Android Cloud Backup is **disabled by default** and toggleable by the user, while MCP secrets, optional HuggingFace read-only tokens, and secure credentials are always stored in encrypted local storage and excluded from backups via `PaiosBackupAgent` and `data_extraction_rules.xml` (see the [Security Policy](../SECURITY.md) for details).
+- **Multi-turn conversational history**: Previous turns in the active chat are kept locally and fed back to the active on-device model using a token-budgeted sliding window so follow-up questions preserve context without overflowing the model's context limit. Starting a new chat or archiving clears the active turn window.
 
 ---
 
@@ -122,14 +127,15 @@ Yes. Within an active Assistant overlay session, your attached image remains act
 ## Troubleshooting and Known Limits
 
 ### 12. Why does PAIOS say my device or AI Core is unsupported?
-PAIOS is a client for **Google AI Core / ML Kit GenAI (`Gemini Nano`)**:
-- **Device & OS support**: Your device must be on Google's [supported devices list](https://developers.google.com/ml-kit/genai#prompt-device) with Google AI Core installed and up to date.
+PAIOS uses **Google AI Core / ML Kit GenAI (`Gemini Nano`)** as its #1 default backend:
+- **Device & OS support**: For Gemini Nano, your device must be on Google's [supported devices list](https://developers.google.com/ml-kit/genai#prompt-device) with Google AI Core installed and up to date.
 - **Bootloader state**: Google AI Core requires a **locked bootloader** and valid device attestation on stock builds; unlocked bootloaders typically cause AI Core to report the model as unavailable.
 - **Model download**: On supported devices, Gemini Nano weights are managed and downloaded by Google AI Core in the background. You can check status and troubleshooting details in the onboarding wizard or in-app AI Core documentation.
+- **No AI Core? Use Local GGUF**: If your device does not support AI Core (or has an unlocked bootloader), you can switch to PAIOS's optional **Local GGUF Engine (`llama.cpp`)** on any **ARM64 Android 13+** device via the Model Selector popup.
 
 ### 13. Why are answers short, cut off, or less detailed than cloud LLMs?
 Gemini Nano is a compact on-device model designed for privacy, speed, and battery efficiency—not a massive cloud model like Gemini Pro/Ultra or GPT-4:
-- **Output token cap**: Google AI Core enforces a per-generation `maxOutputTokens` ceiling of **1–256 tokens** (`Settings` -> `Model parameters` -> `Max response tokens`). Long answers may require using the continuation feature.
+- **Output token cap (AI Core)**: Google AI Core enforces a per-generation `maxOutputTokens` ceiling of **1–256 tokens** (`Settings` -> `Model parameters` -> `Max response tokens`). Long answers may require using the continuation feature—or switching to a local **GGUF** model, which supports context windows up to **32K tokens** (`2048`–`32768`) without AI Core's 256-token output cap.
 - **Hallucinations & context window**: Complex multi-step reasoning or long chat histories can exceed the on-device context window. Try starting a new chat or keeping custom instructions concise.
 - **Safety filters**: Profanity or slurs can trigger AI Core's built-in safety filters; if auto-retry is enabled, repeated filter hits can stall generation.
 
@@ -137,7 +143,27 @@ Gemini Nano is a compact on-device model designed for privacy, speed, and batter
 Starting with `1.1.2`, PAIOS moved to the `page.puzzak.paios` package ID on Google Play and GitHub Releases. Versions older than `1.1.2` are deprecated and no longer supported. Install the latest release from [Google Play](https://play.google.com/store/apps/details?id=page.puzzak.paios) or [GitHub Releases](https://github.com/Puzzaks/PAIOS/releases/latest).
 
 ### 15. Where can I report a bug or request a feature?
-See our [Support Guide](../.github/SUPPORT.md) for quick routing, or open an issue at [Puzzaks/PAIOS Issues](https://github.com/Puzzaks/PAIOS/issues) with your **device model**, **Android version**, **PAIOS version**, and **bootloader/AI Core status**.
+See our [Support Guide](../.github/SUPPORT.md) for quick routing, or open an issue at [Puzzaks/PAIOS Issues](https://github.com/Puzzaks/PAIOS/issues) with your **device model**, **Android version**, **PAIOS version**, **active backend/model** (Gemini Nano or local GGUF), and **bootloader/AI Core status**.
+
+---
+
+## Local GGUF Models, Storage & Local Server
+
+### 16. How does the optional Local GGUF Engine (`llama.cpp`) work, and what models/hardware are supported?
+While **Google AI Core (Gemini Nano)** remains PAIOS's #1 default, you can switch with **1 tap** in the Model Selector popup to an optional local GGUF inference backend powered by `llama.cpp` (`libpaios_llama.so`):
+- **Hardware support**: Runs with ARMv8.2+ SIMD CPU acceleration (`dotprod` / `i8mm` / `fp16`) on all **ARM64 Android 13+** devices, plus experimental **Tensor G6 NPU** (`GGML_G6NPU`) hardware offload on Pixel 11 via `pixel-tensor-npu` and on-demand `Tensor_G6-NPU-kernels` (no root required).
+- **Model architectures**: Supports standard transformer GGUFs (**Qwen**, **Gemma**, **Llama**, **LFM2.5 MoE**) and **RWKV-6 / RWKV-7** linear-attention models natively, with configurable context windows up to **32K tokens** (`2048`–`32768`) and live token count, TTFT, and `tok/s` stats.
+- **Getting models**: Choose from curated 1-tap presets, browse the built-in **Search HuggingFace** explorer (with search, sort, quantization filter, exact file sizes, live RAM-fit badges, free-space pre-check, and optional encrypted read-only HF token for gated repos), or import a local `.gguf` file via Android's Storage Access Framework (SAF).
+- **Planned next (`1.11.x`)**: Vulkan GPU acceleration (`GGML_VULKAN`) for Pixel 9/10 and all Vulkan 1.3 Android GPUs, plus persistent RWKV-7 recurrent state caching for zero-prefill background inference.
+
+### 17. How do I manage GGUF model storage and cache space?
+Open **Settings -> Storage** for a visual breakdown of space used by **GGUF Models**, **NPU Kernels & Pack Cache**, **Chat History**, **Chat Photos**, and **Free Space**, along with 1-tap cleanup actions to reclaim space safely.
+
+### 18. Can the Local AI Server (`:11435`) serve GGUF models in the background?
+Yes. When the OpenAI-compatible Local AI Server is running:
+- `GET /v1/models` exposes your installed and active GGUF models with `owned_by: paios-llama-cpp` alongside Gemini Nano.
+- `POST /v1/chat/completions` and `POST /v1/completions` route requests by the specified `model` ID (auto-loading the requested GGUF model on demand).
+- Requests targeting a local GGUF model **bypass Android AI Core's foreground-only restriction**, allowing true background inference without waking the screen.
 
 ---
 

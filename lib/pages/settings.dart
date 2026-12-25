@@ -26,12 +26,14 @@ import 'support/elements.dart';
 import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/settings/doc_explorer.dart';
 import 'package:geminilocal/pages/settings/extensions.dart';
+import 'package:geminilocal/pages/settings/storage.dart';
 
 enum SettingsSection {
   model,
   prompts,
   extensions,
   localServer,
+  storage,
   logs,
   resources,
   github,
@@ -79,6 +81,9 @@ class SettingsPageState extends State<SettingsPage> {
   String _modelSubtitle(AIEngine engine) {
     if (engine.isDemoMode) {
       return 'Demo Mode • Simulated Nano v4';
+    }
+    if (engine.isLlamaBackend) {
+      return "${engine.activeModelName} • ${engine.dict.value('gguf_backend_llama')}";
     }
     final stageText = engine.activeReleaseStage.toLowerCase() == 'preview'
         ? _t(engine, 'channel_preview', 'Preview')
@@ -190,6 +195,8 @@ class SettingsPageState extends State<SettingsPage> {
         return ExtensionsSettingsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.localServer:
         return LocalServerSettingsPage(embedded: embedded, onBack: onBack);
+      case SettingsSection.storage:
+        return StorageSettings(embedded: embedded, onBack: onBack);
       case SettingsSection.logs:
         return LogsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.resources:
@@ -404,6 +411,17 @@ class SettingsPageState extends State<SettingsPage> {
                       },
                       value: engine.autoArchiveAssistantChats,
                     ),
+                    if (_isAndroid)
+                      CardContents.tapIcon(
+                        title: engine.dict.value("storage_settings_title"),
+                        subtitle: engine.dict.value("storage_settings_desc"),
+                        icon: Icons.storage_rounded,
+                        colorBG: scheme.primaryContainer,
+                        color: scheme.onPrimaryContainer,
+                        selected: isSplit &&
+                            activeSplitSection == SettingsSection.storage,
+                        action: () => selectSection(SettingsSection.storage),
+                      ),
                     if (_isAndroid && !_isDefaultAssistant)
                       CardContents.tapIcon(
                         title: engine.dict.value("set_as_default_assistant"),

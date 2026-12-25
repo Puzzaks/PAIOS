@@ -112,3 +112,24 @@ val request = generateContentRequest {
     - Modalities & Tasks: `speech-recognition/android.md.txt`, `speech-translation/android.md.txt`, `text-to-speech/android.md.txt`, `image-description/android.md.txt`, `summarization/android.md.txt`, `proofreading/android.md.txt`, `rewriting/android.md.txt`, `embedding/android.md.txt`.
     - Hardware Matrix: `devices.md.txt` (`officialUrl`: `https://developer.android.com/ai/aicore`).
   - **Interactive In-App Refresh**: Tapping the sync badge in `DocExplorerPage` triggers `refreshDoc(id)`, clearing disk cache, re-fetching Google's `.md.txt` endpoint, and presenting `Updated from Google Developers` on live sync or falling back cleanly to `Using offline bundled "$title"`.
+
+---
+
+## 5. Optional Local GGUF Engine (`llama.cpp` + Tensor G6 NPU `GGML_G6NPU`) & Local Server Integration (`v1.11.0-beta.1`)
+
+Google AICore (`Gemini Nano`) remains PAIOS's #1 default backend. Starting in `v1.11.0-beta.1`, PAIOS also bundles an optional native GGUF inference engine with 1-tap switching in the Model Selector popup:
+
+- **Native Runtime (`libpaios_llama.so`)**:
+  - **CPU Backend**: ARMv8.2+ SIMD (`dotprod` / `i8mm` / `fp16`) across all ARM64 Android 13+ (`minSdk 33`) devices — no AICore or locked bootloader required.
+  - **Experimental Tensor G6 NPU Offload (`GGML_G6NPU`)**: Hardware NPU offload on Pixel 11 via `pixel-tensor-npu` and on-demand `Tensor_G6-NPU-kernels` (no root required).
+  - **Supported Model Architectures**: Standard transformer GGUFs (Qwen, Gemma, Llama, LFM2.5 MoE) **and** native **RWKV-6 / RWKV-7** linear-attention models.
+  - **Context & Telemetry**: Configurable context windows from `2048` up to `32768` (**32K tokens**), bypassing AICore's 256-token output ceiling and 25s watchdog, with live token count, TTFT, and `tok/s` stats.
+- **Model Discovery, Import & Storage Management**:
+  - Curated 1-tap presets + built-in **Search HuggingFace** explorer (`huggingface.co`, strictly user-initiated: search, sort, quantization filter, exact file sizes, live RAM-fit badges, free-space pre-check, optional encrypted read-only HF token excluded from Android Cloud Backup) + local `.gguf` SAF import.
+  - Dedicated **Storage Settings** page (`Settings → Storage`) with visual storage breakdown (**GGUF Models**, **NPU Kernels & Pack Cache**, **Chat History**, **Chat Photos**, **Free Space**) and 1-tap cleanup actions.
+- **OpenAI-Compatible Local AI Server (`:11435`) GGUF Routing**:
+  - `GET /v1/models` exposes installed and active GGUF models with `owned_by: paios-llama-cpp`.
+  - `POST /v1/chat/completions` and `POST /v1/completions` route by requested `model` ID (auto-loading on demand) and bypass Android AICore's foreground-only restriction when targeting GGUF.
+- **Planned Next (`1.11.x`)**:
+  - **Vulkan GPU Acceleration (`GGML_VULKAN`)** for Pixel 9/10 and all Vulkan 1.3 Android GPUs.
+  - **Persistent RWKV-7 Recurrent State Caching** for zero-prefill background inference.

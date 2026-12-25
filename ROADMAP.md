@@ -91,9 +91,15 @@
  - [x] **Privacy, Backup, Local Server & Inter-App Security Hardening + Full Docs Audit** `1.10.3`
     - Enforced strict opt-in defaults for telemetry/online sync, added `PaiosBackupAgent` + `data_extraction_rules.xml` excluding MCP secrets, hardened Local AI Server with Bearer Token auth & loopback/same-origin CORS, added `MeshOverlayActivity` signing-certificate verification, and audited all user-facing docs & localizations.
 
-## Phase 3 `Model-agnosticizm` 1/4
+## Phase 3 `Model-agnosticizm` 2/7
  - [ ] **Custom models**
     - Allow users to set up and run custom models (like Gemma 2B) besides Gemini Nano for redundancy
+ - [x] **Local GGUF Engine (`llama.cpp` + Tensor G6 NPU), HuggingFace GGUF Explorer & Storage Manager** `1.11.0-beta.1`
+    - Optional offline GGUF backend alongside the Google AICore default, with RWKV-6/7 support, 32K context, OpenAI Local AI Server GGUF exposure + background inference, live RAM-fit & free-space guards, and Storage breakdown & cleanup.
+ - [ ] **Vulkan GPU Acceleration (`GGML_VULKAN`)** *(Planned `1.11.x`)*
+    - Cross-device GPU prefill/decode acceleration for Pixel 9 (Tensor G4 / Mali-G715), Pixel 10 (Tensor G5), and all Vulkan 1.3 Android GPUs.
+ - [ ] **Persistent RWKV-7 Recurrent State Caching** *(Planned `1.11.x`)*
+    - Keep RWKV's constant-$O(1)$ recurrent state warm across turns for near-instant background inference without re-prefill.
  - [ ] **Connectivity**
     - Create a companion app that allows bigger models to run in other environment to connect the *PAIOS* to better hardware (prolly via Ollama)
     - This has to be made in a way that allows even users who are not tech-savvy to just install the model and run it

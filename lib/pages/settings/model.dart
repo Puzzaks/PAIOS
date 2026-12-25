@@ -9,6 +9,7 @@ import '../../engine.dart';
 import '../../services/llama_local_service.dart';
 import '../support/elements.dart';
 import '../support/model_selector_dialog.dart';
+import 'hf_explorer.dart';
 
 typedef ModelSettingsPage = ModelSettings;
 
@@ -243,6 +244,180 @@ class ModelSettingsState extends State<ModelSettings> {
     );
   }
 
+  Widget _buildRamFitBadge(
+    BuildContext context,
+    AIEngine engine,
+    RamFitLevel fit,
+  ) {
+    if (fit == RamFitLevel.unknown) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final bool isDark = theme.brightness == Brightness.dark;
+
+    final Color bg;
+    final Color fg;
+    final IconData icon;
+    final String label;
+
+    switch (fit) {
+      case RamFitLevel.fits:
+        bg = Colors.green.withValues(alpha: 0.16);
+        fg = isDark ? Colors.green.shade300 : Colors.green.shade800;
+        icon = Icons.check_circle_outline_rounded;
+        label = engine.dict.value('gguf_ram_fits');
+        break;
+      case RamFitLevel.tight:
+        bg = Colors.amber.withValues(alpha: 0.2);
+        fg = isDark ? Colors.amber.shade300 : Colors.amber.shade900;
+        icon = Icons.warning_amber_rounded;
+        label = engine.dict.value('gguf_ram_tight');
+        break;
+      case RamFitLevel.mayOom:
+        bg = colorScheme.errorContainer;
+        fg = colorScheme.onErrorContainer;
+        icon = Icons.error_outline_rounded;
+        label = engine.dict.value('gguf_ram_oom');
+        break;
+      case RamFitLevel.unknown:
+        return const SizedBox.shrink();
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: fg),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGgufDownloadCardSection(
+    BuildContext context,
+    AIEngine engine,
+    LlamaLocalService llama, {
+    String? title,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final bool hasTotal = llama.downloadTotalBytes > 0;
+    final String pctText = hasTotal
+        ? '${(llama.downloadProgress * 100).clamp(0, 100).toStringAsFixed(0)}%'
+        : '';
+    final String remainingSize =
+        engine.convertSize(llama.downloadRemainingBytes, false);
+    final String speedText = llama.downloadBytesPerSec > 0
+        ? engine.convertSize(llama.downloadBytesPerSec.round(), true)
+        : '';
+    final String metricsText;
+    if (hasTotal) {
+      metricsText = speedText.isNotEmpty
+          ? engine.dict
+              .value('model_download_speed_remaining')
+              .replaceAll('{speed}', speedText)
+              .replaceAll('{remaining}', remainingSize)
+          : engine.dict
+              .value('model_download_remaining')
+              .replaceAll('{remaining}', remainingSize);
+    } else if (speedText.isNotEmpty) {
+      metricsText =
+          '${engine.convertSize(llama.downloadReceivedBytes, false)} • $speedText';
+    } else if (llama.downloadReceivedBytes > 0) {
+      metricsText = engine.convertSize(llama.downloadReceivedBytes, false);
+    } else {
+      metricsText = '';
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title ?? llama.activeDownloadName ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              if (pctText.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  pctText,
+                  style: textTheme.labelSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ],
+              const SizedBox(width: 6),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  llama.cancelDownload();
+                },
+                child: Text(engine.dict.value('gguf_cancel_download')),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: hasTotal ? llama.downloadProgress.clamp(0.0, 1.0) : null,
+              minHeight: 4,
+            ),
+          ),
+          if (metricsText.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              metricsText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.labelSmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   List<Widget> _buildGgufSection(
     BuildContext context,
     AIEngine engine,
@@ -287,6 +462,10 @@ class ModelSettingsState extends State<ModelSettings> {
 
     final bool isDownloadingKernels =
         llama.isDownloading && llama.activeDownloadId == 'g6_kernels';
+    final bool isDownloadingOtherCustom = llama.isDownloading &&
+        !isDownloadingKernels &&
+        !LlamaLocalService.curatedPresets
+            .any((CuratedGgufPreset p) => p.id == llama.activeDownloadId);
 
     return <Widget>[
       Category.settings(
@@ -323,6 +502,19 @@ class ModelSettingsState extends State<ModelSettings> {
                             ),
                           ),
                         ],
+                        if ((info?.totalRamBytes ?? 0) > 0) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            '${engine.dict.value("gguf_device_ram")}: ${engine.convertSize(info!.availRamBytes, false)} / ${engine.convertSize(info.totalRamBytes, false)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: info.lowMemory
+                                  ? colorScheme.error
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -353,6 +545,10 @@ class ModelSettingsState extends State<ModelSettings> {
                   ),
                 ],
               ),
+              if (isDownloadingOtherCustom) ...[
+                const SizedBox(height: 10),
+                _buildGgufDownloadCardSection(context, engine, llama),
+              ],
               if (llama.lastError != null &&
                   llama.lastError!.trim().isNotEmpty) ...[
                 const SizedBox(height: 10),
@@ -377,7 +573,9 @@ class ModelSettingsState extends State<ModelSettings> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          llama.lastError!.trim(),
+                          llama.lastError!.trim() == 'insufficient_storage'
+                              ? engine.dict.value("gguf_insufficient_storage")
+                              : llama.lastError!.trim(),
                           style: textTheme.bodySmall?.copyWith(
                             color: colorScheme.onErrorContainer,
                             fontWeight: FontWeight.w500,
@@ -478,24 +676,12 @@ class ModelSettingsState extends State<ModelSettings> {
                 ),
                 if (isDownloadingKernels) ...[
                   const SizedBox(height: 10),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: LinearProgressIndicator(
-                      value: llama.downloadProgress > 0
-                          ? llama.downloadProgress
-                          : null,
-                      minHeight: 5,
-                    ),
+                  _buildGgufDownloadCardSection(
+                    context,
+                    engine,
+                    llama,
+                    title: engine.dict.value("gguf_kernels_title"),
                   ),
-                  if (llama.downloadStatusText.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      llama.downloadStatusText,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
                 ],
               ],
             ),
@@ -699,6 +885,10 @@ class ModelSettingsState extends State<ModelSettings> {
               final bool isLoadedThis = installed != null &&
                   llama.isModelLoaded &&
                   llama.loadedModelPath == installed.path;
+              final RamFitLevel ramFit = llama.evaluateRamFit(
+                preset.approxBytes,
+                nCtx: engine.llamaContextSize,
+              );
 
               return Padding(
                 padding: const EdgeInsets.symmetric(
@@ -715,17 +905,17 @@ class ModelSettingsState extends State<ModelSettings> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Flexible(
-                                    child: Text(
-                                      preset.name,
-                                      style: textTheme.titleSmall?.copyWith(
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                  Text(
+                                    preset.name,
+                                    style: textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  const SizedBox(width: 8),
                                   Text(
                                     preset.sizeLabel,
                                     style: textTheme.labelSmall?.copyWith(
@@ -733,6 +923,7 @@ class ModelSettingsState extends State<ModelSettings> {
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
+                                  _buildRamFitBadge(context, engine, ramFit),
                                 ],
                               ),
                               const SizedBox(height: 3),
@@ -778,17 +969,7 @@ class ModelSettingsState extends State<ModelSettings> {
                                         : engine.dict.value("gguf_load"),
                                   ),
                                 )
-                        else if (isDownloadingThis)
-                          TextButton(
-                            onPressed: () {
-                              HapticFeedback.lightImpact();
-                              llama.cancelDownload();
-                            },
-                            child: Text(
-                              engine.dict.value("gguf_cancel_download"),
-                            ),
-                          )
-                        else
+                        else if (!isDownloadingThis)
                           FilledButton.tonalIcon(
                             onPressed: llama.isDownloading
                                 ? null
@@ -800,14 +981,18 @@ class ModelSettingsState extends State<ModelSettings> {
                                         context.mounted &&
                                         llama.lastError != null &&
                                         llama.lastError!.isNotEmpty) {
+                                      final String errMsg =
+                                          llama.lastError ==
+                                                  'insufficient_storage'
+                                              ? engine.dict.value(
+                                                  "gguf_insufficient_storage",
+                                                )
+                                              : engine.dict.value(
+                                                  "gguf_download_failed",
+                                                );
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            engine.dict
-                                                .value("gguf_download_failed"),
-                                          ),
-                                        ),
+                                        SnackBar(content: Text(errMsg)),
                                       );
                                     }
                                   },
@@ -818,30 +1003,37 @@ class ModelSettingsState extends State<ModelSettings> {
                     ),
                     if (isDownloadingThis) ...[
                       const SizedBox(height: 10),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: LinearProgressIndicator(
-                          value: llama.downloadProgress > 0
-                              ? llama.downloadProgress
-                              : null,
-                          minHeight: 5,
-                        ),
+                      _buildGgufDownloadCardSection(
+                        context,
+                        engine,
+                        llama,
+                        title: preset.name,
                       ),
-                      if (llama.downloadStatusText.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          llama.downloadStatusText,
-                          style: textTheme.labelSmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
                     ],
                   ],
                 ),
               );
             },
           ),
+        CardContents.tapIcon(
+          title: engine.dict.value("hf_search_button"),
+          subtitle: engine.dict.value("hf_search_title"),
+          icon: Icons.travel_explore_rounded,
+          colorBG: colorScheme.primaryContainer,
+          color: colorScheme.onPrimaryContainer,
+          trailing: Icon(
+            Icons.chevron_right_rounded,
+            color: colorScheme.onSurfaceVariant,
+          ),
+          action: () {
+            HapticFeedback.lightImpact();
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const HfExplorerPage(),
+              ),
+            );
+          },
+        ),
       ]),
     ];
   }

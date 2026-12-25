@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Since PAIOS is a client for Google's on-device AI, security updates primarily concern the app's ability to interface safely with `AICore`.
+Since PAIOS is an on-device AI client for Google's `AICore` (default) with an optional local `llama.cpp` GGUF engine, security updates primarily concern safe local inference, storage isolation, and optional network/server surfaces.
 
 | Version | Supported          |
 | ------- | ------------------ |
@@ -25,15 +25,19 @@ I take security seriously. If you discover a vulnerability, please follow these 
 I will acknowledge your report and do my best to patch valid vulnerabilities as soon as possible.
 
 ### Data Storage & Backup Security
-- **App-Private Internal Storage**: Chats, personas, prompts, and preferences are stored in app-private Hive boxes and `SharedPreferences` under Android's internal app data sandbox (`/data/data/page.puzzak.paios/`), **not** on shared external storage (`/sdcard/`).
+- **App-Private Internal Storage**: Chats, personas, prompts, downloaded GGUF models, on-demand NPU kernel packs, and preferences are stored in app-private Hive boxes, `SharedPreferences`, and internal app directories under Android's app data sandbox (`/data/data/page.puzzak.paios/`), **not** on shared external storage (`/sdcard/`). Storage usage can be inspected and cleared via `Settings` -> `Storage`.
   - **Risk**: Reading internal app data requires **Root** access or a debuggable build over **ADB**.
   - **Mitigation**: Standard Android app sandboxing isolates PAIOS data from other apps; keep your device locked and bootloader secure.
-- **Android Cloud Backup Controls**: Android Auto Backup / Cloud Backup is **disabled by default** and can be toggled by the user. Even when enabled, `PaiosBackupAgent` and `data_extraction_rules.xml` explicitly **exclude MCP secrets, OAuth tokens, and secure storage** from cloud backups and device-to-device transfers.
+- **Android Cloud Backup & Encrypted Credential Storage**: Android Auto Backup / Cloud Backup is **disabled by default** and can be toggled by the user. Sensitive credentials — including **optional HuggingFace read-only tokens** (for gated GGUF repos), **MCP secrets**, and **OAuth tokens** — are stored in **encrypted local storage** and explicitly excluded from Android Cloud Backups and device-to-device transfers via `PaiosBackupAgent` and `data_extraction_rules.xml`.
 
 ### Network, Local Server & Inter-App Security
+- **HuggingFace API & Model/Kernel Downloads (`huggingface.co`)**:
+  - All HTTPS requests to `huggingface.co` are strictly **user-initiated** when searching/browsing in the built-in HuggingFace GGUF Explorer, downloading curated or custom `.gguf` models, or downloading on-demand `Tensor_G6-NPU-kernels` on Pixel 11.
+  - No prompts, chats, or user telemetry are transmitted to HuggingFace.
+  - Optional HuggingFace read-only tokens for gated repositories are stored in encrypted local storage (excluded from Android Cloud Backup) and sent only as `Authorization: Bearer` headers to `huggingface.co` on user-initiated requests.
 - **Local AI Server (`:11435`)**:
   - Binds to loopback (`127.0.0.1`) by default; LAN binding (`0.0.0.0`) is strictly opt-in with an explicit security warning.
-  - Protected by **Bearer Token authentication** (`Authorization: Bearer <token>`) and **loopback / same-origin CORS** restrictions to prevent unauthorized cross-origin or LAN access.
+  - Protected by **Bearer Token authentication** (`Authorization: Bearer <token>`) and **loopback / same-origin CORS** restrictions to prevent unauthorized cross-origin or LAN access across both Gemini Nano (`AICore`) and local GGUF (`owned_by: paios-llama-cpp`) endpoints.
 - **Remote MCP Servers**:
   - Remote MCP endpoints require **HTTPS** (plain HTTP is rejected for public hosts) and support **OAuth 2.0 PKCE (`S256`)** browser sign-in, Bearer tokens, or API keys stored in excluded secure storage.
   - No remote MCP server is contacted unless explicitly added and enabled by the user.

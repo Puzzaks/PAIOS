@@ -1,12 +1,14 @@
 package page.puzzak.geminilocal
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
@@ -217,6 +219,12 @@ class PaiosLlamaPlugin :
 
             "pickGgufFile" -> handlePickGgufFile(result)
 
+            "getStorageBreakdown" -> handleGetStorageBreakdown(result)
+
+            "clearNpuPackCache" -> handleClearNpuPackCache(result)
+
+            "clearTempMediaCache" -> handleClearTempMediaCache(result)
+
             else -> result.notImplemented()
         }
     }
@@ -359,6 +367,34 @@ class PaiosLlamaPlugin :
 
     // ── Device / SoC Detection ────────────────────────────────────────────────
 
+    private fun readMemoryInfo(): Triple<Long, Long, Boolean> = runCatching {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return@runCatching Triple(0L, 0L, false)
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        Triple(memInfo.totalMem, memInfo.availMem, memInfo.lowMemory)
+    }.getOrDefault(Triple(0L, 0L, false))
+
+    private fun readStorageStats(): Pair<Long, Long> = runCatching {
+        val stat = StatFs(appContext.filesDir.absolutePath)
+        Pair(stat.availableBytes, stat.totalBytes)
+    }.getOrDefault(Pair(0L, 0L))
+
+    private fun dirSizeAndCount(dir: File): Pair<Long, Int> = runCatching {
+        if (!dir.exists()) return@runCatching Pair(0L, 0)
+        var totalBytes = 0L
+        var fileCount = 0
+        dir.walkTopDown()
+            .onFail { _, _ -> }
+            .forEach { file ->
+                if (file.isFile) {
+                    totalBytes += file.length()
+                    fileCount += 1
+                }
+            }
+        Pair(totalBytes, fileCount)
+    }.getOrDefault(Pair(0L, 0))
+
     private fun buildDeviceInfo(): Map<String, Any?> {
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
         val board = Build.BOARD ?: ""
@@ -383,6 +419,9 @@ class PaiosLlamaPlugin :
                 kernelsDir.walkTopDown().any { it.isFile && it.name.endsWith(".bin") }
             )
 
+        val (totalRamBytes, availRamBytes, lowMemory) = readMemoryInfo()
+        val (freeStorageBytes, totalStorageBytes) = readStorageStats()
+
         return mapOf(
             "abi" to abi,
             "socModel" to socModel,
@@ -400,7 +439,12 @@ class PaiosLlamaPlugin :
             "loadedModelPath" to loadedModelPath,
             "loadedModelDesc" to loadedModelDesc,
             "npuActive" to npuActive,
-            "backends" to backends
+            "backends" to backends,
+            "totalRamBytes" to totalRamBytes,
+            "availRamBytes" to availRamBytes,
+            "lowMemory" to lowMemory,
+            "freeStorageBytes" to freeStorageBytes,
+            "totalStorageBytes" to totalStorageBytes
         )
     }
 
@@ -652,6 +696,149 @@ class PaiosLlamaPlugin :
                 Log.e(TAG, "deleteNpuKernels failed", e)
                 withContext(Dispatchers.Main) {
                     result.error("DELETE_KERNELS_ERROR", e.message ?: e.javaClass.simpleName, null)
+                }
+            }
+        }
+    }
+
+    private fun handleGetStorageBreakdown(result: MethodChannel.Result) {
+        pluginScope.launch {
+            try {
+                var ggufModelsBytes = 0L
+                var ggufModelsCount = 0
+                if (modelsDir.exists()) {
+                    runCatching {
+                        modelsDir.listFiles()?.forEach { file ->
+                            if (file.isFile && file.name.endsWith(".gguf", ignoreCase = true)) {
+                                ggufModelsBytes += file.length()
+                                ggufModelsCount += 1
+                            }
+                        }
+                    }
+                }
+
+                val (npuKernelsBytes, _) = dirSizeAndCount(kernelsDir)
+                val (npuPackCacheBytes, _) = dirSizeAndCount(packCacheDir)
+
+                val chatImageDirs = listOfNotNull(
+                    File(appContext.cacheDir, "paios_api_images"),
+                    appContext.filesDir.parentFile?.let { File(it, "app_flutter/chat_images") },
+                    File(appContext.filesDir, "chat_images")
+                )
+                var chatImagesBytes = 0L
+                var chatImagesCount = 0
+                for (dir in chatImageDirs) {
+                    val (bytes, count) = dirSizeAndCount(dir)
+                    chatImagesBytes += bytes
+                    chatImagesCount += count
+                }
+
+                var hiveDbBytes = 0L
+                val appFlutterDir = appContext.filesDir.parentFile?.let { File(it, "app_flutter") }
+                if (appFlutterDir != null && appFlutterDir.exists()) {
+                    runCatching {
+                        appFlutterDir.listFiles()?.forEach { file ->
+                            if (
+                                file.isFile &&
+                                (file.name.endsWith(".hive", ignoreCase = true) ||
+                                    file.name.endsWith(".lock", ignoreCase = true))
+                            ) {
+                                hiveDbBytes += file.length()
+                            }
+                        }
+                    }
+                }
+
+                val (freeStorageBytes, totalStorageBytes) = readStorageStats()
+                val (totalRamBytes, availRamBytes, _) = readMemoryInfo()
+
+                val breakdown = mapOf<String, Any>(
+                    "ggufModelsBytes" to ggufModelsBytes,
+                    "ggufModelsCount" to ggufModelsCount,
+                    "npuKernelsBytes" to npuKernelsBytes,
+                    "npuPackCacheBytes" to npuPackCacheBytes,
+                    "chatImagesBytes" to chatImagesBytes,
+                    "chatImagesCount" to chatImagesCount,
+                    "hiveDbBytes" to hiveDbBytes,
+                    "freeStorageBytes" to freeStorageBytes,
+                    "totalStorageBytes" to totalStorageBytes,
+                    "totalRamBytes" to totalRamBytes,
+                    "availRamBytes" to availRamBytes
+                )
+                mainHandler.post { result.success(breakdown) }
+            } catch (e: Exception) {
+                Log.e(TAG, "getStorageBreakdown failed", e)
+                mainHandler.post {
+                    result.error("STORAGE_BREAKDOWN_ERROR", e.message ?: e.javaClass.simpleName, null)
+                }
+            }
+        }
+    }
+
+    private fun handleClearNpuPackCache(result: MethodChannel.Result) {
+        pluginScope.launch {
+            try {
+                var freedBytes = 0L
+                if (packCacheDir.exists()) {
+                    packCacheDir.listFiles()?.forEach { child ->
+                        if (child.isFile) {
+                            val size = child.length()
+                            if (child.delete()) {
+                                freedBytes += size
+                            }
+                        } else if (child.isDirectory) {
+                            val (dirBytes, _) = dirSizeAndCount(child)
+                            if (child.deleteRecursively()) {
+                                freedBytes += dirBytes
+                            }
+                        }
+                    }
+                }
+                mainHandler.post { result.success(freedBytes) }
+            } catch (e: Exception) {
+                Log.e(TAG, "clearNpuPackCache failed", e)
+                mainHandler.post {
+                    result.error("CLEAR_CACHE_ERROR", e.message ?: e.javaClass.simpleName, null)
+                }
+            }
+        }
+    }
+
+    private fun handleClearTempMediaCache(result: MethodChannel.Result) {
+        pluginScope.launch {
+            try {
+                var freedBytes = 0L
+                val apiImagesDir = File(appContext.cacheDir, "paios_api_images")
+                if (apiImagesDir.exists()) {
+                    apiImagesDir.listFiles()?.forEach { child ->
+                        if (child.isFile) {
+                            val size = child.length()
+                            if (child.delete()) {
+                                freedBytes += size
+                            }
+                        } else if (child.isDirectory) {
+                            val (dirBytes, _) = dirSizeAndCount(child)
+                            if (child.deleteRecursively()) {
+                                freedBytes += dirBytes
+                            }
+                        }
+                    }
+                }
+                if (modelsDir.exists()) {
+                    modelsDir.listFiles()?.forEach { file ->
+                        if (file.isFile && file.name.endsWith(".part", ignoreCase = true)) {
+                            val size = file.length()
+                            if (file.delete()) {
+                                freedBytes += size
+                            }
+                        }
+                    }
+                }
+                mainHandler.post { result.success(freedBytes) }
+            } catch (e: Exception) {
+                Log.e(TAG, "clearTempMediaCache failed", e)
+                mainHandler.post {
+                    result.error("CLEAR_TEMP_CACHE_ERROR", e.message ?: e.javaClass.simpleName, null)
                 }
             }
         }
