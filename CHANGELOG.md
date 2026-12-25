@@ -1,3 +1,7 @@
+## Update 1.11.0-beta.6 ([1.11.0-beta.6] - 2026-12-25)
+#### New Features & Performance
+- **Vulkan GPU Acceleration (`libpaios_llama.so`, `GGML_VULKAN=ON` + `GGML_G6NPU=ON`)**: Replaced the CPU-only `libpaios_llama.so` with the GitHub Actions CI-compiled Vulkan + Tensor G6 NPU build (`libvulkan.so` dynamically linked, SPIR-V compute shaders embedded). Devices with Vulkan-capable GPUs (Pixel 9/10 Mali-G715, Adreno, Immortalis, Xclipse) now automatically offload GGUF layers (`n_gpu_layers = 999`) to the GPU with zero root or Shizuku required, showing the **Vulkan GPU Ready** badge in Model Parameters.
+
 ## Update 1.11.0-beta.5 ([1.11.0-beta.5] - 2026-12-25)
 #### Fixes & Performance
 - **Parallel GGUF Downloader Throughput Fix (`PaiosLlamaPlugin.kt`)**: Fixed flash write-amplification & TCP contention in the native Range downloader by accumulating TCP reads into a **1 MB userspace write buffer** before flushing to `RandomAccessFile` (eliminating per-packet 4–16 KB random-offset syscalls), tuning concurrency from 6 → **3** parallel connections for steady Wi-Fi/CDN throughput, and sending `Accept-Encoding: identity` to skip transparent gzip wrapper overhead on binary `.gguf` files.
