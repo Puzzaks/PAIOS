@@ -516,7 +516,8 @@ class ModelSettingsState extends State<ModelSettings> {
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
-                children: const <int>[2048, 4096, 8192].map((int ctx) {
+                children:
+                    const <int>[2048, 4096, 8192, 16384, 32768].map((int ctx) {
                   final bool selected = engine.llamaContextSize == ctx;
                   return ChoiceChip(
                     label: Text('$ctx'),

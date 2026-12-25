@@ -257,9 +257,13 @@ class PaiosLlamaPlugin :
         nativeExecutor.execute {
             val startTimeMs = SystemClock.elapsedRealtime()
             val sb = StringBuilder()
+            var streamedTokenCount = 0
 
             val callback = object : PaiosLlamaBridge.StreamCallback {
                 override fun onToken(token: String) {
+                    streamedTokenCount += 1
+                    val currentTokenCount = streamedTokenCount
+                    val elapsedMs = maxOf(1L, SystemClock.elapsedRealtime() - startTimeMs)
                     sb.append(token)
                     val fullText = sb.toString()
                     mainHandler.post {
@@ -269,7 +273,9 @@ class PaiosLlamaPlugin :
                                     "status" to "Streaming",
                                     "response" to mapOf(
                                         "chunk" to token,
-                                        "text" to fullText
+                                        "text" to fullText,
+                                        "tokenCount" to currentTokenCount,
+                                        "generationTimeMs" to elapsedMs
                                     )
                                 )
                             )
@@ -278,7 +284,8 @@ class PaiosLlamaPlugin :
                 }
 
                 override fun onDone(promptTokens: Int, genTokens: Int, ttftMs: Long, tps: Double) {
-                    val elapsedMs = SystemClock.elapsedRealtime() - startTimeMs
+                    val finalTokenCount = if (genTokens > 0) genTokens else streamedTokenCount
+                    val elapsedMs = maxOf(1L, SystemClock.elapsedRealtime() - startTimeMs)
                     val fullText = sb.toString()
                     mainHandler.post {
                         if (!cancelled.get()) {
@@ -287,7 +294,7 @@ class PaiosLlamaPlugin :
                                     "status" to "Done",
                                     "response" to mapOf(
                                         "text" to fullText,
-                                        "tokenCount" to genTokens,
+                                        "tokenCount" to finalTokenCount,
                                         "generationTimeMs" to elapsedMs,
                                         "promptTokens" to promptTokens,
                                         "ttftMs" to ttftMs,

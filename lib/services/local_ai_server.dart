@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:geminilocal/engine.dart';
+import 'package:geminilocal/services/llama_local_service.dart';
 
 class _PayloadTooLargeException implements Exception {
   final int maxBytes;
@@ -1211,9 +1212,43 @@ class PaiosLocalAiServer {
     return false;
   }
 
+  String _ggufModelId(LocalGgufModel m) {
+    final raw = m.name.trim().isNotEmpty
+        ? m.name.trim()
+        : m.path.replaceAll('\\', '/').split('/').last;
+    if (raw.toLowerCase().endsWith('.gguf')) {
+      final stripped = raw.substring(0, raw.length - 5);
+      return stripped.isNotEmpty ? stripped : raw;
+    }
+    return raw;
+  }
+
+  LocalGgufModel? _findMatchingGgufModel(String? requestedModel) {
+    final req = requestedModel?.trim();
+    if (req == null || req.isEmpty) return null;
+    final reqLower = req.toLowerCase();
+    for (final m in engine.llamaService.localModels) {
+      final stem = _ggufModelId(m).toLowerCase();
+      final fileName = m.name.trim().toLowerCase();
+      final pathLower = m.path.trim().toLowerCase();
+      if (reqLower == stem ||
+          reqLower == fileName ||
+          reqLower == pathLower ||
+          reqLower == 'gguf/$stem') {
+        return m;
+      }
+    }
+    return null;
+  }
+
   String _resolveActiveVariantModelId() {
     if (engine.isDemoMode) {
       return 'paios-demo-sim';
+    }
+    if (engine.isLlamaBackend &&
+        engine.llamaService.isModelLoaded &&
+        (engine.llamaService.loadedModelName ?? '').isNotEmpty) {
+      return engine.llamaService.loadedModelName!;
     }
     if (engine.isNanoV4Active) {
       return engine.activePreference == 'fast'
@@ -1251,6 +1286,10 @@ class PaiosLocalAiServer {
         'isSpeechAvailable': engine.isSpeechAvailable,
         'currentChat': engine.currentChat,
         'requestsServed': _requestsServed,
+        'inferenceBackend': engine.inferenceBackend,
+        'llamaModelLoaded': engine.llamaService.isModelLoaded,
+        'llamaModelName': engine.llamaService.loadedModelName,
+        'llamaNpuActive': engine.llamaService.deviceInfo?.npuActive ?? false,
       },
     );
   }
@@ -1266,6 +1305,10 @@ class PaiosLocalAiServer {
         'isDemoMode': engine.isDemoMode,
         'isBackgrounded': engine.isAppInBackground,
         'downsampleImages': engine.downsampleImages,
+        'inferenceBackend': engine.inferenceBackend,
+        'llamaModelLoaded': engine.llamaService.isModelLoaded,
+        'llamaModelName': engine.llamaService.loadedModelName,
+        'llamaNpuActive': engine.llamaService.deviceInfo?.npuActive ?? false,
         'mcp_servers': engine.enabledMcpMentionTargets
             .map(
               (s) => <String, dynamic>{
@@ -1290,8 +1333,14 @@ class PaiosLocalAiServer {
   }
 
   Future<void> _handleModels(HttpRequest request) async {
+    if (engine.llamaService.deviceInfo == null) {
+      await engine.llamaService.refreshStatus();
+    }
     final createdTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final activeVariantId = _resolveActiveVariantModelId();
+    final bool activeIsGguf = engine.isLlamaBackend &&
+        engine.llamaService.isModelLoaded &&
+        (engine.llamaService.loadedModelName ?? '').isNotEmpty;
     final models = <Map<String, dynamic>>[
       <String, dynamic>{
         'id': 'paios-local',
@@ -1299,12 +1348,13 @@ class PaiosLocalAiServer {
         'created': createdTs,
         'owned_by': 'paios',
       },
-      <String, dynamic>{
-        'id': activeVariantId,
-        'object': 'model',
-        'created': createdTs,
-        'owned_by': 'google-aicore',
-      },
+      if (!activeIsGguf)
+        <String, dynamic>{
+          'id': activeVariantId,
+          'object': 'model',
+          'created': createdTs,
+          'owned_by': 'google-aicore',
+        },
     ];
     for (final v in engine.modelVariants) {
       final id = v.internalModelName;
@@ -1316,6 +1366,28 @@ class PaiosLocalAiServer {
           'owned_by': 'google-aicore',
         });
       }
+    }
+    for (final gguf in engine.llamaService.localModels) {
+      final id = _ggufModelId(gguf);
+      if (!models.any((m) => m['id'] == id)) {
+        models.add(<String, dynamic>{
+          'id': id,
+          'object': 'model',
+          'created': createdTs,
+          'owned_by': 'paios-llama-cpp',
+          'loaded': engine.llamaService.loadedModelPath == gguf.path,
+          'size_bytes': gguf.sizeBytes,
+        });
+      }
+    }
+    if (activeIsGguf && !models.any((m) => m['id'] == activeVariantId)) {
+      models.add(<String, dynamic>{
+        'id': activeVariantId,
+        'object': 'model',
+        'created': createdTs,
+        'owned_by': 'paios-llama-cpp',
+        'loaded': true,
+      });
     }
     await _sendJson(
       request,
@@ -1680,6 +1752,8 @@ class PaiosLocalAiServer {
     required bool stream,
     required String endpoint,
     required String clientLabel,
+    LocalGgufModel? matchedGguf,
+    String? forceBackend,
   }) async {
     final clientTools = _parseOpenAiTools(body['tools']);
     final allowedToolNames =
@@ -1723,12 +1797,29 @@ class PaiosLocalAiServer {
     if (!stream) {
       final sw = Stopwatch()..start();
       final res = await _enqueueGeneration(
-        () => engine.runOpenAiPassthroughTurn(
-          systemPrompt: systemPrompt,
-          prompt: promptText,
-          temperature: temperature,
-          maxTokens: maxTokens,
-        ),
+        () async {
+          if (matchedGguf != null &&
+              (!engine.llamaService.isModelLoaded ||
+                  engine.llamaService.loadedModelPath != matchedGguf.path)) {
+            final ok = await engine.loadLlamaModel(matchedGguf.path);
+            if (!ok) {
+              return (
+                text: '',
+                finishReason: 'error',
+                tokenCount: 0,
+                error: engine.llamaService.lastError ??
+                    'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+              );
+            }
+          }
+          return await engine.runOpenAiPassthroughTurn(
+            systemPrompt: systemPrompt,
+            prompt: promptText,
+            temperature: temperature,
+            maxTokens: maxTokens,
+            forceBackend: forceBackend,
+          );
+        },
         endpoint: endpoint,
         clientLabel: clientLabel,
       );
@@ -1873,11 +1964,26 @@ class PaiosLocalAiServer {
           }
           isActiveForThisRequest = true;
           try {
+            if (matchedGguf != null &&
+                (!engine.llamaService.isModelLoaded ||
+                    engine.llamaService.loadedModelPath != matchedGguf.path)) {
+              final ok = await engine.loadLlamaModel(matchedGguf.path);
+              if (!ok) {
+                return (
+                  text: '',
+                  finishReason: 'error',
+                  tokenCount: 0,
+                  error: engine.llamaService.lastError ??
+                      'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+                );
+              }
+            }
             return await engine.runOpenAiPassthroughTurn(
               systemPrompt: systemPrompt,
               prompt: promptText,
               temperature: temperature,
               maxTokens: maxTokens,
+              forceBackend: forceBackend,
               onText: (String fullText) {
                 try {
                   if (clientDisconnected || fullText.isEmpty) return;
@@ -1988,7 +2094,24 @@ class PaiosLocalAiServer {
     required String clientLabel,
   }) async {
     final body = await _readJsonBody(request);
-    if (engine.isAppInBackground && !engine.isDemoMode) {
+    final String? requestedModel =
+        body['model']?.toString().trim().isNotEmpty == true
+            ? body['model'].toString().trim()
+            : null;
+    if (requestedModel != null &&
+        engine.llamaService.deviceInfo == null &&
+        !requestedModel.toLowerCase().startsWith('gemini-nano') &&
+        requestedModel.toLowerCase() != 'paios-local' &&
+        requestedModel.toLowerCase() != 'paios-agent' &&
+        requestedModel.toLowerCase() != 'paios-demo-sim') {
+      await engine.llamaService.refreshStatus();
+    }
+    final LocalGgufModel? matchedGguf = _findMatchingGgufModel(requestedModel);
+    final bool explicitlyRequestsAiCore = requestedModel != null &&
+        requestedModel.toLowerCase().startsWith('gemini-nano');
+    final bool targetsGguf = matchedGguf != null ||
+        (!explicitlyRequestsAiCore && engine.isLlamaBackend);
+    if (!targetsGguf && engine.isAppInBackground && !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
       notifyWakeWaiting(clientLabel: clientLabel);
       final resumed = await engine.waitForForeground(
@@ -2097,6 +2220,10 @@ class PaiosLocalAiServer {
         stream: stream,
         endpoint: endpoint,
         clientLabel: clientLabel,
+        matchedGguf: matchedGguf,
+        forceBackend: targetsGguf
+            ? 'llama_cpp'
+            : (explicitlyRequestsAiCore ? 'aicore' : null),
       );
       return;
     }
@@ -2488,7 +2615,24 @@ class PaiosLocalAiServer {
     required String clientLabel,
   }) async {
     final body = await _readJsonBody(request);
-    if (engine.isAppInBackground && !engine.isDemoMode) {
+    final String? requestedModel =
+        body['model']?.toString().trim().isNotEmpty == true
+            ? body['model'].toString().trim()
+            : null;
+    if (requestedModel != null &&
+        engine.llamaService.deviceInfo == null &&
+        !requestedModel.toLowerCase().startsWith('gemini-nano')) {
+      await engine.llamaService.refreshStatus();
+    }
+    final LocalGgufModel? matchedGguf = _findMatchingGgufModel(requestedModel);
+    final bool explicitlyRequestsAiCore = requestedModel != null &&
+        requestedModel.toLowerCase().startsWith('gemini-nano');
+    final bool targetsGguf = matchedGguf != null ||
+        (!explicitlyRequestsAiCore && engine.isLlamaBackend);
+    final String? forceBackend = targetsGguf
+        ? 'llama_cpp'
+        : (explicitlyRequestsAiCore ? 'aicore' : null);
+    if (!targetsGguf && engine.isAppInBackground && !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
       notifyWakeWaiting(clientLabel: clientLabel);
       final resumed = await engine.waitForForeground(
@@ -2581,12 +2725,29 @@ class PaiosLocalAiServer {
       } else {
         final sw = Stopwatch()..start();
         final res = await _enqueueGeneration(
-          () => engine.runOpenAiPassthroughTurn(
-            systemPrompt: '',
-            prompt: promptText,
-            temperature: temperature,
-            maxTokens: maxTokens,
-          ),
+          () async {
+            if (matchedGguf != null &&
+                (!engine.llamaService.isModelLoaded ||
+                    engine.llamaService.loadedModelPath != matchedGguf.path)) {
+              final ok = await engine.loadLlamaModel(matchedGguf.path);
+              if (!ok) {
+                return (
+                  text: '',
+                  finishReason: 'error',
+                  tokenCount: 0,
+                  error: engine.llamaService.lastError ??
+                      'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+                );
+              }
+            }
+            return await engine.runOpenAiPassthroughTurn(
+              systemPrompt: '',
+              prompt: promptText,
+              temperature: temperature,
+              maxTokens: maxTokens,
+              forceBackend: forceBackend,
+            );
+          },
           endpoint: endpoint,
           clientLabel: clientLabel,
         );
@@ -2832,11 +2993,27 @@ class PaiosLocalAiServer {
             }
             isActiveForThisRequest = true;
             try {
+              if (matchedGguf != null &&
+                  (!engine.llamaService.isModelLoaded ||
+                      engine.llamaService.loadedModelPath !=
+                          matchedGguf.path)) {
+                final ok = await engine.loadLlamaModel(matchedGguf.path);
+                if (!ok) {
+                  return (
+                    text: '',
+                    finishReason: 'error',
+                    tokenCount: 0,
+                    error: engine.llamaService.lastError ??
+                        'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+                  );
+                }
+              }
               return await engine.runOpenAiPassthroughTurn(
                 systemPrompt: '',
                 prompt: promptText,
                 temperature: temperature,
                 maxTokens: maxTokens,
+                forceBackend: forceBackend,
                 onText: handleIncomingText,
               );
             } finally {

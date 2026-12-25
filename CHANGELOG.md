@@ -1,3 +1,10 @@
+## Update 1.11.0-alpha.3 ([1.11.0-alpha.3] - 2026-12-25)
+#### New Features & Fixes
+- **Model Selector GGUF Support (`lib/pages/support/model_selector_dialog.dart`)**: Added a **Local GGUF** section to the Select Model popup listing all installed `.gguf` models for 1-tap switching alongside Gemini Nano variants, and fixed the Gemini Nano active indicator/tap guard so switching back to AICore works cleanly when GGUF is active.
+- **GGUF Live Token Counting & `tok/s` Metrics (`PaiosLlamaPlugin.kt`, `lib/engine.dart`)**: Emitted live `tokenCount` and `generationTimeMs` on every streaming token, reset stale `response` state between turns, and fixed all 4 `Done` event handlers so final token counts and `t/s` are never dropped when the final text matches the streamed text.
+- **Expanded GGUF Context Windows (`lib/pages/settings/model.dart`, `lib/engine.dart`)**: Expanded Context Window options to `2048`, `4096`, `8192`, `16384`, and `32768`, raised GGUF's default output token ceiling (no longer capped at 512), and scaled chat history turns with context size (`12` / `24` / `48`).
+- **Local AI Server OpenAI GGUF Exposure (`lib/services/local_ai_server.dart`, `lib/engine.dart`)**: Exposed installed and active local GGUF models in `GET /v1/models` (`owned_by: paios-llama-cpp`), added GGUF status fields to `/health` and `/paios/v1/config`, routed `POST /v1/chat/completions` and `POST /v1/completions` by requested model ID (auto-loading the requested GGUF if installed), and bypassed the AICore foreground-only guard for GGUF API requests.
+
 ## Update 1.11.0-alpha.2 ([1.11.0-alpha.2] - 2026-12-25)
 #### Fixes
 - **Local GGUF Model Loading (`lib/services/llama_local_service.dart`, `PaiosLlamaPlugin.kt`)**: Fixed the `PlatformException(BAD_ARGS, modelPath is required)` argument key mismatch when tapping **Load** on downloaded/imported `.gguf` models and gated `useNpu` strictly on Tensor G6 devices with installed kernels.

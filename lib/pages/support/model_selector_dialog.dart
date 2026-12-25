@@ -5,7 +5,18 @@ import 'package:flutter/services.dart';
 import 'package:geminilocal/engine.dart';
 import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/support/elements.dart';
+import 'package:geminilocal/services/llama_local_service.dart';
 import 'package:provider/provider.dart';
+
+String _ggufModelStem(LocalGgufModel model) {
+  final String raw = model.name.trim().isNotEmpty
+      ? model.name.trim()
+      : model.path.split(RegExp(r'[/\\]')).last;
+  if (raw.toLowerCase().endsWith('.gguf')) {
+    return raw.substring(0, raw.length - 5);
+  }
+  return raw;
+}
 
 String _dictTemplateOrFallback(AIEngine engine, String key, String fallback) {
   final val = engine.dict.value(key);
@@ -22,8 +33,10 @@ String _variantStatusLabel(
   AIEngine engine,
   PaiosModelVariant variant, {
   bool isDownloading = false,
+  bool? isEffectivelyActive,
 }) {
-  if (variant.isActive) {
+  final bool active = isEffectivelyActive ?? variant.isActive;
+  if (active) {
     return engine.dict.value('model_selector_active');
   }
   if (isDownloading || variant.isDownloading) {
@@ -39,9 +52,11 @@ Widget _buildVariantTrailing(
   BuildContext context,
   PaiosModelVariant variant, {
   bool isDownloading = false,
+  bool? isEffectivelyActive,
 }) {
   final colorScheme = Theme.of(context).colorScheme;
-  if (variant.isActive) {
+  final bool active = isEffectivelyActive ?? variant.isActive;
+  if (active) {
     return Icon(Icons.radio_button_checked_rounded, color: colorScheme.primary);
   }
   if (isDownloading || variant.isDownloading) {
@@ -56,6 +71,31 @@ Widget _buildVariantTrailing(
   }
   if (variant.isDownloadable) {
     return Icon(Icons.download_rounded, color: colorScheme.primary);
+  }
+  return Icon(
+    Icons.radio_button_unchecked_rounded,
+    color: colorScheme.onSurfaceVariant,
+  );
+}
+
+Widget _buildGgufTrailing(
+  BuildContext context, {
+  required bool isActive,
+  required bool isLoading,
+}) {
+  final colorScheme = Theme.of(context).colorScheme;
+  if (isActive) {
+    return Icon(Icons.radio_button_checked_rounded, color: colorScheme.primary);
+  }
+  if (isLoading) {
+    return SizedBox(
+      width: 20,
+      height: 20,
+      child: CircularProgressIndicator(
+        strokeWidth: 2.2,
+        color: colorScheme.primary,
+      ),
+    );
   }
   return Icon(
     Icons.radio_button_unchecked_rounded,
@@ -175,12 +215,16 @@ Widget _buildDownloadingVariantRow(
 }
 
 /// Opens a compact Material 3 list dialog allowing users to switch between
-/// available or downloadable Gemini Nano variants from [AIEngine.selectorModelVariants].
+/// available or downloadable Gemini Nano variants from [AIEngine.selectorModelVariants]
+/// and installed local GGUF models from [AIEngine.llamaService].
 Future<void> showModelSelectorDialog(
   BuildContext context,
   AIEngine engine, {
   bool showModelSettingsLink = false,
 }) {
+  if (engine.llamaService.deviceInfo == null) {
+    unawaited(engine.llamaService.refreshStatus());
+  }
   return showDialog<void>(
     context: context,
     builder: (BuildContext dialogContext) {
@@ -191,15 +235,64 @@ Future<void> showModelSelectorDialog(
           final cards = Cards(context: consumerContext);
           final List<PaiosModelVariant> switchable =
               liveEngine.selectorModelVariants;
-          final bool isLocked = liveEngine.isLoading;
+          final bool isGgufBackend = liveEngine.isLlamaBackend;
+          final bool isGgufActive =
+              isGgufBackend && liveEngine.llamaService.isModelLoaded;
+          final bool isLocked =
+              liveEngine.isLoading || liveEngine.llamaService.isLoadingModel;
+          final List<LocalGgufModel> localGgufModels =
+              liveEngine.llamaService.localModels;
+          final bool showGgufSection =
+              localGgufModels.isNotEmpty || isGgufBackend;
 
           return AlertDialog(
             contentPadding: const EdgeInsets.only(top: 10, bottom: 15),
             titlePadding: const EdgeInsets.only(top: 20, right: 20, left: 20),
             title: Text(liveEngine.dict.value('model_selector_title')),
             content: SingleChildScrollView(
-              child: switchable.isEmpty
-                  ? cards.cardGroup([
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (isLocked &&
+                      (switchable.isNotEmpty || localGgufModels.isNotEmpty))
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(15, 0, 15, 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.lock_outline_rounded,
+                              size: 18,
+                              color: colorScheme.onSecondaryContainer,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                liveEngine.dict.value(
+                                  'model_selector_locked_generating',
+                                ),
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSecondaryContainer,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (switchable.isEmpty && !showGgufSection)
+                    cards.cardGroup([
                       Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 20,
@@ -242,123 +335,185 @@ Future<void> showModelSelectorDialog(
                           ],
                         ),
                       ),
-                    ])
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (isLocked)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(15, 0, 15, 8),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
+                    ]),
+                  if (switchable.isNotEmpty)
+                    AbsorbPointer(
+                      absorbing: isLocked,
+                      child: Opacity(
+                        opacity: isLocked ? 0.55 : 1.0,
+                        child: cards.cardGroup(
+                          switchable.map((variant) {
+                            final PaiosVariantDownloadState? dlState =
+                                liveEngine.downloadStateFor(
+                              variant.releaseStage,
+                              variant.preference,
+                            );
+                            final bool isDownloading = variant.isDownloading ||
+                                (dlState?.isDownloading ?? false);
+                            final bool isEffectivelyActive =
+                                !isGgufBackend && variant.isActive;
+                            final String statusText = _variantStatusLabel(
+                              liveEngine,
+                              variant,
+                              isDownloading: isDownloading,
+                              isEffectivelyActive: isEffectivelyActive,
+                            );
+                            if (isDownloading) {
+                              return _buildDownloadingVariantRow(
+                                consumerContext,
+                                liveEngine,
+                                variant,
+                                dlState,
+                                statusText,
+                              );
+                            }
+                            return CardContents.halfTap(
+                              title: variant.internalModelName,
+                              subtitle:
+                                  '${variant.authorLabel} • $statusText',
+                              trailing: _buildVariantTrailing(
+                                consumerContext,
+                                variant,
+                                isDownloading: false,
+                                isEffectivelyActive: isEffectivelyActive,
                               ),
-                              decoration: BoxDecoration(
-                                color: colorScheme.secondaryContainer,
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Icon(
-                                    Icons.lock_outline_rounded,
-                                    size: 18,
-                                    color: colorScheme.onSecondaryContainer,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      liveEngine.dict.value(
-                                        'model_selector_locked_generating',
-                                      ),
-                                      style: textTheme.bodySmall?.copyWith(
-                                        color: colorScheme.onSecondaryContainer,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        AbsorbPointer(
-                          absorbing: isLocked,
-                          child: Opacity(
-                            opacity: isLocked ? 0.55 : 1.0,
-                            child: cards.cardGroup(
-                              switchable.map((variant) {
-                                final PaiosVariantDownloadState? dlState =
-                                    liveEngine.downloadStateFor(
-                                  variant.releaseStage,
-                                  variant.preference,
-                                );
-                                final bool isDownloading =
-                                    variant.isDownloading ||
-                                        (dlState?.isDownloading ?? false);
-                                final String statusText = _variantStatusLabel(
-                                  liveEngine,
-                                  variant,
-                                  isDownloading: isDownloading,
-                                );
-                                if (isDownloading) {
-                                  return _buildDownloadingVariantRow(
-                                    consumerContext,
-                                    liveEngine,
-                                    variant,
-                                    dlState,
-                                    statusText,
-                                  );
+                              action: () {
+                                if (isLocked) {
+                                  return;
                                 }
-                                return CardContents.halfTap(
-                                  title: variant.internalModelName,
-                                  subtitle:
-                                      '${variant.authorLabel} • $statusText',
-                                  trailing: _buildVariantTrailing(
-                                    consumerContext,
-                                    variant,
-                                    isDownloading: false,
-                                  ),
-                                  action: () {
-                                    if (liveEngine.isLoading) {
-                                      return;
-                                    }
-                                    HapticFeedback.lightImpact();
-                                    if (variant.isActive) {
-                                      if (dialogContext.mounted) {
-                                        Navigator.of(dialogContext).pop();
-                                      }
-                                      return;
-                                    }
-                                    if (variant.isDownloadable) {
-                                      // Download in background without switching off Model A
-                                      // and keep the dialog open so progress is visible.
-                                      unawaited(
-                                        liveEngine.downloadVariant(
-                                          variant.releaseStage,
-                                          variant.preference,
-                                        ),
-                                      );
-                                      return;
-                                    }
+                                HapticFeedback.lightImpact();
+                                if (isEffectivelyActive) {
+                                  if (dialogContext.mounted) {
+                                    Navigator.of(dialogContext).pop();
+                                  }
+                                  return;
+                                }
+                                if (variant.isDownloadable) {
+                                  // Download in background without switching off Model A
+                                  // and keep the dialog open so progress is visible.
+                                  unawaited(
+                                    liveEngine.downloadVariant(
+                                      variant.releaseStage,
+                                      variant.preference,
+                                    ),
+                                  );
+                                  return;
+                                }
+                                if (dialogContext.mounted) {
+                                  Navigator.of(dialogContext).pop();
+                                }
+                                unawaited(() async {
+                                  if (liveEngine.isLlamaBackend) {
+                                    await liveEngine
+                                        .setInferenceBackend('aicore');
+                                  }
+                                  await liveEngine.setModelConfiguration(
+                                    releaseStage: variant.releaseStage,
+                                    preference: variant.preference,
+                                  );
+                                }());
+                              },
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ),
+                  if (showGgufSection) ...[
+                    if (switchable.isNotEmpty) const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+                      child: Text(
+                        liveEngine.dict.value('gguf_section_title'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelLarge?.copyWith(
+                          color: colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (localGgufModels.isNotEmpty)
+                      AbsorbPointer(
+                        absorbing: isLocked,
+                        child: Opacity(
+                          opacity: isLocked ? 0.55 : 1.0,
+                          child: cards.cardGroup(
+                            localGgufModels.map((LocalGgufModel m) {
+                              final bool isThisLoaded = isGgufActive &&
+                                  liveEngine.llamaService.loadedModelPath ==
+                                      m.path;
+                              final bool isThisLoading =
+                                  liveEngine.llamaService.isLoadingModel &&
+                                      liveEngine.llamaModelPath == m.path;
+                              final String statusText = isThisLoaded
+                                  ? liveEngine.dict.value('gguf_loaded')
+                                  : isThisLoading
+                                      ? liveEngine.dict.value('gguf_loading')
+                                      : liveEngine.dict.value(
+                                          'model_selector_available',
+                                        );
+                              return CardContents.halfTap(
+                                title: _ggufModelStem(m),
+                                subtitle:
+                                    '${liveEngine.convertSize(m.sizeBytes, false)} • $statusText',
+                                trailing: _buildGgufTrailing(
+                                  consumerContext,
+                                  isActive: isThisLoaded,
+                                  isLoading: isThisLoading,
+                                ),
+                                action: () {
+                                  if (isLocked) {
+                                    return;
+                                  }
+                                  HapticFeedback.lightImpact();
+                                  if (isThisLoaded) {
                                     if (dialogContext.mounted) {
                                       Navigator.of(dialogContext).pop();
                                     }
-                                    unawaited(
-                                      liveEngine.setModelConfiguration(
-                                        releaseStage: variant.releaseStage,
-                                        preference: variant.preference,
-                                      ),
-                                    );
-                                  },
-                                );
-                              }).toList(),
-                            ),
+                                    return;
+                                  }
+                                  if (dialogContext.mounted) {
+                                    Navigator.of(dialogContext).pop();
+                                  }
+                                  unawaited(
+                                    liveEngine.loadLlamaModel(m.path),
+                                  );
+                                },
+                              );
+                            }).toList(),
                           ),
                         ),
-                      ],
-                    ),
+                      )
+                    else
+                      cards.cardGroup([
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 14,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  liveEngine.dict.value('gguf_no_models'),
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ]),
+                  ],
+                ],
+              ),
             ),
             actions: [
               if (showModelSettingsLink)

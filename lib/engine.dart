@@ -872,6 +872,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     double? temperature,
     int? maxTokens,
     void Function(String fullText)? onText,
+    String? forceBackend,
   }) async {
     if (_isTurnBusy) {
       return (
@@ -882,7 +883,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       );
     }
     final int myGenId = ++_streamGenerationId;
-    if (isLlamaBackend) {
+    final bool useLlama = forceBackend == 'llama_cpp' ||
+        (forceBackend != 'aicore' && isLlamaBackend);
+    if (useLlama) {
       if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
         await llamaService.loadModel(
           llamaModelPath,
@@ -937,17 +940,23 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         if (myGenId != _streamGenerationId || _disposed) {
           return (text: combined, finishReason: 'cancelled', tokenCount: tokens, error: 'cancelled');
         }
-        final roundStream = _streamActiveBackend(
-          prompt: roundPrompt,
-          config: GenerationConfig(
-            temperature: temperature ?? this.temperature,
-            maxTokens: maxTokens,
-            enableThinking: round == 0 ? effectiveEnableThinking : false,
-          ),
-          stream: true,
-          systemInstructions: systemPrompt,
-          chatHistory: const [],
+        final genConfig = GenerationConfig(
+          temperature: temperature ?? this.temperature,
+          maxTokens: maxTokens,
+          enableThinking: round == 0 ? effectiveEnableThinking : false,
         );
+        final roundStream = useLlama
+            ? _streamLlamaBackend(
+                prompt: roundPrompt,
+                config: genConfig,
+                systemInstructions: systemPrompt,
+                chatHistory: const [],
+              )
+            : gemini.generateTextEvents(
+                prompt: roundPrompt,
+                config: genConfig,
+                stream: true,
+              );
         _passthroughSubscription = roundStream.listen(
           (AiEvent event) {
             if (myGenId != _streamGenerationId || _disposed) {
@@ -1170,11 +1179,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     notifyListeners();
   }
 
-  List<Map<String, String>> _buildLlamaChatHistory({int maxTurns = 12}) {
+  List<Map<String, String>> _buildLlamaChatHistory({int? maxTurns}) {
     if (ignoreContext || chatData.context.isEmpty) {
       return const <Map<String, String>>[];
     }
-    final int maxMessages = maxTurns * 2;
+    final int effectiveMaxTurns = maxTurns ??
+        (llamaContextSize >= 16384 ? 48 : (llamaContextSize >= 8192 ? 24 : 12));
+    final int maxMessages = effectiveMaxTurns * 2;
     final int startIdx = chatData.context.length > maxMessages
         ? chatData.context.length - maxMessages
         : 0;
@@ -1253,7 +1264,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       {'role': 'user', 'content': prompt},
     ];
     final formattedPrompt = await llamaService.formatChat(messages);
-    final int maxTok = config.maxTokens ?? (tokens > 0 ? tokens : 1024);
+    final int contextDefaultMaxTok = (llamaContextSize ~/ 2).clamp(1024, 4096);
+    final int maxTok = config.maxTokens ??
+        (tokens > contextDefaultMaxTok ? tokens : contextDefaultMaxTok);
     final double temp = config.temperature ?? temperature;
     yield* llamaService.generateTextEvents(
       prompt: formattedPrompt,
@@ -6457,6 +6470,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       _streamErrorRetryCount = 0;
     }
     responseText = "";
+    response = const AiResponse(text: "");
     _clearThoughtChunk();
     _lastFinishReason = ""; // reset for new generation
     _combinedResponse = ""; // reset accumulator
@@ -6754,14 +6768,28 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           case AiEventStatus.done:
             receivedTerminalEvent = true;
             _appendThoughtChunk(event.thought);
-            if (event.response != null &&
-                event.response!.text.trim().isNotEmpty &&
-                (responseText.trim().isEmpty ||
-                    event.response!.text.length > responseText.length)) {
-              response = event.response!;
-              responseText = event.response!.text;
-              _lastRawUntrimmedText = responseText;
-              _activeTurnTraceCollector?.onTextUpdate(responseText);
+            if (event.response != null) {
+              final doneResp = event.response!;
+              if (doneResp.text.trim().isNotEmpty &&
+                  (responseText.trim().isEmpty ||
+                      doneResp.text.length >= responseText.length)) {
+                response = doneResp;
+                if (responseText.trim().isEmpty ||
+                    doneResp.text.length > responseText.length) {
+                  responseText = doneResp.text;
+                  _lastRawUntrimmedText = responseText;
+                  _activeTurnTraceCollector?.onTextUpdate(responseText);
+                }
+              } else {
+                response = AiResponse(
+                  text: response.text.isNotEmpty ? response.text : responseText,
+                  chunk: doneResp.chunk ?? response.chunk,
+                  tokenCount: doneResp.tokenCount ?? response.tokenCount,
+                  generationTimeMs:
+                      doneResp.generationTimeMs ?? response.generationTimeMs,
+                  finishReason: doneResp.finishReason ?? response.finishReason,
+                );
+              }
             }
             // ── Prominent finishReason debug log ─────────────────────────────
             // NOTE: _lastFinishReason is cached from streaming — the done event also carries fallback reason
@@ -8965,15 +8993,30 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           case AiEventStatus.done:
             receivedTerminalEvent = true;
             _appendThoughtChunk(event.thought);
-            if (event.response != null &&
-                event.response!.text.trim().isNotEmpty) {
-              final doneText = stripLeadingEllipsis(event.response!.text);
-              if (responseText.trim().isEmpty ||
-                  doneText.length > responseText.length) {
-                response = event.response!;
-                responseText = doneText;
-                _lastRawUntrimmedText = responseText;
-                _activeTurnTraceCollector?.onTextUpdate(responseText);
+            if (event.response != null) {
+              final doneResp = event.response!;
+              final doneText = doneResp.text.trim().isNotEmpty
+                  ? stripLeadingEllipsis(doneResp.text)
+                  : '';
+              if (doneText.isNotEmpty &&
+                  (responseText.trim().isEmpty ||
+                      doneText.length >= responseText.length)) {
+                response = doneResp;
+                if (responseText.trim().isEmpty ||
+                    doneText.length > responseText.length) {
+                  responseText = doneText;
+                  _lastRawUntrimmedText = responseText;
+                  _activeTurnTraceCollector?.onTextUpdate(responseText);
+                }
+              } else {
+                response = AiResponse(
+                  text: response.text.isNotEmpty ? response.text : responseText,
+                  chunk: doneResp.chunk ?? response.chunk,
+                  tokenCount: doneResp.tokenCount ?? response.tokenCount,
+                  generationTimeMs:
+                      doneResp.generationTimeMs ?? response.generationTimeMs,
+                  finishReason: doneResp.finishReason ?? response.finishReason,
+                );
               }
             }
             final String? doneReason = _lastFinishReason.isNotEmpty
@@ -9195,11 +9238,22 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           case AiEventStatus.done:
             receivedTerminalEvent = true;
             _appendThoughtChunk(event.thought);
-            if (event.response != null &&
-                event.response!.text.trim().isNotEmpty &&
-                (response.text.trim().isEmpty ||
-                    event.response!.text.length > response.text.length)) {
-              response = event.response!;
+            if (event.response != null) {
+              final doneResp = event.response!;
+              if (doneResp.text.trim().isNotEmpty &&
+                  (response.text.trim().isEmpty ||
+                      doneResp.text.length >= response.text.length)) {
+                response = doneResp;
+              } else {
+                response = AiResponse(
+                  text: response.text.isNotEmpty ? response.text : doneResp.text,
+                  chunk: doneResp.chunk ?? response.chunk,
+                  tokenCount: doneResp.tokenCount ?? response.tokenCount,
+                  generationTimeMs:
+                      doneResp.generationTimeMs ?? response.generationTimeMs,
+                  finishReason: doneResp.finishReason ?? response.finishReason,
+                );
+              }
             }
             final String? contDoneReason = _lastFinishReason.isNotEmpty
                 ? _lastFinishReason
@@ -10242,16 +10296,31 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           case AiEventStatus.done:
             receivedTerminalEvent = true;
             _appendThoughtChunk(event.thought);
-            if (event.response != null &&
-                event.response!.text.trim().isNotEmpty) {
-              final doneText = stripLeadingEllipsis(event.response!.text);
-              if (responseText.trim().isEmpty ||
-                  doneText.length > responseText.length) {
-                response = event.response!;
-                responseText = doneText;
-                _combinedResponse = responseText;
-                _lastRawUntrimmedText = responseText;
-                _activeTurnTraceCollector?.onTextUpdate(responseText);
+            if (event.response != null) {
+              final doneResp = event.response!;
+              final doneText = doneResp.text.trim().isNotEmpty
+                  ? stripLeadingEllipsis(doneResp.text)
+                  : '';
+              if (doneText.isNotEmpty &&
+                  (responseText.trim().isEmpty ||
+                      doneText.length >= responseText.length)) {
+                response = doneResp;
+                if (responseText.trim().isEmpty ||
+                    doneText.length > responseText.length) {
+                  responseText = doneText;
+                  _combinedResponse = responseText;
+                  _lastRawUntrimmedText = responseText;
+                  _activeTurnTraceCollector?.onTextUpdate(responseText);
+                }
+              } else {
+                response = AiResponse(
+                  text: response.text.isNotEmpty ? response.text : responseText,
+                  chunk: doneResp.chunk ?? response.chunk,
+                  tokenCount: doneResp.tokenCount ?? response.tokenCount,
+                  generationTimeMs:
+                      doneResp.generationTimeMs ?? response.generationTimeMs,
+                  finishReason: doneResp.finishReason ?? response.finishReason,
+                );
               }
             }
             var nextToolMap =
