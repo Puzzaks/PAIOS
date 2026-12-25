@@ -27,6 +27,8 @@ std::string g_loaded_path;
 bool g_backend_initialized = false;
 bool g_npu_requested = false;
 bool g_npu_active = false;
+bool g_gpu_active = false;
+std::vector<llama_token> g_cached_tokens;
 std::atomic<bool> g_cancel{false};
 
 std::string jstring_to_std(JNIEnv * env, jstring s) {
@@ -48,6 +50,8 @@ void unload_locked() {
         g_model = nullptr;
     }
     g_loaded_path.clear();
+    g_cached_tokens.clear();
+    g_gpu_active = false;
 }
 
 std::string json_escape(const std::string & s) {
@@ -82,6 +86,21 @@ bool has_g6npu_backend() {
         if (!reg) continue;
         const char * name = ggml_backend_reg_name(reg);
         if (name && (strstr(name, "G6NPU") != nullptr || strstr(name, "g6npu") != nullptr)) {
+            if (ggml_backend_reg_dev_count(reg) > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool has_vulkan_backend() {
+    const size_t n = ggml_backend_reg_count();
+    for (size_t i = 0; i < n; ++i) {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        if (!reg) continue;
+        const char * name = ggml_backend_reg_name(reg);
+        if (name && (strstr(name, "Vulkan") != nullptr || strstr(name, "vulkan") != nullptr)) {
             if (ggml_backend_reg_dev_count(reg) > 0) {
                 return true;
             }
@@ -188,11 +207,12 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
 
     llama_model_params mparams = llama_model_default_params();
     const bool npuMode = (useNpu == JNI_TRUE) && has_g6npu_backend();
-    mparams.n_gpu_layers = npuMode ? 999 : 0;
+    const bool gpuMode = !npuMode && has_vulkan_backend();
+    mparams.n_gpu_layers = (npuMode || gpuMode) ? 999 : 0;
     mparams.use_extra_bufts = !npuMode;
 
-    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d)",
-         modelPath.c_str(), nCtx, nThreads, nThreadsBatch, npuMode ? 1 : 0);
+    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d)",
+         modelPath.c_str(), nCtx, nThreads, nThreadsBatch, npuMode ? 1 : 0, gpuMode ? 1 : 0);
 
     g_model = llama_model_load_from_file(modelPath.c_str(), mparams);
     if (!g_model) {
@@ -217,6 +237,8 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
 
     g_loaded_path = modelPath;
     g_npu_active = npuMode;
+    g_gpu_active = gpuMode;
+    g_cached_tokens.clear();
 
     char desc[256] = {0};
     llama_model_desc(g_model, desc, sizeof(desc));
@@ -226,6 +248,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
         << ",\"model_desc\":\"" << json_escape(desc) << "\""
         << ",\"n_ctx\":" << llama_n_ctx(g_ctx)
         << ",\"npu_active\":" << (npuMode ? "true" : "false")
+        << ",\"gpu_active\":" << (gpuMode ? "true" : "false")
         << ",\"backends\":\"" << json_escape(list_backends()) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
 }
@@ -309,6 +332,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     jmethodID onTokenMid = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
     jmethodID onDoneMid  = env->GetMethodID(cbClass, "onDone",  "(IIJD)V");
     jmethodID onErrorMid = env->GetMethodID(cbClass, "onError", "(Ljava/lang/String;)V");
+    jmethodID onPrefillMid = env->GetMethodID(cbClass, "onPrefillProgress", "(II)V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        onPrefillMid = nullptr;
+    }
 
     auto emitError = [&](const std::string & msg) {
         jstring js = env->NewStringUTF(msg.c_str());
@@ -323,9 +351,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
 
     const std::string prompt = jstring_to_std(env, jPrompt);
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
-
-    // Clear KV cache for clean stateless/history prompt turn
-    llama_memory_clear(llama_get_memory(g_ctx), true);
+    llama_memory_t mem = llama_get_memory(g_ctx);
 
     const int nPromptCap = static_cast<int>(prompt.size()) + 128;
     std::vector<llama_token> promptTokens(nPromptCap);
@@ -354,22 +380,56 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         nPrompt = static_cast<int>(promptTokens.size());
     }
 
+    // KV Prefix Caching: compute longest common prefix with cached tokens
+    int nKeep = 0;
+    const int maxCommon = std::min(static_cast<int>(g_cached_tokens.size()), nPrompt - 1);
+    while (nKeep < maxCommon && g_cached_tokens[static_cast<size_t>(nKeep)] == promptTokens[static_cast<size_t>(nKeep)]) {
+        ++nKeep;
+    }
+
+    if (nKeep > 0) {
+        if (!llama_memory_seq_rm(mem, 0, nKeep, -1)) {
+            // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm; fall back cleanly
+            llama_memory_clear(mem, true);
+            g_cached_tokens.clear();
+            nKeep = 0;
+        } else {
+            g_cached_tokens.resize(static_cast<size_t>(nKeep));
+            LOGI("KV prefix cache hit: reused %d / %d prompt tokens", nKeep, nPrompt);
+        }
+    } else {
+        llama_memory_clear(mem, true);
+        g_cached_tokens.clear();
+    }
+
     auto tStart = std::chrono::steady_clock::now();
 
-    // Prefill in chunks of 512
-    const int chunk = 512;
-    for (int i = 0; i < nPrompt; i += chunk) {
+    if (onPrefillMid) {
+        env->CallVoidMethod(callback, onPrefillMid, nKeep, nPrompt);
+    }
+
+    // Prefill only uncached suffix [nKeep .. nPrompt) in chunks of 256 for responsive progress & cancellation
+    const int chunk = 256;
+    for (int i = nKeep; i < nPrompt; i += chunk) {
         if (g_cancel.load()) {
+            g_cached_tokens.clear();
+            llama_memory_clear(mem, true);
             env->CallVoidMethod(callback, onDoneMid, nPrompt, 0, static_cast<jlong>(0), 0.0);
             return;
         }
         const int cur = std::min(chunk, nPrompt - i);
         llama_batch batch = llama_batch_get_one(promptTokens.data() + i, cur);
         if (llama_decode(g_ctx, batch) != 0) {
+            g_cached_tokens.clear();
+            llama_memory_clear(mem, true);
             emitError("llama_decode failed during prompt prefill");
             return;
         }
+        if (onPrefillMid) {
+            env->CallVoidMethod(callback, onPrefillMid, i + cur, nPrompt);
+        }
     }
+    g_cached_tokens = promptTokens;
 
     auto tPrefillEnd = std::chrono::steady_clock::now();
     const int64_t ttftMs = std::chrono::duration_cast<std::chrono::milliseconds>(tPrefillEnd - tStart).count();

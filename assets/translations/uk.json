@@ -783,5 +783,11 @@
     "storage_clear_npu_cache": "Очистити кеш пакетів NPU",
     "storage_clear_temp_media": "Очистити тимчасові медіа та незавершені завантаження",
     "storage_cleared_toast": "Звільнено {size}",
-    "storage_nothing_to_clear": "Вже чисто"
+    "storage_nothing_to_clear": "Вже чисто",
+    "gguf_reading_prompt": "Читання запиту",
+    "gguf_thermal_warm": "Пристрій нагрівся — швидкість може знизитися",
+    "gguf_vulkan_ready": "Vulkan GPU готовий",
+    "intro_gguf_fallback_title": "Запускайте офлайн-ШІ без AICore",
+    "intro_gguf_fallback_desc": "Ваш пристрій не підтримує Google AICore, але ви все одно можете запускати відкриті моделі GGUF (Qwen, Gemma, Llama, RWKV) повністю офлайн через HuggingFace.",
+    "intro_gguf_fallback_cta": "Використати локальний GGUF"
 }

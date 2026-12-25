@@ -783,5 +783,11 @@
     "storage_clear_npu_cache": "清除 NPU 封装缓存",
     "storage_clear_temp_media": "清除临时媒体和未完成下载",
     "storage_cleared_toast": "已释放 {size}",
-    "storage_nothing_to_clear": "无需清理"
+    "storage_nothing_to_clear": "无需清理",
+    "gguf_reading_prompt": "正在读取提示词",
+    "gguf_thermal_warm": "设备温度偏高 — 速度可能会下降",
+    "gguf_vulkan_ready": "Vulkan GPU 已就绪",
+    "intro_gguf_fallback_title": "无需 AICore 即可运行离线 AI",
+    "intro_gguf_fallback_desc": "您的设备不支持 Google AICore，但仍可通过 HuggingFace 完全离线运行开源权重 GGUF 模型（Qwen、Gemma、Llama、RWKV）。",
+    "intro_gguf_fallback_cta": "使用本地 GGUF"
 }

@@ -783,5 +783,11 @@
     "storage_clear_npu_cache": "NPU-Pack-Cache leeren",
     "storage_clear_temp_media": "Temporäre Medien & unvollständige Downloads löschen",
     "storage_cleared_toast": "{size} freigegeben",
-    "storage_nothing_to_clear": "Bereits bereinigt"
+    "storage_nothing_to_clear": "Bereits bereinigt",
+    "gguf_reading_prompt": "Prompt wird gelesen",
+    "gguf_thermal_warm": "Gerät warm — Geschwindigkeit kann gedrosselt werden",
+    "gguf_vulkan_ready": "Vulkan-GPU bereit",
+    "intro_gguf_fallback_title": "Offline-KI ohne AICore nutzen",
+    "intro_gguf_fallback_desc": "Dein Gerät unterstützt Google AICore nicht, aber du kannst dennoch offene GGUF-Modelle (Qwen, Gemma, Llama, RWKV) vollständig offline über HuggingFace ausführen.",
+    "intro_gguf_fallback_cta": "Lokales GGUF verwenden"
 }

@@ -783,5 +783,11 @@
     "storage_clear_npu_cache": "Clear NPU Pack Cache",
     "storage_clear_temp_media": "Clear Temp Media & Partial Downloads",
     "storage_cleared_toast": "Freed {size}",
-    "storage_nothing_to_clear": "Already clean"
+    "storage_nothing_to_clear": "Already clean",
+    "gguf_reading_prompt": "Reading prompt",
+    "gguf_thermal_warm": "Device warm — speed may throttle",
+    "gguf_vulkan_ready": "Vulkan GPU Ready",
+    "intro_gguf_fallback_title": "Run Offline AI Without AICore",
+    "intro_gguf_fallback_desc": "Your device doesn't support Google AICore, but you can still run open-weight GGUF models (Qwen, Gemma, Llama, RWKV) completely offline via HuggingFace.",
+    "intro_gguf_fallback_cta": "Use Local GGUF"
 }

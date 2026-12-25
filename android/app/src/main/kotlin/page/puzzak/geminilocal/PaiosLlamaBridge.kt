@@ -33,6 +33,7 @@ object PaiosLlamaBridge {
 
     @Keep
     interface StreamCallback {
+        fun onPrefillProgress(processed: Int, total: Int) {}
         fun onToken(token: String)
         fun onDone(promptTokens: Int, genTokens: Int, ttftMs: Long, tps: Double)
         fun onError(error: String)

@@ -423,13 +423,17 @@ class ModelSettingsState extends State<ModelSettings> {
     AIEngine engine,
     Cards cards,
   ) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final textTheme = theme.textTheme;
+    final bool isDark = theme.brightness == Brightness.dark;
     final LlamaLocalService llama = engine.llamaService;
     final LlamaDeviceInfo? info = llama.deviceInfo;
 
     final bool isG6 = info?.isTensorG6 == true;
     final bool kernelsInstalled = info?.kernelsInstalled == true;
+    final bool gpuActive = info?.gpuActive == true;
+    final bool isThermalWarm = (info?.thermalStatus ?? 0) >= 2;
 
     final List<String> hardwareParts = <String>[
       if ((info?.socModel ?? '').trim().isNotEmpty) info!.socModel.trim(),
@@ -442,23 +446,31 @@ class ModelSettingsState extends State<ModelSettings> {
         ? engine.dict.value("gguf_device_npu_ready")
         : isG6
             ? engine.dict.value("gguf_device_npu_need_kernels")
-            : engine.dict.value("gguf_device_cpu_mode");
+            : gpuActive
+                ? engine.dict.value("gguf_vulkan_ready")
+                : engine.dict.value("gguf_device_cpu_mode");
 
     final Color badgeBg = (isG6 && kernelsInstalled)
         ? colorScheme.primaryContainer
         : isG6
             ? colorScheme.tertiaryContainer
-            : colorScheme.surfaceContainerHighest;
+            : gpuActive
+                ? colorScheme.secondaryContainer
+                : colorScheme.surfaceContainerHighest;
     final Color badgeFg = (isG6 && kernelsInstalled)
         ? colorScheme.onPrimaryContainer
         : isG6
             ? colorScheme.onTertiaryContainer
-            : colorScheme.onSurfaceVariant;
+            : gpuActive
+                ? colorScheme.onSecondaryContainer
+                : colorScheme.onSurfaceVariant;
     final IconData badgeIcon = (isG6 && kernelsInstalled)
         ? Icons.bolt_rounded
         : isG6
             ? Icons.memory_rounded
-            : Icons.developer_board_rounded;
+            : gpuActive
+                ? Icons.bolt_rounded
+                : Icons.developer_board_rounded;
 
     final bool isDownloadingKernels =
         llama.isDownloading && llama.activeDownloadId == 'g6_kernels';
@@ -545,6 +557,87 @@ class ModelSettingsState extends State<ModelSettings> {
                   ),
                 ],
               ),
+              if ((isG6 && gpuActive) || isThermalWarm) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (isG6 && gpuActive)
+                      Container(
+                        key: const ValueKey<String>('gguf_vulkan_ready_badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.bolt_rounded,
+                              size: 14,
+                              color: colorScheme.onSecondaryContainer,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                engine.dict.value("gguf_vulkan_ready"),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  color: colorScheme.onSecondaryContainer,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (isThermalWarm)
+                      Container(
+                        key: const ValueKey<String>('gguf_thermal_warm_chip'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.thermostat_rounded,
+                              size: 14,
+                              color: isDark
+                                  ? Colors.amber.shade300
+                                  : Colors.amber.shade900,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                engine.dict.value("gguf_thermal_warm"),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark
+                                      ? Colors.amber.shade300
+                                      : Colors.amber.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
               if (isDownloadingOtherCustom) ...[
                 const SizedBox(height: 10),
                 _buildGgufDownloadCardSection(context, engine, llama),

@@ -295,6 +295,92 @@ class ChatPageState extends State<ChatPage> {
     );
   }
 
+  ({int processed, int total})? _activeLlamaPrefill(
+    PaiosChatController engine,
+  ) {
+    if (!engine.isLoading) return null;
+    try {
+      final dynamic dyn = engine;
+      if (dyn.isLlamaBackend != true) return null;
+      final dynamic llama = dyn.llamaService;
+      final int total = (llama?.prefillTotal as int?) ?? 0;
+      if (total <= 0) return null;
+      final int processed =
+          ((llama?.prefillProcessed as int?) ?? 0).clamp(0, total);
+      return (processed: processed, total: total);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _buildLlamaPrefillStrip(
+    BuildContext context,
+    PaiosChatController engine,
+    ColorScheme scheme,
+    TextTheme textTheme,
+    bool isCompactHeight,
+  ) {
+    final prefill = _activeLlamaPrefill(engine);
+    if (prefill == null) {
+      return const SizedBox.shrink();
+    }
+    final double progress = (prefill.processed / prefill.total).clamp(0.0, 1.0);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        isCompactHeight ? 16 : 20,
+        isCompactHeight ? 4 : 6,
+        isCompactHeight ? 16 : 20,
+        0,
+      ),
+      child: Material(
+        key: const ValueKey<String>('chat_llama_prefill_strip'),
+        color: scheme.secondaryContainer.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.memory_rounded,
+                    size: 15,
+                    color: scheme.onSecondaryContainer,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${engine.dict.value('gguf_reading_prompt')} ${prefill.processed} / ${prefill.total}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 4,
+                  backgroundColor:
+                      scheme.onSecondaryContainer.withValues(alpha: 0.14),
+                  valueColor: AlwaysStoppedAnimation<Color>(scheme.primary),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildVoiceStatusPill(
     BuildContext context,
     PaiosChatController engine,
@@ -1275,6 +1361,13 @@ class ChatPageState extends State<ChatPage> {
                                 ),
                               ),
                             _buildVoiceStatusPill(
+                              context,
+                              engine,
+                              scheme,
+                              textTheme,
+                              isCompactHeight,
+                            ),
+                            _buildLlamaPrefillStrip(
                               context,
                               engine,
                               scheme,

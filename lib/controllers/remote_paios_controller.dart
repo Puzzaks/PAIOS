@@ -504,7 +504,9 @@ class RemotePaiosController extends ChangeNotifier
             await _applyPhoneLocale(rawLocale);
           }
           if (map.containsKey('isBackgrounded')) {
-            final nextBg = map['isBackgrounded'] == true;
+            final nextBg =
+                map['isBackgrounded'] == true &&
+                map['inferenceBackend'] != 'llama_cpp';
             if (_isPhoneBackgrounded != nextBg) {
               _isPhoneBackgrounded = nextBg;
               _safeNotify();

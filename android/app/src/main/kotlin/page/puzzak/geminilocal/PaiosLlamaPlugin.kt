@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -75,6 +76,9 @@ class PaiosLlamaPlugin :
 
     @Volatile
     private var npuActive: Boolean = false
+
+    @Volatile
+    private var gpuActive: Boolean = false
 
     @Volatile
     private var backends: String = ""
@@ -268,6 +272,20 @@ class PaiosLlamaPlugin :
             var streamedTokenCount = 0
 
             val callback = object : PaiosLlamaBridge.StreamCallback {
+                override fun onPrefillProgress(processed: Int, total: Int) {
+                    mainHandler.post {
+                        if (!cancelled.get()) {
+                            events.success(
+                                mapOf(
+                                    "status" to "Loading",
+                                    "prefillProcessed" to processed,
+                                    "prefillTotal" to total
+                                )
+                            )
+                        }
+                    }
+                }
+
                 override fun onToken(token: String) {
                     streamedTokenCount += 1
                     val currentTokenCount = streamedTokenCount
@@ -380,6 +398,15 @@ class PaiosLlamaPlugin :
         Pair(stat.availableBytes, stat.totalBytes)
     }.getOrDefault(Pair(0L, 0L))
 
+    private fun readThermalStatus(): Int = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.currentThermalStatus ?: 0
+        } else {
+            0
+        }
+    }.getOrDefault(0)
+
     private fun dirSizeAndCount(dir: File): Pair<Long, Int> = runCatching {
         if (!dir.exists()) return@runCatching Pair(0L, 0)
         var totalBytes = 0L
@@ -421,6 +448,7 @@ class PaiosLlamaPlugin :
 
         val (totalRamBytes, availRamBytes, lowMemory) = readMemoryInfo()
         val (freeStorageBytes, totalStorageBytes) = readStorageStats()
+        val thermalStatus = readThermalStatus()
 
         return mapOf(
             "abi" to abi,
@@ -439,6 +467,8 @@ class PaiosLlamaPlugin :
             "loadedModelPath" to loadedModelPath,
             "loadedModelDesc" to loadedModelDesc,
             "npuActive" to npuActive,
+            "gpuActive" to gpuActive,
+            "thermalStatus" to thermalStatus,
             "backends" to backends,
             "totalRamBytes" to totalRamBytes,
             "availRamBytes" to availRamBytes,
@@ -534,6 +564,7 @@ class PaiosLlamaPlugin :
                     loadedModelPath = modelPath
                     loadedModelDesc = json.optString("model_desc", "")
                     npuActive = json.optBoolean("npu_active", false)
+                    gpuActive = json.optBoolean("gpu_active", false)
                     backends = json.optString("backends", backends)
                 }
                 val map = jsonObjectToMap(json)
@@ -559,6 +590,7 @@ class PaiosLlamaPlugin :
                 loadedModelPath = null
                 loadedModelDesc = null
                 npuActive = false
+                gpuActive = false
                 mainHandler.post { result.success(true) }
             } catch (t: Throwable) {
                 Log.e(TAG, "unloadModel failed", t)
@@ -659,6 +691,7 @@ class PaiosLlamaPlugin :
                         loadedModelPath = null
                         loadedModelDesc = null
                         npuActive = false
+                        gpuActive = false
                     }
                     unloadFuture.get()
                 }

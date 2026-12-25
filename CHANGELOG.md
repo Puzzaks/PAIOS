@@ -1,3 +1,11 @@
+## Update 1.11.0-beta.2 ([1.11.0-beta.2] - 2026-12-25)
+#### New Features & Performance
+- **KV Prefix Caching & Live Prefill Progress (`paios_llama_jni.cpp`, `PaiosLlamaBridge.kt`, `PaiosLlamaPlugin.kt`, `lib/services/llama_local_service.dart`, `lib/pages/chat.dart`)**: Reuses the longest common prompt prefix in the KV cache across turns (dramatically slashing follow-up TTFT on multi-turn & MCP chats, with safe fallback for recurrent RWKV models), and streams live 256-token prefill progress (`Reading prompt X / Y` + determinate progress bar) during long TTFT spool-up.
+- **Thermal Status & Vulkan GPU CI Pipeline (`PaiosLlamaPlugin.kt`, `lib/pages/settings/model.dart`, `.github/workflows/build-native-llama.yml`)**: Added Android `PowerManager` thermal throttle warning badge (`Device warm — speed may throttle`), Vulkan GPU detection (`has_vulkan_backend()` / `Vulkan GPU Ready`), and a dedicated Ubuntu GitHub Actions workflow (`build-native-llama.yml`) to cross-compile `libpaios_llama.so` with `GGML_G6NPU=ON` + `GGML_VULKAN=ON`.
+- **Non-AICore Branch B Onboarding (`lib/pages/intro.dart`, `assets/translations/*`)**: Added a dedicated Local GGUF / HuggingFace welcome card and 1-tap **Use Local GGUF** button on Branch B onboarding for phones without Google AICore (791 verified matching strings across all 6 locales).
+#### Fixes
+- **Web UI Background GGUF & SSE Keepalive (`lib/services/local_ai_server.dart`, `lib/controllers/remote_paios_controller.dart`)**: Fixed `/paios/v1/config` reporting `isBackgrounded: true` when Local GGUF is active (removing the false "Reopen PAIOS" blocker in Web UI) and added 8-second SSE `: keepalive` heartbeats so 3B/8B models never time out during long prefills.
+
 ## Update 1.11.0-beta.1 ([1.11.0-beta.1] - 2026-12-25)
 #### New Features
 - **HuggingFace GGUF Explorer (`lib/services/hf_gguf_service.dart`, `lib/pages/settings/hf_explorer.dart`, `lib/pages/settings/model.dart`)**: Added a built-in **Search HuggingFace** explorer alongside curated presets with 1-tap quick-search chips (`rwkv-7`, `qwen3`, `lfm2.5`, `gemma-3`, `llama-3.2`), sort (`Downloads`, `Likes`, `Recent`), quantization filters (`Q4_K_M`, `Q5_K_M`, `Q6_K`, `Q8_0`, `IQ4_XS`), exact file sizes, live RAM-fit badges, gated-repo filtering, and an optional read-only HuggingFace token dialog.

@@ -1,0 +1,129 @@
+name: Build Native llama.cpp (G6NPU + Vulkan)
+
+on:
+  workflow_dispatch:
+    inputs:
+      llama_commit:
+        description: "Upstream llama.cpp commit SHA"
+        required: true
+        default: "fd27b2034905f8dadd8bd6d2cc44595f4929d391"
+      enable_vulkan:
+        description: "Compile GGML_VULKAN GPU backend"
+        type: boolean
+        default: true
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PAIOS
+        uses: actions/checkout@v4
+
+      - name: Install host Vulkan & build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake g++ libvulkan-dev spirv-headers glslang-tools
+
+      - name: Fetch llama.cpp & pixel-tensor-npu
+        run: |
+          mkdir -p native_work
+          cd native_work
+          git clone --depth 1 https://github.com/xThr45hx-npu/pixel-tensor-npu.git
+          mkdir llama.cpp && cd llama.cpp
+          git init
+          git remote add origin https://github.com/ggml-org/llama.cpp.git
+          git fetch --depth 1 origin "${{ inputs.llama_commit }}"
+          git checkout FETCH_HEAD
+
+      - name: Wire GGML_G6NPU & patches
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+
+          work = Path("native_work")
+          llama = work / "llama.cpp"
+          npu = work / "pixel-tensor-npu"
+
+          # Copy ggml-g6npu backend
+          dst = llama / "ggml/src/ggml-g6npu"
+          shutil.copytree(npu / "backends/ggml", dst, dirs_exist_ok=True)
+          shutil.copy2(npu / "backends/ggml/ggml-g6npu.h", llama / "ggml/include/ggml-g6npu.h")
+
+          # Vanilla llama.cpp compatibility fix for is_turbo
+          attn = dst / "ggml-g6npu-attn.inc"
+          attn.write_text(attn.read_text().replace(
+              "bool is_turbo(ggml_type t) { return t == GGML_TYPE_TURBO2_0 || t == GGML_TYPE_TURBO3_0 || t == GGML_TYPE_TURBO4_0; }",
+              'bool is_turbo(ggml_type t) { const char * n = ggml_type_name(t); return n && strncmp(n, "turbo", 5) == 0; }'
+          ))
+
+          # Point ggml-g6npu CMakeLists.txt to core/
+          cm = dst / "CMakeLists.txt"
+          cm.write_text(cm.read_text().replace("${CMAKE_CURRENT_SOURCE_DIR}/../../core", str((npu / "core").resolve())))
+
+          # Wire into ggml/CMakeLists.txt and ggml/src/CMakeLists.txt
+          ggml_cm = llama / "ggml/CMakeLists.txt"
+          t = ggml_cm.read_text()
+          if "GGML_G6NPU" not in t:
+              ggml_cm.write_text(t + '\noption(GGML_G6NPU "ggml: use Tensor G6 NPU" OFF)\n')
+
+          src_cm = llama / "ggml/src/CMakeLists.txt"
+          t = src_cm.read_text()
+          if "ggml-g6npu" not in t:
+              src_cm.write_text(t + '\nggml_add_backend(G6NPU)\n')
+
+          reg = llama / "ggml/src/ggml-backend-reg.cpp"
+          t = reg.read_text()
+          if "GGML_USE_G6NPU" not in t:
+              t = t.replace('#include "ggml-cpu.h"', '#include "ggml-cpu.h"\n#ifdef GGML_USE_G6NPU\n#include "ggml-g6npu.h"\n#endif')
+              t = t.replace('register_backend(ggml_backend_cpu_reg());', 'register_backend(ggml_backend_cpu_reg());\n#ifdef GGML_USE_G6NPU\n        if (!getenv("GGML_DISABLE_G6NPU")) register_backend(ggml_backend_g6npu_reg());\n#endif')
+              reg.write_text(t)
+          PY
+          cd native_work/llama.cpp
+          git apply ../pixel-tensor-npu/llama/patches/mmap-no-prefetch.patch || true
+          git apply ../pixel-tensor-npu/llama/patches/sched-fa-offload.patch || true
+
+      - name: Configure & build libpaios_llama.so (arm64-v8a)
+        run: |
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          GLSLC="${NDK_HOME}/shader-tools/linux-x86_64/glslc"
+          mkdir -p native_work/wrapper
+          cat <<'EOF' > native_work/wrapper/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.22)
+          project(paios_llama C CXX)
+          set(CMAKE_CXX_STANDARD 17)
+          set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+          set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
+          set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+          set(GGML_G6NPU ON CACHE BOOL "" FORCE)
+          add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp llama_cpp_build)
+          add_library(paios_llama SHARED ${CMAKE_CURRENT_SOURCE_DIR}/../../android/app/src/main/cpp/paios_llama_jni.cpp)
+          target_link_libraries(paios_llama PRIVATE llama ggml log dl)
+          EOF
+          VULKAN_FLAG="OFF"
+          if [ "${{ inputs.enable_vulkan }}" = "true" ]; then
+            VULKAN_FLAG="ON"
+          fi
+          cmake -S native_work/wrapper -B native_work/out_arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-31 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm -O3" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm -O3" \
+            -DGGML_VULKAN="${VULKAN_FLAG}" \
+            -DVulkan_GLSLC_EXECUTABLE="${GLSLC}"
+          cmake --build native_work/out_arm64 -j$(nproc)
+          "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded native_work/out_arm64/libpaios_llama.so
+          ls -lh native_work/out_arm64/libpaios_llama.so
+
+      - name: Upload libpaios_llama.so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libpaios_llama-arm64-v8a
+          path: native_work/out_arm64/libpaios_llama.so

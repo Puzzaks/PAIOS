@@ -792,6 +792,27 @@ class PaiosLocalAiServer {
     });
   }
 
+  /// Sends periodic SSE comment keepalives (`: keepalive\n\n`) while an
+  /// inference request is waiting on long prefill / TTFT so Web UI and OpenAI
+  /// clients do not time out before the first token arrives.
+  Timer _startSseKeepalive(
+    HttpResponse response,
+    bool Function() isClosed,
+  ) {
+    return Timer.periodic(const Duration(seconds: 8), (timer) {
+      if (isClosed()) {
+        timer.cancel();
+        return;
+      }
+      try {
+        response.add(utf8.encode(': keepalive\n\n'));
+        unawaited(response.flush().catchError((_) {}));
+      } catch (_) {
+        timer.cancel();
+      }
+    });
+  }
+
   Future<void> _handleEvents(HttpRequest request) async {
     final response = request.response;
     _applyCorsHeaders(request);
@@ -1303,7 +1324,7 @@ class PaiosLocalAiServer {
         'locale': engine.dict.locale,
         'activeModelName': activeVariantModelId,
         'isDemoMode': engine.isDemoMode,
-        'isBackgrounded': engine.isAppInBackground,
+        'isBackgrounded': engine.isAppInBackground && !engine.isLlamaBackend,
         'downsampleImages': engine.downsampleImages,
         'inferenceBackend': engine.inferenceBackend,
         'llamaModelLoaded': engine.llamaService.isModelLoaded,
@@ -1946,6 +1967,11 @@ class PaiosLocalAiServer {
       response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
+    final keepaliveTimer = _startSseKeepalive(
+      response,
+      () => clientDisconnected || streamCompletedNormally,
+    );
+
     try {
       writeSseChunk(<String, dynamic>{'role': 'assistant'});
       String emittedText = '';
@@ -2081,6 +2107,7 @@ class PaiosLocalAiServer {
         } catch (_) {}
       }
     } finally {
+      keepaliveTimer.cancel();
       streamCompletedNormally = true;
       try {
         await response.close();
@@ -2406,6 +2433,11 @@ class PaiosLocalAiServer {
       response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
+    final keepaliveTimer = _startSseKeepalive(
+      response,
+      () => clientDisconnected || streamCompletedNormally,
+    );
+
     try {
       writeSseChunk(<String, dynamic>{'role': 'assistant'});
       String emittedSseText = '';
@@ -2580,6 +2612,7 @@ class PaiosLocalAiServer {
         } catch (_) {}
       }
     } finally {
+      keepaliveTimer.cancel();
       streamCompletedNormally = true;
       await _deleteTempFile(decodedImagePath);
       try {
@@ -2931,6 +2964,11 @@ class PaiosLocalAiServer {
     String rawError = '';
     String rawFinishReason = '';
 
+    final keepaliveTimer = _startSseKeepalive(
+      response,
+      () => clientDisconnected || streamCompletedNormally,
+    );
+
     try {
       if (engine.isDemoMode) {
         final trace = await _enqueueGeneration(
@@ -3100,6 +3138,7 @@ class PaiosLocalAiServer {
         } catch (_) {}
       }
     } finally {
+      keepaliveTimer.cancel();
       streamCompletedNormally = true;
       try {
         await response.close();

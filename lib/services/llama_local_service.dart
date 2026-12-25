@@ -29,6 +29,8 @@ class LlamaDeviceInfo {
   final bool lowMemory;
   final int freeStorageBytes;
   final int totalStorageBytes;
+  final int thermalStatus;
+  final bool gpuActive;
 
   const LlamaDeviceInfo({
     required this.abi,
@@ -51,6 +53,8 @@ class LlamaDeviceInfo {
     this.lowMemory = false,
     this.freeStorageBytes = 0,
     this.totalStorageBytes = 0,
+    this.thermalStatus = 0,
+    this.gpuActive = false,
   });
 
   static String? _nonEmptyString(dynamic value) {
@@ -99,6 +103,8 @@ class LlamaDeviceInfo {
       lowMemory: _asBool(map['lowMemory']),
       freeStorageBytes: _asInt(map['freeStorageBytes']),
       totalStorageBytes: _asInt(map['totalStorageBytes']),
+      thermalStatus: _asInt(map['thermalStatus']),
+      gpuActive: _asBool(map['gpuActive']),
     );
   }
 }
@@ -260,6 +266,8 @@ class LlamaLocalService extends ChangeNotifier {
   int _downloadReceivedBytes = 0;
   int _downloadTotalBytes = 0;
   double _downloadBytesPerSec = 0.0;
+  int _prefillProcessed = 0;
+  int _prefillTotal = 0;
 
   http.Client? _activeHttpClient;
   File? _activePartFile;
@@ -305,6 +313,16 @@ class LlamaLocalService extends ChangeNotifier {
       _downloadTotalBytes > _downloadReceivedBytes
           ? _downloadTotalBytes - _downloadReceivedBytes
           : 0;
+  int get prefillProcessed => _prefillProcessed;
+  int get prefillTotal => _prefillTotal;
+
+  void _resetPrefillProgress() {
+    if (_prefillProcessed != 0 || _prefillTotal != 0) {
+      _prefillProcessed = 0;
+      _prefillTotal = 0;
+      _safeNotifyListeners();
+    }
+  }
 
   RamFitLevel evaluateRamFit(int modelBytes, {int nCtx = 4096}) {
     if (_deviceInfo == null ||
@@ -596,55 +614,71 @@ class LlamaLocalService extends ChangeNotifier {
     int maxTokens = 1024,
     double temperature = 0.7,
     int topK = 40,
-  }) {
+  }) async* {
     if (!_isAndroidPlatform) {
       const err = 'Local GGUF inference is only available on Android.';
       _log('error', 'GGUF: Generation error: $err');
-      return Stream<AiEvent>.value(
-        AiEvent(
-          status: AiEventStatus.error,
-          error: err,
-        ),
+      yield AiEvent(
+        status: AiEventStatus.error,
+        error: err,
       );
+      return;
     }
+    _resetPrefillProgress();
     final arguments = <String, dynamic>{
       'prompt': prompt,
       'maxTokens': maxTokens,
       'temperature': temperature,
       'topK': topK,
     };
-    return _eventChannel.receiveBroadcastStream(arguments).map((dynamic event) {
-      if (event is Map) {
-        final aiEvent = AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
-        if (aiEvent.status == AiEventStatus.done) {
-          final resp = aiEvent.response;
-          final rawResp = event['response'];
-          final respMap = rawResp is Map ? rawResp : null;
-          final tokenCount = resp?.tokenCount ?? 0;
-          final genTimeMs = resp?.generationTimeMs ?? 0;
-          final rawTps = respMap?['tps'];
-          final double tpsVal = rawTps is num
-              ? rawTps.toDouble()
-              : (genTimeMs > 0 ? (tokenCount * 1000.0 / genTimeMs) : 0.0);
-          final tps = tpsVal.toStringAsFixed(1);
-          final ttftMs = (respMap?['ttftMs'] as num?)?.toInt() ?? 0;
-          _log(
-            'info',
-            'GGUF: Generation completed: ${tokenCount}t in ${genTimeMs}ms ($tps t/s, ttft=${ttftMs}ms)',
-          );
-        } else if (aiEvent.status == AiEventStatus.error) {
-          final err = aiEvent.error ?? 'Unknown error';
+    try {
+      await for (final dynamic event
+          in _eventChannel.receiveBroadcastStream(arguments)) {
+        if (event is Map) {
+          final aiEvent = AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
+          if (event['status'] == 'Loading' && event['prefillTotal'] != null) {
+            _prefillProcessed =
+                LlamaDeviceInfo._asInt(event['prefillProcessed']);
+            _prefillTotal = LlamaDeviceInfo._asInt(event['prefillTotal']);
+            _safeNotifyListeners();
+          } else if (aiEvent.status == AiEventStatus.streaming) {
+            _resetPrefillProgress();
+          } else if (aiEvent.status == AiEventStatus.done) {
+            _resetPrefillProgress();
+            final resp = aiEvent.response;
+            final rawResp = event['response'];
+            final respMap = rawResp is Map ? rawResp : null;
+            final tokenCount = resp?.tokenCount ?? 0;
+            final genTimeMs = resp?.generationTimeMs ?? 0;
+            final rawTps = respMap?['tps'];
+            final double tpsVal = rawTps is num
+                ? rawTps.toDouble()
+                : (genTimeMs > 0 ? (tokenCount * 1000.0 / genTimeMs) : 0.0);
+            final tps = tpsVal.toStringAsFixed(1);
+            final ttftMs = (respMap?['ttftMs'] as num?)?.toInt() ?? 0;
+            _log(
+              'info',
+              'GGUF: Generation completed: ${tokenCount}t in ${genTimeMs}ms ($tps t/s, ttft=${ttftMs}ms)',
+            );
+          } else if (aiEvent.status == AiEventStatus.error) {
+            _resetPrefillProgress();
+            final err = aiEvent.error ?? 'Unknown error';
+            _log('error', 'GGUF: Generation error: $err');
+          }
+          yield aiEvent;
+        } else {
+          _resetPrefillProgress();
+          const err = 'Malformed llama event payload';
           _log('error', 'GGUF: Generation error: $err');
+          yield AiEvent(
+            status: AiEventStatus.error,
+            error: err,
+          );
         }
-        return aiEvent;
       }
-      const err = 'Malformed llama event payload';
-      _log('error', 'GGUF: Generation error: $err');
-      return AiEvent(
-        status: AiEventStatus.error,
-        error: err,
-      );
-    });
+    } finally {
+      _resetPrefillProgress();
+    }
   }
 
   Future<String> generateInternalInference({

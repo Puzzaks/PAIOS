@@ -187,6 +187,12 @@ class IntroPageState extends State<IntroPage> {
     await engine.endFirstLaunch();
   }
 
+  Future<void> _enterLocalGgufMode(AIEngine engine) async {
+    HapticFeedback.lightImpact();
+    await engine.setInferenceBackend('llama_cpp');
+    await engine.endFirstLaunch();
+  }
+
   String _calcSpeed(List log, AIEngine engine) {
     if (log.length > 1) {
       int lastSize = int.tryParse(log[log.length - 1]["value"].toString()) ?? 0;
@@ -1160,6 +1166,75 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Card(
+                key: const ValueKey<String>('intro_gguf_fallback_card'),
+                elevation: 0,
+                margin: EdgeInsets.zero,
+                color: scheme.primaryContainer,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.offline_bolt_rounded,
+                            size: 22,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              engine.dict.value("intro_gguf_fallback_title"),
+                              style: textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        engine.dict.value("intro_gguf_fallback_desc"),
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: scheme.onPrimaryContainer,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          key: const ValueKey<String>(
+                            'intro_gguf_fallback_cta_btn',
+                          ),
+                          onPressed: () => _enterLocalGgufMode(engine),
+                          icon: const Icon(
+                            Icons.download_for_offline_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            engine.dict.value("intro_gguf_fallback_cta"),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             cards.cardGroup([
               CardContents.tapIcon(
                 title: 'Try Demo Mode (Simulated AI)',
