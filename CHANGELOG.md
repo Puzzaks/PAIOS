@@ -1,3 +1,7 @@
+## Update 1.11.15 ([1.11.15] - 2026-12-26)
+#### Critical Fixes
+- **Fixed Local GGUF CPU Mode Crash (`SIGILL`) on Pixel 7 Pro / Tensor G2 & ARMv8.2 Devices (`.github/workflows/build-native-llama.yml`, `libpaios_llama.so`)**: Removed the hardcoded ARMv8.6/ARMv9 `+i8mm` instruction flag (and set `-DGGML_NATIVE=OFF`) when compiling `libpaios_llama.so`, keeping `-march=armv8.2-a+dotprod+fp16` so CPU-mode quantized matmuls run cleanly on Tensor G1/G2 (Pixel 6/7 series), Snapdragon 855/865/888, and newer ARMv9 devices alike without crashing.
+
 ## Update 1.11.14 ([1.11.14] - 2026-12-26)
 #### New Features & Native `llama.cpp` Engine Upgrades
 - **Pinned Primary Instructions (`n_keep`) & In-Place KV Context Shifting (`paios_llama_jni.cpp`, `lib/engine.dart`)**: Keeps system instructions permanently pinned in the KV cache and shifts out only the oldest middle turns when long chats approach `n_ctx` (with clean fallback on recurrent RWKV models), eliminating unnecessary full re-prefills.
