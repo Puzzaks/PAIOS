@@ -814,5 +814,9 @@
     "settings_frame_jank_summary": "Кадри: {total} • Просідання: {jank} • Серйозні: {severe} • Найгірший: {worst}мс",
     "settings_motion_blur_title": "Розмиття в русі під час прокручування",
     "settings_motion_blur_desc": "Застосовувати легке спрямоване розмиття під час прокручування списків і чатів",
-    "settings_motion_blur_intensity": "Інтенсивність розмиття: {percent}%"
+    "settings_motion_blur_intensity": "Інтенсивність розмиття: {percent}%",
+    "metered_download_title": "Завантажити через мобільну / лімітовану мережу?",
+    "metered_download_desc": "Розмір Gemini Nano становить ~3–4 ГБ, і Google AICore зазвичай очікує на Wi-Fi. Усе одно завантажити?",
+    "metered_download_roaming_desc": "Ви перебуваєте в роумінгу або лімітованій мережі. Розмір Gemini Nano становить ~3–4 ГБ, і AICore зазвичай очікує на Wi-Fi. Усе одно продовжити?",
+    "download_anyway": "Усе одно завантажити"
 }

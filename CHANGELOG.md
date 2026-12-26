@@ -1,3 +1,8 @@
+## Update 1.11.0-beta.12 ([1.11.0-beta.12] - 2026-12-26)
+#### Critical Fixes
+- **Pixel 10 Pro `"Model version was not reported"` False-Negative Loop Fix (`FlutterLocalAiPlugin.kt`, `lib/engine.dart`)**: When Google AICore confirms `FeatureStatus.AVAILABLE` (`available == true`) but `getBaseModelName()` returns `"Unknown"` (observed on Pixel 10 Pro / regional / VPN AICore builds), PAIOS now falls back cleanly to `"gemini-nano"` instead of rejecting a ready model and looping retries.
+- **Native Metered / Roaming Network Guard & Slide A-4 Wi-Fi Notice (`FlutterLocalAiPlugin.kt`, `lib/engine.dart`, `lib/pages/intro.dart`, `model_aicore.dart`, `model_selector_dialog.dart`, `assets/translations/*`)**: Added Android `ConnectivityManager` (`isActiveNetworkMetered` + `NET_CAPABILITY_NOT_ROAMING`) checks so PAIOS no longer silently auto-starts 3–4 GB Gemini Nano downloads on boot over metered/cellular/roaming networks, restored the `"AI Core is waiting for WiFi"` notice on Slide A-4's active download card, and added a confirmation dialog before manual Nano downloads over metered/roaming data (`820` verified matching keys across all 6 locales).
+
 ## Update 1.11.0-beta.11 ([1.11.0-beta.11] - 2026-12-26)
 #### Critical Fixes
 - **Demo Mode Exit Lock with Local GGUF (`lib/engine.dart`)**: Automatically exits Demo Mode (clearing `demo_mode_enabled` in Hive and mock `modelInfo`) whenever the user switches to Local GGUF or loads a `.gguf` model, prevents manual `setDemoMode(false)` and `checkEngine()` from letting AICore's unavailable status clobber a loaded GGUF, and guards debug auto-demo against `isLlamaBackend`.

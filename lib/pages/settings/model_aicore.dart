@@ -210,6 +210,41 @@ class AiCoreModelSettingsPage extends StatelessWidget {
     );
   }
 
+  Future<bool> _confirmMeteredDownloadIfNeeded(
+    BuildContext context,
+    AIEngine engine,
+  ) async {
+    final net = await engine.getNetworkStatus();
+    final bool isRoaming = net['isRoaming'] == true;
+    final bool isMetered = net['isMetered'] == true;
+    if (!isMetered && !isRoaming) return true;
+    if (!context.mounted) return false;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(engine.dict.value('metered_download_title')),
+        content: Text(
+          engine.dict.value(
+            isRoaming
+                ? 'metered_download_roaming_desc'
+                : 'metered_download_desc',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(engine.dict.value('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(engine.dict.value('download_anyway')),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -552,8 +587,14 @@ class AiCoreModelSettingsPage extends StatelessWidget {
                             child: FilledButton.tonalIcon(
                               onPressed: isDownloading
                                   ? null
-                                  : () {
+                                  : () async {
                                       HapticFeedback.lightImpact();
+                                      final bool confirmed =
+                                          await _confirmMeteredDownloadIfNeeded(
+                                        context,
+                                        engine,
+                                      );
+                                      if (!confirmed) return;
                                       engine.downloadVariant(
                                         requestedStage,
                                         requestedPref,

@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -64,6 +66,7 @@ class FlutterLocalAiPlugin(
     private var activity: Activity? = null
 ) : FlutterPlugin, MethodCallHandler, EventChannel.StreamHandler, ActivityAware, PluginRegistry.ActivityResultListener {
     companion object {
+        private const val TAG = "FlutterLocalAi"
         private const val REQUEST_CODE_PICK_IMAGE = 0x494D
         private const val MAX_DOWNSAMPLE_DIMENSION = 768
         private const val AICORE_PACKAGE = "com.google.android.aicore"
@@ -550,6 +553,44 @@ class FlutterLocalAiPlugin(
         }
     }
 
+    private fun getNetworkStatusMap(): Map<String, Any> {
+        return try {
+            val cm = if (::context.isInitialized) {
+                context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            } else {
+                null
+            }
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+            val isVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            val isRoaming = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+            val isMetered = cm?.isActiveNetworkMetered ?: false
+            val isUnmeteredWifiOrEthernet = (isWifi || isEthernet) && !isMetered && !isRoaming
+            mapOf(
+                "isMetered" to isMetered,
+                "isRoaming" to isRoaming,
+                "isWifi" to isWifi,
+                "isEthernet" to isEthernet,
+                "isCellular" to isCellular,
+                "isVpn" to isVpn,
+                "isUnmeteredWifiOrEthernet" to isUnmeteredWifiOrEthernet
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "getNetworkStatusMap failed: ${e.message}")
+            mapOf(
+                "isMetered" to false,
+                "isRoaming" to false,
+                "isWifi" to false,
+                "isEthernet" to false,
+                "isCellular" to false,
+                "isVpn" to false,
+                "isUnmeteredWifiOrEthernet" to false
+            )
+        }
+    }
+
     private fun initAiCoreFlow(): Flow<Any> = flow {
         try {
             val resolved = ensureClient(
@@ -569,6 +610,15 @@ class FlutterLocalAiPlugin(
                 FeatureStatus.UNAVAILABLE -> emit("Error=AICore=Unavailable")
                 FeatureStatus.DOWNLOADING,
                 FeatureStatus.DOWNLOADABLE -> {
+                    if (resolved.statusCode == FeatureStatus.DOWNLOADABLE) {
+                        val net = getNetworkStatusMap()
+                        val allowAutoDownload = (net["isUnmeteredWifiOrEthernet"] as? Boolean) == true
+                        if (!allowAutoDownload) {
+                            Log.i(TAG, "initAiCoreFlow: skipping auto-download on metered/roaming network: $net")
+                            emit("Download=waiting_network=0")
+                            return@flow
+                        }
+                    }
                     emit("Download=downloading_model=0")
                     var knownTotalBytes = 0L
                     var lastDownloadedBytes = 0L
@@ -666,6 +716,9 @@ class FlutterLocalAiPlugin(
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
+            "getNetworkStatus" -> {
+                result.success(getNetworkStatusMap())
+            }
             "getModelInfo" -> {
                 val argStage = call.argument<String>("releaseStage")
                 val argPref = call.argument<String>("preference")
@@ -1235,9 +1288,14 @@ class FlutterLocalAiPlugin(
             Log.w("FlutterLocalAi", "Error inspecting AICore package: ${e.message}")
         }
 
+        val available = resolved.statusCode == FeatureStatus.AVAILABLE
         val exposedBaseModelName: String? = resolved.capabilities.baseModelName
             .trim()
             .takeIf { it.isNotEmpty() && !it.equals("Unknown", ignoreCase = true) }
+        if (available && exposedBaseModelName == null) {
+            Log.w(TAG, "AICore reported AVAILABLE with unknown baseModelName; falling back to gemini-nano")
+        }
+        val effectiveVersion = exposedBaseModelName ?: if (available) "gemini-nano" else null
 
         val stableFastAvailable = comboStatuses?.stableFastAvailable ?: false
         val previewAvailable = comboStatuses?.previewAvailable ?: false
@@ -1253,18 +1311,18 @@ class FlutterLocalAiPlugin(
         val variantInfoList = variantStatuses.toVariantList(
             activeStage = resolved.activeStage,
             activePreference = resolved.activePreference,
-            activeBaseModelName = exposedBaseModelName
+            activeBaseModelName = effectiveVersion
         )
         val modelVariants = variantInfoList.map { it.toMap() }
         val hasAnySupportedModel = variantStatuses.hasAnySupportedModel
         val hasAnyAvailableModel = variantStatuses.hasAnyAvailableModel
 
         val map = mutableMapOf<String, Any?>(
-            "available" to (resolved.statusCode == FeatureStatus.AVAILABLE),
+            "available" to available,
             "status" to PaiosModelHelper.statusCodeToString(resolved.statusCode),
             "statusCode" to resolved.statusCode,
-            "version" to exposedBaseModelName,
-            "baseModelName" to exposedBaseModelName,
+            "version" to effectiveVersion,
+            "baseModelName" to effectiveVersion,
             "isBeta" to isBeta,
             "releaseStage" to resolved.activeStage,
             "preference" to resolved.activePreference,

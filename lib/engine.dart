@@ -313,6 +313,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   bool isInitializing = false;
   bool isSwitchingModelConfig = false;
   bool isDownloadingModel = false;
+  bool isNetworkMetered = false;
+  bool isNetworkRoaming = false;
   static const int maxDownloadErrorRetries = 2;
   static const int maxStallRetries = 2;
   bool _unavailableToastShown = false;
@@ -4695,6 +4697,52 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     notifyListeners();
   }
 
+  Future<Map<String, dynamic>> getNetworkStatus() async {
+    bool? metered;
+    bool? roaming;
+    if (_isAndroidPlatform) {
+      try {
+        final dynamic raw = await _localAiChannel
+            .invokeMethod<dynamic>('getNetworkStatus')
+            .timeout(const Duration(seconds: 2));
+        if (raw is Map) {
+          if (raw['isMetered'] is bool) {
+            metered = raw['isMetered'] as bool;
+          }
+          if (raw['isRoaming'] is bool) {
+            roaming = raw['isRoaming'] as bool;
+          }
+        }
+      } catch (_) {}
+    }
+    if (metered == null || roaming == null) {
+      try {
+        final res = await Connectivity()
+            .checkConnectivity()
+            .timeout(const Duration(seconds: 2));
+        metered ??= !res.contains(ConnectivityResult.wifi) &&
+            !res.contains(ConnectivityResult.ethernet);
+        roaming ??= false;
+      } catch (_) {
+        metered ??= isNetworkMetered;
+        roaming ??= isNetworkRoaming;
+      }
+    }
+    final bool nextMetered = metered;
+    final bool nextRoaming = roaming;
+    final bool changed =
+        isNetworkMetered != nextMetered || isNetworkRoaming != nextRoaming;
+    isNetworkMetered = nextMetered;
+    isNetworkRoaming = nextRoaming;
+    if (changed && !_disposed) {
+      notifyListeners();
+    }
+    return <String, dynamic>{
+      'isMetered': isNetworkMetered,
+      'isRoaming': isNetworkRoaming,
+    };
+  }
+
   lateNetCheck() async {
     if (_lateNetCheckRunning) return;
     _lateNetCheckRunning = true;
@@ -4705,6 +4753,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             modelFeatureStatus != 'downloadable') {
           return;
         }
+        unawaited(getNetworkStatus());
         try {
           final connectivityResult = await Connectivity()
               .checkConnectivity()
@@ -4843,6 +4892,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   Future<void> checkEngine({bool isAutoRetry = false}) async {
     if (_disposed) return;
+    unawaited(getNetworkStatus());
     if (isLlamaBackend && llamaService.isModelLoaded) {
       isAvailable = true;
       isInitialized = true;
@@ -5196,6 +5246,14 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             hasAnyAvailableModel ||
             modelFeatureStatus == "available";
         if (reportedAvailable) {
+          final String reportedVersion =
+              (modelInfo["version"]?.toString() ?? "").trim();
+          if (reportedVersion.isEmpty) {
+            modelInfo = {
+              ...modelInfo,
+              "version": "gemini-nano",
+            };
+          }
           isAvailable = true;
           _downloadErrorRetryCount = 0;
           _unavailableToastShown = false;
@@ -5216,7 +5274,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           addDownloadLog("Available=Available=0");
           await log("model", "info", "Model is ready");
           notifyListeners();
-        } else if (fetchedInfo.isEmpty || modelInfo["version"] == null) {
+        } else if (!reportedAvailable &&
+            (fetchedInfo.isEmpty || modelInfo["version"] == null)) {
           if (_downloadErrorRetryCount < maxDownloadErrorRetries) {
             _downloadErrorRetryCount++;
             final String reason = fetchedInfo.isEmpty

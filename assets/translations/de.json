@@ -814,5 +814,9 @@
     "settings_frame_jank_summary": "Frames: {total} • Jank: {jank} • Schwer: {severe} • Schlechtester: {worst}ms",
     "settings_motion_blur_title": "Bewegungsunschärfe beim Scrollen",
     "settings_motion_blur_desc": "Subtile gerichtete Unschärfe beim Scrollen von Listen und Chats anwenden",
-    "settings_motion_blur_intensity": "Unschärfe-Intensität: {percent} %"
+    "settings_motion_blur_intensity": "Unschärfe-Intensität: {percent} %",
+    "metered_download_title": "Über Mobilfunk / getaktetes Netzwerk herunterladen?",
+    "metered_download_desc": "Gemini Nano ist ca. 3–4 GB groß und Google AICore wartet normalerweise auf WLAN. Trotzdem herunterladen?",
+    "metered_download_roaming_desc": "Du befindest dich in einem Roaming- / getakteten Netzwerk. Gemini Nano ist ca. 3–4 GB groß und AICore wartet normalerweise auf WLAN. Trotzdem fortfahren?",
+    "download_anyway": "Trotzdem herunterladen"
 }

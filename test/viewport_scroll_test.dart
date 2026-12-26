@@ -1165,6 +1165,9 @@ void main() {
 
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(localAiChannel, (call) async {
+          if (call.method == 'getNetworkStatus') {
+            return {'isMetered': false, 'isRoaming': false, 'isWifi': true};
+          }
           invokedMethod = call.method;
           invokedArgs = call.arguments as Map<dynamic, dynamic>?;
           if (call.method == 'downloadVariant') {

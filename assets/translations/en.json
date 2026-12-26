@@ -814,5 +814,9 @@
     "settings_frame_jank_summary": "Frames: {total} • Jank: {jank} • Severe: {severe} • Worst: {worst}ms",
     "settings_motion_blur_title": "Motion Blur on Scroll",
     "settings_motion_blur_desc": "Apply subtle directional blur while scrolling lists and chats",
-    "settings_motion_blur_intensity": "Blur intensity: {percent}%"
+    "settings_motion_blur_intensity": "Blur intensity: {percent}%",
+    "metered_download_title": "Download over cellular / metered network?",
+    "metered_download_desc": "Gemini Nano is ~3–4 GB and Google AICore usually waits for Wi-Fi. Download anyway?",
+    "metered_download_roaming_desc": "You are on a roaming / metered network. Gemini Nano is ~3–4 GB and AICore usually waits for Wi-Fi. Continue anyway?",
+    "download_anyway": "Download anyway"
 }

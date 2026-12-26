@@ -144,6 +144,68 @@ class IntroPageState extends State<IntroPage> {
     return pkgOrApp;
   }
 
+  Widget _buildMeteredNetworkNotice(
+    AIEngine engine,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    return Container(
+      color: scheme.secondaryContainer.withValues(alpha: 0.45),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      child: Row(
+        children: [
+          Icon(
+            Icons.wifi_off_rounded,
+            size: 18,
+            color: scheme.onSecondaryContainer,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              engine.dict.value('waiting_network'),
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSecondaryContainer,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _confirmMeteredDownloadIfNeeded(AIEngine engine) async {
+    final net = await engine.getNetworkStatus();
+    final bool isRoaming = net['isRoaming'] == true;
+    final bool isMetered = net['isMetered'] == true;
+    if (!isMetered && !isRoaming) return true;
+    if (!mounted) return false;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(engine.dict.value('metered_download_title')),
+        content: Text(
+          engine.dict.value(
+            isRoaming
+                ? 'metered_download_roaming_desc'
+                : 'metered_download_desc',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(engine.dict.value('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(engine.dict.value('download_anyway')),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   @override
   void dispose() {
     _pageController.dispose();
@@ -837,6 +899,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                     subsubtitle: "",
                     progress: null,
                   ),
+                if (engine.isNetworkMetered || engine.isNetworkRoaming)
+                  _buildMeteredNetworkNotice(engine, scheme, textTheme),
               ] else if (engine.modelDownloadLog.isNotEmpty &&
                   engine.modelDownloadLog.last["status"] == "Error")
                 CardContents.doubleTap(
@@ -879,7 +943,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                     subsubtitle: "",
                     progress: 0.0,
                   ),
-              ] else if (isDownloadable)
+              ] else if (isDownloadable) ...[
                 CardContents.tapIcon(
                   title: _dictTemplateOrFallback(
                     engine,
@@ -890,15 +954,20 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                   icon: Icons.download_rounded,
                   colorBG: scheme.primaryContainer,
                   color: scheme.onPrimaryContainer,
-                  action: () {
+                  action: () async {
                     HapticFeedback.lightImpact();
+                    final bool confirmed =
+                        await _confirmMeteredDownloadIfNeeded(engine);
+                    if (!confirmed) return;
                     engine.downloadVariant(
                       stableVariant.releaseStage,
                       stableVariant.preference,
                     );
                   },
-                )
-              else if (isChecking)
+                ),
+                if (engine.isNetworkMetered || engine.isNetworkRoaming)
+                  _buildMeteredNetworkNotice(engine, scheme, textTheme),
+              ] else if (isChecking)
                 CardContents.progress(
                   title: _dictTemplateOrFallback(
                     engine,

@@ -814,5 +814,9 @@
     "settings_frame_jank_summary": "帧数：{total} • 卡顿：{jank} • 严重：{severe} • 最差：{worst}ms",
     "settings_motion_blur_title": "滚动动态模糊",
     "settings_motion_blur_desc": "滚动列表和聊天时应用细微的方向性模糊",
-    "settings_motion_blur_intensity": "模糊强度：{percent}%"
+    "settings_motion_blur_intensity": "模糊强度：{percent}%",
+    "metered_download_title": "要通过移动网络 / 按流量计费网络下载吗？",
+    "metered_download_desc": "Gemini Nano 约 3–4 GB，且 Google AICore 通常会等待 Wi-Fi 连接。仍要下载吗？",
+    "metered_download_roaming_desc": "您当前位于漫游 / 按流量计费网络。Gemini Nano 约 3–4 GB，且 AICore 通常会等待 Wi-Fi 连接。仍要继续吗？",
+    "download_anyway": "仍要下载"
 }

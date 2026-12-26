@@ -214,6 +214,41 @@ Widget _buildDownloadingVariantRow(
   );
 }
 
+Future<bool> _confirmMeteredDownloadIfNeeded(
+  BuildContext context,
+  AIEngine engine,
+) async {
+  final net = await engine.getNetworkStatus();
+  final bool isRoaming = net['isRoaming'] == true;
+  final bool isMetered = net['isMetered'] == true;
+  if (!isMetered && !isRoaming) return true;
+  if (!context.mounted) return false;
+  final bool? confirmed = await showDialog<bool>(
+    context: context,
+    builder: (confirmDialogContext) => AlertDialog(
+      title: Text(engine.dict.value('metered_download_title')),
+      content: Text(
+        engine.dict.value(
+          isRoaming
+              ? 'metered_download_roaming_desc'
+              : 'metered_download_desc',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(confirmDialogContext).pop(false),
+          child: Text(engine.dict.value('cancel')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(confirmDialogContext).pop(true),
+          child: Text(engine.dict.value('download_anyway')),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
 /// Opens a compact Material 3 list dialog allowing users to switch between
 /// available or downloadable Gemini Nano variants from [AIEngine.selectorModelVariants]
 /// and installed local GGUF models from [AIEngine.llamaService].
@@ -391,12 +426,18 @@ Future<void> showModelSelectorDialog(
                                 if (variant.isDownloadable) {
                                   // Download in background without switching off Model A
                                   // and keep the dialog open so progress is visible.
-                                  unawaited(
-                                    liveEngine.downloadVariant(
+                                  unawaited(() async {
+                                    final bool confirmed =
+                                        await _confirmMeteredDownloadIfNeeded(
+                                      dialogContext,
+                                      liveEngine,
+                                    );
+                                    if (!confirmed) return;
+                                    await liveEngine.downloadVariant(
                                       variant.releaseStage,
                                       variant.preference,
-                                    ),
-                                  );
+                                    );
+                                  }());
                                   return;
                                 }
                                 if (dialogContext.mounted) {
