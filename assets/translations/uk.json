@@ -807,5 +807,8 @@
     "gguf_kv_q4": "Q4_0 (Макс. контекст)",
     "gguf_threads_title": "Потоки ЦП",
     "gguf_threads_auto": "Авто",
-    "gguf_download_eta": "Залишилось ~{eta}"
+    "gguf_download_eta": "Залишилось ~{eta}",
+    "settings_verbose_debug_title": "Детальне налагодження та монітор просідань кадрів",
+    "settings_verbose_debug_desc": "Записувати просідання кадрів інтерфейсу (>16,7 мс / >50 мс) і детальну діагностику інференсу в Журнали та Android logcat (нульове навантаження, коли вимкнено).",
+    "settings_frame_jank_summary": "Кадри: {total} • Просідання: {jank} • Серйозні: {severe} • Найгірший: {worst}мс"
 }

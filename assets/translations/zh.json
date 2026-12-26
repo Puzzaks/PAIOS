@@ -807,5 +807,8 @@
     "gguf_kv_q4": "Q4_0（最大上下文）",
     "gguf_threads_title": "CPU 執行緒",
     "gguf_threads_auto": "自動",
-    "gguf_download_eta": "剩餘約 {eta}"
+    "gguf_download_eta": "剩餘約 {eta}",
+    "settings_verbose_debug_title": "詳細除錯與影格卡頓監控",
+    "settings_verbose_debug_desc": "將介面掉幀（>16.7ms / >50ms）與詳細推論診斷記錄至日誌與 Android logcat（關閉時零額外負擔）。",
+    "settings_frame_jank_summary": "影格：{total} • 卡頓：{jank} • 嚴重：{severe} • 最差：{worst}ms"
 }

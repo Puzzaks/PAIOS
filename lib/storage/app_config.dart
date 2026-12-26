@@ -30,6 +30,7 @@ class AppConfig {
   bool showPerformanceStats = false;
   bool _autoSyncOnlineResources = false;
   bool _allowCloudBackup = false;
+  bool _verboseDebugLogging = false;
   String inferenceBackend = 'aicore';
   String llamaModelPath = '';
   bool llamaUseNpu = true;
@@ -48,6 +49,8 @@ class AppConfig {
 
   bool get allowCloudBackup => _allowCloudBackup;
 
+  bool get verboseDebugLogging => _verboseDebugLogging;
+
   Future<void> setAutoSyncOnlineResources(bool value) async {
     _autoSyncOnlineResources = value;
     if (Hive.isBoxOpen('paios_storage')) {
@@ -63,6 +66,14 @@ class AppConfig {
       await Hive.box('paios_storage').put("allowCloudBackup", value);
     }
     await syncToPrefs();
+    notifyEngine();
+  }
+
+  Future<void> setVerboseDebugLogging(bool value) async {
+    _verboseDebugLogging = value;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('verboseDebugLogging', value);
+    }
     notifyEngine();
   }
 
@@ -132,6 +143,7 @@ class AppConfig {
     await box.put("showPerformanceStats", showPerformanceStats);
     await box.put("autoSyncOnlineResources", _autoSyncOnlineResources);
     await box.put("allowCloudBackup", _allowCloudBackup);
+    await box.put("verboseDebugLogging", _verboseDebugLogging);
     await box.put("inferenceBackend", normalizeInferenceBackend(inferenceBackend));
     await box.put("llamaModelPath", llamaModelPath);
     await box.put("llamaUseNpu", llamaUseNpu);
@@ -291,6 +303,8 @@ class AppConfig {
             true;
     _allowCloudBackup =
         (box?.get("allowCloudBackup", defaultValue: false) ?? false) == true;
+    _verboseDebugLogging =
+        (box?.get('verboseDebugLogging', defaultValue: false) ?? false) == true;
     inferenceBackend = normalizeInferenceBackend(
       box?.get("inferenceBackend", defaultValue: "aicore") ?? "aicore",
     );

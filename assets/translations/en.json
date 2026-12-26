@@ -807,5 +807,8 @@
     "gguf_kv_q4": "Q4_0 (Max Context)",
     "gguf_threads_title": "CPU Threads",
     "gguf_threads_auto": "Auto",
-    "gguf_download_eta": "~{eta} left"
+    "gguf_download_eta": "~{eta} left",
+    "settings_verbose_debug_title": "Verbose Debug & Frame Jank Monitor",
+    "settings_verbose_debug_desc": "Log UI frame drops (>16.7ms / >50ms) and verbose inference diagnostics to Logs & Android logcat (zero overhead when off).",
+    "settings_frame_jank_summary": "Frames: {total} • Jank: {jank} • Severe: {severe} • Worst: {worst}ms"
 }

@@ -286,10 +286,20 @@ class LlamaLocalService extends ChangeNotifier {
   StreamSubscription<dynamic>? _nativeDownloadSub;
   Completer<String?>? _nativeDownloadCompleter;
   bool _disposed = false;
+  bool _backendInitializedOnce = false;
+  int? _lastDoneTtftMs;
+  double? _lastDoneTps;
+  int? _lastDoneGenTimeMs;
+  int? _lastDoneTokenCount;
 
   void Function(String level, String message)? onLog;
 
   void _log(String level, String message) => onLog?.call(level, message);
+
+  int? get lastDoneTtftMs => _lastDoneTtftMs;
+  double? get lastDoneTps => _lastDoneTps;
+  int? get lastDoneGenTimeMs => _lastDoneGenTimeMs;
+  int? get lastDoneTokenCount => _lastDoneTokenCount;
 
   LlamaDeviceInfo? get deviceInfo => _deviceInfo;
   List<LocalGgufModel> get localModels =>
@@ -501,6 +511,33 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  Future<bool> initBackend({bool enableG6Npu = false}) async {
+    if (!_isAndroidPlatform) return false;
+    try {
+      final res = await _methodChannel.invokeMethod<dynamic>(
+        'initBackend',
+        <String, dynamic>{
+          'enableG6Npu': enableG6Npu,
+        },
+      );
+      final bool ok = res is Map && res['ok'] == true;
+      final rawInfo =
+          await _methodChannel.invokeMapMethod<dynamic, dynamic>('getDeviceInfo');
+      if (rawInfo != null) {
+        _deviceInfo = LlamaDeviceInfo.fromMap(rawInfo);
+      }
+      _safeNotifyListeners();
+      return ok;
+    } on MissingPluginException {
+      return false;
+    } on UnsupportedError {
+      return false;
+    } catch (e) {
+      _log('warning', 'GGUF: initBackend probe failed: $e');
+      return false;
+    }
+  }
+
   Future<void> refreshStatus() async {
     if (!_isAndroidPlatform) return;
     try {
@@ -515,6 +552,17 @@ class LlamaLocalService extends ChangeNotifier {
       return;
     } catch (e) {
       _lastError = e.toString();
+    }
+
+    if (Platform.isAndroid &&
+        _deviceInfo != null &&
+        _deviceInfo!.backends.isEmpty &&
+        !_isLoadingModel &&
+        !_backendInitializedOnce) {
+      _backendInitializedOnce = true;
+      try {
+        await initBackend(enableG6Npu: false);
+      } catch (_) {}
     }
 
     try {
@@ -733,6 +781,10 @@ class LlamaLocalService extends ChangeNotifier {
       return;
     }
     _resetPrefillProgress();
+    _lastDoneTtftMs = null;
+    _lastDoneTps = null;
+    _lastDoneGenTimeMs = null;
+    _lastDoneTokenCount = null;
     final arguments = <String, dynamic>{
       'prompt': prompt,
       'maxTokens': maxTokens,
@@ -758,12 +810,20 @@ class LlamaLocalService extends ChangeNotifier {
             final respMap = rawResp is Map ? rawResp : null;
             final tokenCount = resp?.tokenCount ?? 0;
             final genTimeMs = resp?.generationTimeMs ?? 0;
-            final rawTps = respMap?['tps'];
-            final double tpsVal = rawTps is num
-                ? rawTps.toDouble()
-                : (genTimeMs > 0 ? (tokenCount * 1000.0 / genTimeMs) : 0.0);
-            final tps = tpsVal.toStringAsFixed(1);
             final ttftMs = (respMap?['ttftMs'] as num?)?.toInt() ?? 0;
+            final rawTps = respMap?['tps'];
+            final double? nativeTps = rawTps is num && rawTps.toDouble() > 0
+                ? rawTps.toDouble()
+                : null;
+            final int decodeMs =
+                (ttftMs > 0 && genTimeMs > ttftMs) ? (genTimeMs - ttftMs) : genTimeMs;
+            final double tpsVal = nativeTps ??
+                (decodeMs > 0 ? (tokenCount * 1000.0 / decodeMs) : 0.0);
+            _lastDoneTtftMs = ttftMs > 0 ? ttftMs : null;
+            _lastDoneTps = tpsVal > 0 ? tpsVal : null;
+            _lastDoneGenTimeMs = genTimeMs > 0 ? genTimeMs : null;
+            _lastDoneTokenCount = tokenCount > 0 ? tokenCount : null;
+            final tps = tpsVal.toStringAsFixed(1);
             _log(
               'info',
               'GGUF: Generation completed: ${tokenCount}t in ${genTimeMs}ms ($tps t/s, ttft=${ttftMs}ms)',

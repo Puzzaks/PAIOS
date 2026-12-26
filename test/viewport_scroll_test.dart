@@ -8,7 +8,6 @@ import 'package:geminilocal/engine.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
-import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/settings/model_aicore.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:hive_flutter/hive_flutter.dart';

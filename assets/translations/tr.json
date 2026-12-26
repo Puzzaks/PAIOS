@@ -807,5 +807,8 @@
     "gguf_kv_q4": "Q4_0 (Maks. Bağlam)",
     "gguf_threads_title": "CPU İş Parçacıkları",
     "gguf_threads_auto": "Otomatik",
-    "gguf_download_eta": "~{eta} kaldı"
+    "gguf_download_eta": "~{eta} kaldı",
+    "settings_verbose_debug_title": "Ayrıntılı Hata Ayıklama ve Kare Takılma İzleyici",
+    "settings_verbose_debug_desc": "Arayüz kare düşüşlerini (>16,7ms / >50ms) ve ayrıntılı çıkarım tanılamalarını Günlükler ve Android logcat'e kaydeder (kapalıyken ek yük yoktur).",
+    "settings_frame_jank_summary": "Kare: {total} • Takılma: {jank} • Ciddi: {severe} • En kötü: {worst}ms"
 }

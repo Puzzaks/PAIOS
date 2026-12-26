@@ -265,8 +265,12 @@ class AiCoreModelSettingsPage extends StatelessWidget {
             }
           }
         }
-        final String activeSelectorName = activeVariant?.internalModelName ??
-            "$activeStageText • $activePrefText";
+        final String? variantInternalName =
+            activeVariant?.internalModelName.trim();
+        final String activeSelectorName =
+            (variantInternalName != null && variantInternalName.isNotEmpty)
+                ? variantInternalName
+                : "$activeStageText • $activePrefText";
 
         final bool isDemoInfo = engine.isDemoMode &&
             (engine.modelInfo.isEmpty ||
@@ -602,8 +606,8 @@ class AiCoreModelSettingsPage extends StatelessWidget {
                   CardContents.tap(
                     title: engine.dict.value("model_selector_title"),
                     subtitle: engine.isLoading
-                        ? "${engine.assistantAuthorLabel} • $activeSelectorName\n${engine.dict.value("model_selector_locked_generating")}"
-                        : "${engine.assistantAuthorLabel} • $activeSelectorName",
+                        ? "$activeSelectorName\n${engine.dict.value("model_selector_locked_generating")}"
+                        : activeSelectorName,
                     trailing: engine.isSwitchingModelConfig
                         ? const SizedBox(
                             width: 18,

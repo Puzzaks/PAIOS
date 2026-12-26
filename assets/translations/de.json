@@ -807,5 +807,8 @@
     "gguf_kv_q4": "Q4_0 (Max. Kontext)",
     "gguf_threads_title": "CPU-Threads",
     "gguf_threads_auto": "Automatisch",
-    "gguf_download_eta": "Noch ~{eta}"
+    "gguf_download_eta": "Noch ~{eta}",
+    "settings_verbose_debug_title": "Ausführliches Debug & Frame-Jank-Monitor",
+    "settings_verbose_debug_desc": "Protokolliert UI-Frame-Drops (>16,7 ms / >50 ms) und ausführliche Inferenz-Diagnosen in Protokolle & Android logcat (kein Overhead, wenn deaktiviert).",
+    "settings_frame_jank_summary": "Frames: {total} • Jank: {jank} • Schwer: {severe} • Schlechtester: {worst}ms"
 }
