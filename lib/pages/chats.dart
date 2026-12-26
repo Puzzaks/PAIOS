@@ -506,7 +506,7 @@ class ChatsPageState extends State<ChatsPage> {
                                 MaterialTapTargetSize.shrinkWrap,
                             backgroundColor: _isDemoBadgeActive(engine)
                                 ? scheme.tertiaryContainer
-                                : scheme.onPrimaryFixed,
+                                : scheme.surfaceContainerHigh,
                             surfaceTintColor: Colors.transparent,
                             elevation: 0,
                             shape: RoundedRectangleBorder(
@@ -522,7 +522,7 @@ class ChatsPageState extends State<ChatsPage> {
                             decoration: BoxDecoration(
                               color: _isDemoBadgeActive(engine)
                                   ? scheme.tertiaryContainer
-                                  : scheme.onPrimaryFixed,
+                                  : scheme.surfaceContainerHigh,
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text.rich(

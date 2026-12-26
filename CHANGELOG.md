@@ -1,3 +1,10 @@
+## Update 1.11.0-beta.13 ([1.11.0-beta.13] - 2026-12-26)
+#### Fixes & UI Polish
+- **Tensor G6 NPU / Vulkan GPU Mutual Exclusivity (`#127`, `app_config.dart`, `engine.dart`, `model_llama.dart`)**: Enforced strict mutual exclusivity between Tensor G6 NPU and Vulkan GPU toggles (auto-normalizing existing configs on load and masking `useGpu` at all `loadModel` call sites) so both accelerators can never be active simultaneously and hang on the final prefill batch; kept both toggles visible on Tensor G6 for 1-tap NPU ↔ GPU ↔ CPU switching.
+- **Light Theme Contrast Fixes (`chat.dart`, `chats.dart`, `main.dart`)**: Replaced fixed-dark `ColorScheme.onPrimaryFixed` on the chat message canvas (`surfaceContainerLow`) and Chats model version chip (`surfaceContainerHigh`) so Light Mode renders with crisp, legible Material 3 contrast; upgraded fallback non-dynamic-color schemes to `ColorScheme.fromSeed`.
+- **Local GGUF Status Card Pill Layout (`model_llama.dart`)**: Stacked the `Vulkan GPU Ready` badge cleanly in the right-hand column directly beneath `Tensor G6 NPU Ready` instead of below the RAM line on the left.
+- **Local AI Server GGUF Passthrough Timeout (`engine.dart`)**: Raised `runOpenAiPassthroughTurn` timeout from `90s` → `240s` when running Local GGUF so large models (`RWKV-7 2.9B/7.2B`) don't time out during long prefills or multi-turn verbose replies.
+
 ## Update 1.11.0-beta.12 ([1.11.0-beta.12] - 2026-12-26)
 #### Critical Fixes
 - **Pixel 10 Pro `"Model version was not reported"` False-Negative Loop Fix (`FlutterLocalAiPlugin.kt`, `lib/engine.dart`)**: When Google AICore confirms `FeatureStatus.AVAILABLE` (`available == true`) but `getBaseModelName()` returns `"Unknown"` (observed on Pixel 10 Pro / regional / VPN AICore builds), PAIOS now falls back cleanly to `"gemini-nano"` instead of rejecting a ready model and looping retries.

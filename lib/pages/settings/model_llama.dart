@@ -198,8 +198,10 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
         final bool kernelsInstalled = info?.kernelsInstalled == true;
         final bool gpuActive = info?.gpuActive == true;
         final bool isThermalWarm = (info?.thermalStatus ?? 0) >= 2;
-        final bool showVulkanToggle =
-            llama.hasVulkanBackend && (!isG6 || !engine.llamaUseNpu);
+        final bool showVulkanToggle = llama.hasVulkanBackend;
+        final bool showSecondaryVulkanBadge = isG6
+            ? (llama.hasVulkanBackend || gpuActive)
+            : (!gpuActive && llama.hasVulkanBackend);
 
         final List<String> hardwareParts = <String>[
           if ((info?.socModel ?? '').trim().isNotEmpty) info!.socModel.trim(),
@@ -267,159 +269,195 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    llama.loadedModelName ??
-                                        engine.dict
-                                            .value("gguf_no_model_loaded"),
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 17,
-                                    ),
-                                  ),
-                                  if (hardwareSubtitle.isNotEmpty) ...[
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      hardwareSubtitle,
-                                      style: textTheme.bodySmall?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final double maxBadgeWidth =
+                                constraints.hasBoundedWidth
+                                    ? constraints.maxWidth * 0.58
+                                    : 220.0;
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        llama.loadedModelName ??
+                                            engine.dict
+                                                .value("gguf_no_model_loaded"),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 17,
+                                        ),
                                       ),
-                                    ),
-                                  ],
-                                  if ((info?.totalRamBytes ?? 0) > 0) ...[
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      '${engine.dict.value("gguf_device_ram")}: ${engine.convertSize(info!.availRamBytes, false)} / ${engine.convertSize(info.totalRamBytes, false)}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: textTheme.bodySmall?.copyWith(
-                                        color: info.lowMemory
-                                            ? colorScheme.error
-                                            : colorScheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: badgeBg,
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(badgeIcon, size: 14, color: badgeFg),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    statusBadgeLabel,
-                                    style: textTheme.labelSmall?.copyWith(
-                                      fontWeight: FontWeight.bold,
-                                      color: badgeFg,
-                                    ),
+                                      if (hardwareSubtitle.isNotEmpty) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          hardwareSubtitle,
+                                          style: textTheme.bodySmall?.copyWith(
+                                            color: colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                      if ((info?.totalRamBytes ?? 0) > 0) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          '${engine.dict.value("gguf_device_ram")}: ${engine.convertSize(info!.availRamBytes, false)} / ${engine.convertSize(info.totalRamBytes, false)}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: textTheme.bodySmall?.copyWith(
+                                            color: info.lowMemory
+                                                ? colorScheme.error
+                                                : colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
-                                ],
-                              ),
-                            ),
-                          ],
+                                ),
+                                const SizedBox(width: 8),
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: maxBadgeWidth,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: badgeBg,
+                                          borderRadius:
+                                              BorderRadius.circular(20),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              badgeIcon,
+                                              size: 14,
+                                              color: badgeFg,
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Flexible(
+                                              child: Text(
+                                                statusBadgeLabel,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.bold,
+                                                  color: badgeFg,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (showSecondaryVulkanBadge) ...[
+                                        const SizedBox(height: 6),
+                                        Container(
+                                          key: const ValueKey<String>(
+                                            'gguf_vulkan_ready_badge',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color:
+                                                colorScheme.secondaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.bolt_rounded,
+                                                size: 14,
+                                                color: colorScheme
+                                                    .onSecondaryContainer,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Flexible(
+                                                child: Text(
+                                                  engine.dict.value(
+                                                    "gguf_vulkan_ready",
+                                                  ),
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: textTheme.labelSmall
+                                                      ?.copyWith(
+                                                    fontWeight: FontWeight.bold,
+                                                    color: colorScheme
+                                                        .onSecondaryContainer,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
                         ),
-                        if ((isG6 && gpuActive) || isThermalWarm) ...[
+                        if (isThermalWarm) ...[
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
                             runSpacing: 6,
                             children: [
-                              if (isG6 && gpuActive)
-                                Container(
-                                  key: const ValueKey<String>(
-                                    'gguf_vulkan_ready_badge',
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colorScheme.secondaryContainer,
-                                    borderRadius: BorderRadius.circular(20),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.bolt_rounded,
-                                        size: 14,
-                                        color: colorScheme.onSecondaryContainer,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Flexible(
-                                        child: Text(
-                                          engine.dict
-                                              .value("gguf_vulkan_ready"),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: textTheme.labelSmall?.copyWith(
-                                            fontWeight: FontWeight.bold,
-                                            color: colorScheme
-                                                .onSecondaryContainer,
-                                          ),
+                              Container(
+                                key: const ValueKey<String>(
+                                  'gguf_thermal_warm_chip',
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.withValues(alpha: 0.2),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.thermostat_rounded,
+                                      size: 14,
+                                      color: isDark
+                                          ? Colors.amber.shade300
+                                          : Colors.amber.shade900,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        engine.dict.value("gguf_thermal_warm"),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.labelSmall?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                          color: isDark
+                                              ? Colors.amber.shade300
+                                              : Colors.amber.shade900,
                                         ),
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
-                              if (isThermalWarm)
-                                Container(
-                                  key: const ValueKey<String>(
-                                    'gguf_thermal_warm_chip',
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.amber.withValues(alpha: 0.2),
-                                    borderRadius: BorderRadius.circular(20),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.thermostat_rounded,
-                                        size: 14,
-                                        color: isDark
-                                            ? Colors.amber.shade300
-                                            : Colors.amber.shade900,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Flexible(
-                                        child: Text(
-                                          engine.dict
-                                              .value("gguf_thermal_warm"),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: textTheme.labelSmall?.copyWith(
-                                            fontWeight: FontWeight.w600,
-                                            color: isDark
-                                                ? Colors.amber.shade300
-                                                : Colors.amber.shade900,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
+                              ),
                             ],
                           ),
                         ],

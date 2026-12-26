@@ -350,6 +350,9 @@ class AppConfig {
     llamaUseNpu = (box?.get("llamaUseNpu", defaultValue: true) ?? true) == true;
     llamaUseGpu =
         (box?.get("llamaUseGpu", defaultValue: false) ?? false) == true;
+    if (llamaUseNpu && llamaUseGpu) {
+      llamaUseGpu = false;
+    }
     final rawLlamaCtx = box?.get("llamaContextSize", defaultValue: 4096);
     llamaContextSize = rawLlamaCtx is int
         ? rawLlamaCtx

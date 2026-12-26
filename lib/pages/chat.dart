@@ -778,7 +778,7 @@ class ChatPageState extends State<ChatPage> {
                               borderRadius:
                                   BorderRadius.all(Radius.circular(30)),
                             ),
-                            color: Theme.of(context).colorScheme.onPrimaryFixed,
+                            color: scheme.surfaceContainerLow,
                             child: SizedBox(
                               width: double.infinity,
                               height: double.infinity,

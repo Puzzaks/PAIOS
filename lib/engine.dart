@@ -935,7 +935,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           llamaModelPath,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -1049,10 +1049,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           },
         );
         try {
+          final int timeoutSeconds = useLlama ? 240 : 90;
           await roundCompleter.future.timeout(
-            const Duration(seconds: 90),
+            Duration(seconds: timeoutSeconds),
             onTimeout: () {
-              roundError = 'Passthrough round timed out after 90s';
+              roundError = 'Passthrough round timed out after ${timeoutSeconds}s';
             },
           );
         } finally {
@@ -1173,7 +1174,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           llamaModelPath,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -1195,6 +1196,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   Future<void> setLlamaUseNpu(bool value) async {
     config.llamaUseNpu = value;
+    if (value) {
+      config.llamaUseGpu = false;
+    }
     await config.saveLlamaConfig();
     if (llamaService.isModelLoaded) {
       final path = llamaService.loadedModelPath ?? llamaModelPath;
@@ -1203,7 +1207,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: llamaContextSize,
           useNpu: value,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !value,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -1215,6 +1219,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   Future<void> setLlamaUseGpu(bool value) async {
     config.llamaUseGpu = value;
+    if (value) {
+      config.llamaUseNpu = false;
+    }
     await config.saveLlamaConfig();
     if (llamaService.isModelLoaded) {
       final path = llamaService.loadedModelPath ?? llamaModelPath;
@@ -1223,7 +1230,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: value,
+          useGpu: value && !llamaUseNpu,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -1243,7 +1250,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
           kvCacheType: config.llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -1263,7 +1270,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: config.llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -1283,7 +1290,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: config.llamaThreads,
@@ -1303,7 +1310,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: config.llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -1325,7 +1332,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         path,
         nCtx: llamaContextSize,
         useNpu: llamaUseNpu,
-        useGpu: llamaUseGpu,
+        useGpu: llamaUseGpu && !llamaUseNpu,
         kvCacheType: llamaKvCacheType,
         gpuLayerPercent: llamaGpuLayerPercent,
         nThreads: llamaThreads,
@@ -1430,7 +1437,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         llamaModelPath,
         nCtx: llamaContextSize,
         useNpu: llamaUseNpu,
-        useGpu: llamaUseGpu,
+        useGpu: llamaUseGpu && !llamaUseNpu,
         kvCacheType: llamaKvCacheType,
         gpuLayerPercent: llamaGpuLayerPercent,
         nThreads: llamaThreads,
@@ -4643,7 +4650,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           llamaModelPath,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
-          useGpu: llamaUseGpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
           kvCacheType: llamaKvCacheType,
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
@@ -5967,7 +5974,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             llamaModelPath,
             nCtx: llamaContextSize,
             useNpu: llamaUseNpu,
-            useGpu: llamaUseGpu,
+            useGpu: llamaUseGpu && !llamaUseNpu,
             kvCacheType: llamaKvCacheType,
             gpuLayerPercent: llamaGpuLayerPercent,
             nThreads: llamaThreads,
@@ -6175,7 +6182,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             llamaModelPath,
             nCtx: llamaContextSize,
             useNpu: llamaUseNpu,
-            useGpu: llamaUseGpu,
+            useGpu: llamaUseGpu && !llamaUseNpu,
             kvCacheType: llamaKvCacheType,
             gpuLayerPercent: llamaGpuLayerPercent,
             nThreads: llamaThreads,
