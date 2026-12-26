@@ -792,6 +792,7 @@
     "intro_gguf_fallback_title": "Run Offline AI Without AICore",
     "intro_gguf_fallback_desc": "Your device doesn't support Google AICore, but you can still run open-weight GGUF models (Qwen, Gemma, Llama, RWKV) completely offline via HuggingFace.",
     "intro_gguf_fallback_cta": "Use Local GGUF",
+    "intro_use_local_gguf_instead": "Use Local GGUF instead",
     "settings_model_engines": "Engine Settings",
     "settings_model_aicore_title": "Google AICore (Gemini Nano)",
     "settings_model_aicore_desc": "Nano variants, AICore status, downloads & system shortcuts",

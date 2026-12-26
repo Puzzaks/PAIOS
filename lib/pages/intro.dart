@@ -498,7 +498,30 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               )
-                            : const SizedBox(width: 72),
+                            : isLastSlide && requiresModelDownload
+                                ? TextButton.icon(
+                                    key: const ValueKey<String>(
+                                      'intro_bottom_gguf_fallback_btn',
+                                    ),
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    onPressed: () =>
+                                        _enterLocalGgufMode(engine),
+                                    icon: const Icon(
+                                      Icons.offline_bolt_rounded,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      engine.dict
+                                          .value('intro_gguf_fallback_cta'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  )
+                                : const SizedBox(width: 72),
                       ),
                       const SizedBox(width: 8),
                       Flexible(
@@ -912,6 +935,24 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 },
               ),
             ]),
+            if (!isModelReady) ...[
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: OutlinedButton.icon(
+                  key: const ValueKey<String>(
+                    'intro_branch_a_gguf_fallback_btn',
+                  ),
+                  icon: const Icon(Icons.offline_bolt_rounded, size: 18),
+                  label: Text(
+                    engine.dict.value('intro_use_local_gguf_instead'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: () => _enterLocalGgufMode(engine),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             if (!isModelReady &&
                 engine.modelDownloadLog.isNotEmpty &&

@@ -2518,7 +2518,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             releaseStage: config.modelReleaseStage,
             preference: config.modelPreference,
           )
-          .timeout(const Duration(seconds: 4));
+          .timeout(
+            const Duration(seconds: 12),
+            onTimeout: () => <String, dynamic>{},
+          );
       if (_disposed) return;
       if (info.isNotEmpty) {
         modelInfo = info;
@@ -4819,7 +4822,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     modelDownloadLog.clear();
     if (!isDownloadingModel) {
       try {
-        await refreshModelInfo().timeout(const Duration(seconds: 5));
+        await refreshModelInfo().timeout(const Duration(seconds: 12));
       } catch (_) {}
       if (_disposed) return;
       if (modelInfo.isNotEmpty &&
@@ -5105,16 +5108,19 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     switch (parts[0]) {
       case "Available":
       case "available":
-        modelInfo = await gemini
+        final fetchedInfo = await gemini
             .getModelInfo(
               releaseStage: config.modelReleaseStage,
               preference: config.modelPreference,
             )
             .timeout(
-              const Duration(seconds: 4),
+              const Duration(seconds: 12),
               onTimeout: () => <String, dynamic>{},
             );
         if (_disposed) return;
+        if (fetchedInfo.isNotEmpty) {
+          modelInfo = fetchedInfo;
+        }
         final bool reportedAvailable = _modelBool("available") ||
             hasAnyAvailableModel ||
             modelFeatureStatus == "available";
@@ -5139,13 +5145,16 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           addDownloadLog("Available=Available=0");
           await log("model", "info", "Model is ready");
           notifyListeners();
-        } else if (modelInfo["version"] == null) {
+        } else if (fetchedInfo.isEmpty || modelInfo["version"] == null) {
           if (_downloadErrorRetryCount < maxDownloadErrorRetries) {
             _downloadErrorRetryCount++;
+            final String reason = fetchedInfo.isEmpty
+                ? "getModelInfo timed out after 12s"
+                : "Model version was not reported";
             await log(
               "model",
               "warning",
-              "Model version was not reported, trying again ($_downloadErrorRetryCount/$maxDownloadErrorRetries)",
+              "$reason, trying again ($_downloadErrorRetryCount/$maxDownloadErrorRetries)",
             );
             await Future.delayed(const Duration(seconds: 2));
             if (!_disposed) {

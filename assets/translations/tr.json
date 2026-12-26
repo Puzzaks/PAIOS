@@ -792,6 +792,7 @@
     "intro_gguf_fallback_title": "AICore Olmadan Çevrimdışı Yapay Zeka",
     "intro_gguf_fallback_desc": "Cihazınız Google AICore'u desteklemiyor, ancak yine de HuggingFace üzerinden açık ağırlıklı GGUF modellerini (Qwen, Gemma, Llama, RWKV) tamamen çevrimdışı çalıştırabilirsiniz.",
     "intro_gguf_fallback_cta": "Yerel GGUF Kullan",
+    "intro_use_local_gguf_instead": "Bunun yerine yerel GGUF kullan",
     "settings_model_engines": "Motor Ayarları",
     "settings_model_aicore_title": "Google AICore (Gemini Nano)",
     "settings_model_aicore_desc": "Nano sürümleri, AICore durumu, indirmeler ve sistem kısayolları",

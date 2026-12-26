@@ -792,6 +792,7 @@
     "intro_gguf_fallback_title": "无需 AICore 即可运行离线 AI",
     "intro_gguf_fallback_desc": "您的设备不支持 Google AICore，但仍可通过 HuggingFace 完全离线运行开源权重 GGUF 模型（Qwen、Gemma、Llama、RWKV）。",
     "intro_gguf_fallback_cta": "使用本地 GGUF",
+    "intro_use_local_gguf_instead": "改用本地 GGUF 模型",
     "settings_model_engines": "引擎设置",
     "settings_model_aicore_title": "Google AICore (Gemini Nano)",
     "settings_model_aicore_desc": "Nano 版本、AICore 状态、下载项目与系统快捷方式",

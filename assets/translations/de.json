@@ -792,6 +792,7 @@
     "intro_gguf_fallback_title": "Offline-KI ohne AICore nutzen",
     "intro_gguf_fallback_desc": "Dein Gerät unterstützt Google AICore nicht, aber du kannst dennoch offene GGUF-Modelle (Qwen, Gemma, Llama, RWKV) vollständig offline über HuggingFace ausführen.",
     "intro_gguf_fallback_cta": "Lokales GGUF verwenden",
+    "intro_use_local_gguf_instead": "Stattdessen lokale GGUF verwenden",
     "settings_model_engines": "Engine-Einstellungen",
     "settings_model_aicore_title": "Google AICore (Gemini Nano)",
     "settings_model_aicore_desc": "Nano-Varianten, AICore-Status, Downloads & Systemverknüpfungen",

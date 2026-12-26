@@ -29,9 +29,14 @@ import com.google.mlkit.genai.prompt.modelConfig
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -568,23 +573,60 @@ object PaiosModelHelper {
     suspend fun probeComboStatus(releaseStage: String, preference: String): Int =
         probeComboDetails(releaseStage, preference).statusCode
 
+    private const val COMBO_PROBE_TIMEOUT_MS = 3000L
+
     suspend fun probeAllComboStatuses(
         activeResolved: ResolvedModelClient? = null
     ): ComboStatuses = withContext(Dispatchers.IO) {
-        val stableFull = probeComboDetails(STAGE_STABLE, PREF_FULL, activeResolved)
-        val stableFast = probeComboDetails(STAGE_STABLE, PREF_FAST, activeResolved)
-        val previewFull = probeComboDetails(STAGE_PREVIEW, PREF_FULL, activeResolved)
-        val previewFast = probeComboDetails(STAGE_PREVIEW, PREF_FAST, activeResolved)
-        ComboStatuses(
-            stableFullStatus = stableFull.statusCode,
-            stableFastStatus = stableFast.statusCode,
-            previewFullStatus = previewFull.statusCode,
-            previewFastStatus = previewFast.statusCode,
-            stableFullBaseModelName = stableFull.baseModelName,
-            stableFastBaseModelName = stableFast.baseModelName,
-            previewFullBaseModelName = previewFull.baseModelName,
-            previewFastBaseModelName = previewFast.baseModelName
-        )
+        coroutineScope {
+            val combos = listOf(
+                STAGE_STABLE to PREF_FULL,
+                STAGE_STABLE to PREF_FAST,
+                STAGE_PREVIEW to PREF_FULL,
+                STAGE_PREVIEW to PREF_FAST
+            )
+            val results = combos.map { (stage, pref) ->
+                async {
+                    val result = try {
+                        withTimeoutOrNull(COMBO_PROBE_TIMEOUT_MS) {
+                            probeComboDetails(stage, pref, activeResolved)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(
+                            "FlutterLocalAi",
+                            "probeComboDetails($stage/$pref) failed: ${e.javaClass.simpleName} - ${e.message}"
+                        )
+                        null
+                    }
+                    if (result == null) {
+                        Log.w(
+                            "FlutterLocalAi",
+                            "probeComboDetails($stage/$pref) timed out or failed; defaulting to UNAVAILABLE"
+                        )
+                        ComboProbeResult(statusCode = FeatureStatus.UNAVAILABLE, baseModelName = null)
+                    } else {
+                        result
+                    }
+                }
+            }.awaitAll()
+
+            val stableFull = results[0]
+            val stableFast = results[1]
+            val previewFull = results[2]
+            val previewFast = results[3]
+            ComboStatuses(
+                stableFullStatus = stableFull.statusCode,
+                stableFastStatus = stableFast.statusCode,
+                previewFullStatus = previewFull.statusCode,
+                previewFastStatus = previewFast.statusCode,
+                stableFullBaseModelName = stableFull.baseModelName,
+                stableFastBaseModelName = stableFast.baseModelName,
+                previewFullBaseModelName = previewFull.baseModelName,
+                previewFastBaseModelName = previewFast.baseModelName
+            )
+        }
     }
 
     suspend fun resolveClient(

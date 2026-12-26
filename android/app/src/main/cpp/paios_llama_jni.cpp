@@ -23,6 +23,8 @@
 namespace {
 
 std::mutex g_mutex;
+std::mutex g_log_mutex;
+std::string g_last_llama_error;
 llama_model * g_model = nullptr;
 llama_context * g_ctx = nullptr;
 std::string g_loaded_path;
@@ -32,6 +34,47 @@ bool g_npu_active = false;
 bool g_gpu_active = false;
 std::vector<llama_token> g_cached_tokens;
 std::atomic<bool> g_cancel{false};
+
+void clear_last_llama_error() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_last_llama_error.clear();
+}
+
+std::string get_last_llama_error() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    return g_last_llama_error;
+}
+
+void paios_llama_log_cb(ggml_log_level level, const char * text, void * /* user_data */) {
+    if (!text) return;
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        LOGE("%s", text);
+        std::string line(text);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r' || line.back() == ' ')) {
+            line.pop_back();
+        }
+        size_t start = 0;
+        while (start < line.size() && (line[start] == '\n' || line[start] == '\r' || line[start] == ' ')) {
+            ++start;
+        }
+        if (start > 0) {
+            line.erase(0, start);
+        }
+        if (!line.empty()) {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            if (!g_last_llama_error.empty()) {
+                g_last_llama_error += " | ";
+            }
+            g_last_llama_error += line;
+            constexpr size_t kMaxErrorChars = 300;
+            if (g_last_llama_error.size() > kMaxErrorChars) {
+                g_last_llama_error = g_last_llama_error.substr(g_last_llama_error.size() - kMaxErrorChars);
+            }
+        }
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        LOGW("%s", text);
+    }
+}
 
 std::string jstring_to_std(JNIEnv * env, jstring s) {
     if (!s) return "";
@@ -128,6 +171,59 @@ std::string list_backends() {
     return res;
 }
 
+std::vector<ggml_backend_dev_t> select_devices(bool npuMode, bool gpuMode) {
+    std::vector<ggml_backend_dev_t> devs;
+    const size_t nReg = ggml_backend_reg_count();
+    for (size_t i = 0; i < nReg; ++i) {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        if (!reg) continue;
+        const char * regName = ggml_backend_reg_name(reg);
+        const size_t nDev = ggml_backend_reg_dev_count(reg);
+        for (size_t j = 0; j < nDev; ++j) {
+            ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, j);
+            if (!dev) continue;
+            const char * devName = ggml_backend_dev_name(dev);
+            const char * name = devName ? devName : (regName ? regName : "");
+            const bool isNpu =
+                (strstr(name, "G6NPU") != nullptr || strstr(name, "g6npu") != nullptr) ||
+                (regName && (strstr(regName, "G6NPU") != nullptr || strstr(regName, "g6npu") != nullptr));
+            const bool isVulkan =
+                (strstr(name, "Vulkan") != nullptr || strstr(name, "vulkan") != nullptr) ||
+                (regName && (strstr(regName, "Vulkan") != nullptr || strstr(regName, "vulkan") != nullptr));
+            const bool isCpu =
+                (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) ||
+                (strstr(name, "CPU") != nullptr);
+
+            if (npuMode) {
+                if (isNpu && !isVulkan) {
+                    devs.push_back(dev);
+                }
+            } else if (gpuMode) {
+                if (isVulkan && !isNpu) {
+                    devs.push_back(dev);
+                }
+            } else {
+                if (isCpu && !isNpu && !isVulkan) {
+                    devs.push_back(dev);
+                }
+            }
+        }
+    }
+    devs.push_back(nullptr);
+    return devs;
+}
+
+std::string format_device_list(const std::vector<ggml_backend_dev_t> & devs) {
+    std::string out;
+    for (ggml_backend_dev_t dev : devs) {
+        if (!dev) break;
+        const char * name = ggml_backend_dev_name(dev);
+        if (!out.empty()) out += ",";
+        out += name ? name : "?";
+    }
+    return out.empty() ? "default" : out;
+}
+
 int read_gguf_block_count(const std::string & path) {
     gguf_init_params gp = { /*no_alloc=*/true, /*ctx=*/nullptr };
     gguf_context * ctx = gguf_init_from_file(path.c_str(), gp);
@@ -196,6 +292,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeInitBackend(
     }
 
     if (!g_backend_initialized) {
+        llama_log_set(paios_llama_log_cb, nullptr);
         llama_backend_init();
         g_backend_initialized = true;
     }
@@ -230,6 +327,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     jint gpuLayerPercent
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    clear_last_llama_error();
     const std::string modelPath = jstring_to_std(env, jModelPath);
     if (modelPath.empty()) {
         return env->NewStringUTF("{\"ok\":false,\"error\":\"Empty model path\"}");
@@ -240,6 +338,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
         if (useNpu != JNI_TRUE) {
             setenv("GGML_DISABLE_G6NPU", "1", 1);
         }
+        llama_log_set(paios_llama_log_cb, nullptr);
         llama_backend_init();
         g_backend_initialized = true;
     }
@@ -266,15 +365,28 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     }
     mparams.use_extra_bufts = !npuMode;
 
-    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d, vulkan_avail=%d, kv_cache=%d, gpu_layers=%d)",
+    std::vector<ggml_backend_dev_t> selectedDevices = select_devices(npuMode, gpuMode);
+    if (selectedDevices.size() > 1) {
+        mparams.devices = selectedDevices.data();
+    }
+    const std::string selectedDevStr = format_device_list(selectedDevices);
+
+    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d, vulkan_avail=%d, kv_cache=%d, gpu_layers=%d, devices=[%s])",
          modelPath.c_str(), nCtx, nThreads, nThreadsBatch,
          npuMode ? 1 : 0, gpuMode ? 1 : 0, vulkanAvailable ? 1 : 0,
-         static_cast<int>(kvCacheType), mparams.n_gpu_layers);
+         static_cast<int>(kvCacheType), mparams.n_gpu_layers, selectedDevStr.c_str());
 
     g_model = llama_model_load_from_file(modelPath.c_str(), mparams);
     if (!g_model) {
-        LOGE("Failed to load GGUF model: %s", modelPath.c_str());
-        return env->NewStringUTF("{\"ok\":false,\"error\":\"Failed to load GGUF model\"}");
+        const std::string err = get_last_llama_error();
+        LOGE("Failed to load GGUF model: %s (%s)", modelPath.c_str(), err.c_str());
+        std::string msg = "Failed to load GGUF model";
+        if (!err.empty()) {
+            msg += ": " + err;
+        }
+        std::ostringstream errOss;
+        errOss << "{\"ok\":false,\"error\":\"" << json_escape(msg) << "\"}";
+        return env->NewStringUTF(errOss.str().c_str());
     }
 
     llama_context_params cparams = llama_context_default_params();
@@ -283,7 +395,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     cparams.n_ubatch = gpuMode ? 128 : 512;
     cparams.n_threads = nThreads > 0 ? nThreads : (npuMode ? 1 : 4);
     cparams.n_threads_batch = nThreadsBatch > 0 ? nThreadsBatch : 4;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    cparams.flash_attn_type = npuMode ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
     if (kvCacheType == 1) {
         cparams.type_k = GGML_TYPE_Q8_0;
         cparams.type_v = GGML_TYPE_Q8_0;
@@ -297,9 +409,29 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
 
     g_ctx = llama_init_from_model(g_model, cparams);
     if (!g_ctx) {
-        LOGE("Failed to create llama_context");
-        unload_locked();
-        return env->NewStringUTF("{\"ok\":false,\"error\":\"Failed to create llama context\"}");
+        const std::string firstErr = get_last_llama_error();
+        if (cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED || cparams.type_k != GGML_TYPE_F16) {
+            LOGW("llama_init_from_model failed (%s); retrying with flash_attn=DISABLED, kv=F16",
+                 firstErr.c_str());
+            clear_last_llama_error();
+            cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+            cparams.type_k = GGML_TYPE_F16;
+            cparams.type_v = GGML_TYPE_F16;
+            g_ctx = llama_init_from_model(g_model, cparams);
+        }
+        if (!g_ctx) {
+            const std::string retryErr = get_last_llama_error();
+            const std::string & detail = !retryErr.empty() ? retryErr : firstErr;
+            LOGE("Failed to create llama_context: %s", detail.c_str());
+            unload_locked();
+            std::string errMsg = "Failed to create llama context";
+            if (!detail.empty()) {
+                errMsg += ": " + detail;
+            }
+            std::ostringstream errOss;
+            errOss << "{\"ok\":false,\"error\":\"" << json_escape(errMsg) << "\"}";
+            return env->NewStringUTF(errOss.str().c_str());
+        }
     }
 
     g_loaded_path = modelPath;
@@ -533,7 +665,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     }
 
     // Prefill only uncached suffix [nKeep .. nPrompt) in chunks <= n_batch for responsive progress & cancellation
-    const int chunk = g_gpu_active ? 128 : 256;
+    int chunk = g_gpu_active ? 128 : 256;
+    const int nBatch = static_cast<int>(llama_n_batch(g_ctx));
+    if (nBatch > 0) {
+        chunk = std::min(chunk, nBatch);
+    }
     for (int i = nKeep; i < nPrompt; i += chunk) {
         if (g_cancel.load()) {
             g_cached_tokens.clear();

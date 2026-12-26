@@ -792,6 +792,7 @@
     "intro_gguf_fallback_title": "Запускайте офлайн-ШІ без AICore",
     "intro_gguf_fallback_desc": "Ваш пристрій не підтримує Google AICore, але ви все одно можете запускати відкриті моделі GGUF (Qwen, Gemma, Llama, RWKV) повністю офлайн через HuggingFace.",
     "intro_gguf_fallback_cta": "Використати локальний GGUF",
+    "intro_use_local_gguf_instead": "Використовувати локальну GGUF замість цього",
     "settings_model_engines": "Налаштування рушіїв",
     "settings_model_aicore_title": "Google AICore (Gemini Nano)",
     "settings_model_aicore_desc": "Варіанти Nano, статус AICore, завантаження та системні ярлики",
