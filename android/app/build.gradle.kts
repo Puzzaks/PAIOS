@@ -44,7 +44,7 @@ configurations.all {
 dependencies {
     implementation("androidx.datastore:datastore-core:1.1.7")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
-    implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
     implementation("com.google.android.gms:play-services-tasks:18.0.2")
     if (enableFirebasePlugins) {
