@@ -28,6 +28,7 @@ class IntroPageState extends State<IntroPage> {
   int _currentPage = 0;
   int _latestSpeed = 0;
   bool _isDefaultAssistant = false;
+  bool _everSawAiCoreSupported = false;
   String _deviceSearchQuery = "";
   final TextEditingController _deviceSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _meshProposals = [];
@@ -351,7 +352,15 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       final scheme = Theme.of(context).colorScheme;
       final textTheme = Theme.of(context).textTheme;
       final cards = Cards(context: context);
-      final isSupported = _isAiCoreSupported(engine);
+      final bool rawSupported = _isAiCoreSupported(engine);
+      if (rawSupported) {
+        _everSawAiCoreSupported = true;
+      }
+      final bool waitingInitialProbe = engine.isInitialAiCoreProbing &&
+          engine.modelInfo.isEmpty &&
+          engine.modelDownloadLog.isEmpty;
+      final bool isSupported =
+          rawSupported || _everSawAiCoreSupported || waitingInitialProbe;
 
       // Build slides list according to active branch
       final List<Widget> slides = isSupported

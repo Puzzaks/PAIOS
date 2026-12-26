@@ -1,3 +1,8 @@
+## Update 1.11.0-beta.11 ([1.11.0-beta.11] - 2026-12-26)
+#### Critical Fixes
+- **Demo Mode Exit Lock with Local GGUF (`lib/engine.dart`)**: Automatically exits Demo Mode (clearing `demo_mode_enabled` in Hive and mock `modelInfo`) whenever the user switches to Local GGUF or loads a `.gguf` model, prevents manual `setDemoMode(false)` and `checkEngine()` from letting AICore's unavailable status clobber a loaded GGUF, and guards debug auto-demo against `isLlamaBackend`.
+- **Onboarding Blink / Branch Flip Fix (`lib/pages/intro.dart`, `lib/engine.dart`)**: Holds Branch A cleanly in `Checking...` while initial AICore probing is in flight and latches `_everSawAiCoreSupported` so transient timeouts never flip a supported Pixel back and forth between 7-slide Branch A and 3-slide Branch B; added a 2s backoff on `1-DOWNLOAD_ERROR` auto-retries and preserved `modelDownloadLog` across auto-retries so Slide A-4 no longer flashes.
+
 ## Update 1.11.0-beta.10 ([1.11.0-beta.10] - 2026-12-26)
 #### Critical Tester Fixes
 - **Pixel 11 Pro (Tensor G6) `Failed to create llama context` Fix (`paios_llama_jni.cpp`)**: Explicitly restricted `mparams.devices` to the selected backend (`[G6NPU]` vs `[Vulkan]` vs `[CPU]`) so `GGML_G6NPU` and `GGML_VULKAN` never collide inside `llama_init_from_model`, added automatic context fallback (`LLAMA_FLASH_ATTN_TYPE_DISABLED` + `F16` KV cache on retry), hooked `llama_log_set` to surface exact C++ error details in-app and in `logcat`, and clamped prefill chunk size to `llama_n_batch(g_ctx)`.

@@ -332,6 +332,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       <Map<String, dynamic>>[];
   StreamSubscription<AiEvent>? _passthroughSubscription;
   bool _demoModeEnabled = shouldAutoEnableDemoMode;
+  bool _isInitialAiCoreProbing = false;
   int _demoTurnCounter = 0;
   StreamSubscription<DemoStreamEvent>? _demoSubscription;
   StreamSubscription<dynamic>? _statusSubscription;
@@ -357,6 +358,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   /// Whether PAIOS is running in offline Dummy / Lorem Ipsum Demo Mode.
   bool get isDemoMode => _demoModeEnabled;
+  bool get isInitialAiCoreProbing => _isInitialAiCoreProbing;
   final SpeechBridgeService _speechBridge = SpeechBridgeService();
   StreamSubscription<SpeechBridgeEvent>? _speechSubscription;
   bool _isSpeechAvailable = false;
@@ -1143,11 +1145,26 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   int get llamaGpuLayerPercent => config.llamaGpuLayerPercent;
   int get llamaThreads => config.llamaThreads;
 
+  Future<void> _exitDemoModeForLocalGguf() async {
+    if (!_demoModeEnabled) return;
+    _demoModeEnabled = false;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put('demo_mode_enabled', false);
+    }
+    if (modelInfo['isDemoMode'] == true) {
+      modelInfo = {};
+    }
+    notifyRemoteConfigChanged('model');
+  }
+
   Future<void> setInferenceBackend(String backend) async {
     final normalized = AppConfig.normalizeInferenceBackend(backend);
     config.inferenceBackend = normalized;
     await config.saveLlamaConfig();
     if (normalized == 'llama_cpp') {
+      await _exitDemoModeForLocalGguf();
+      _isInitialAiCoreProbing = false;
       await llamaService.refreshStatus();
       if (llamaModelPath.isNotEmpty && !llamaService.isModelLoaded) {
         await llamaService.loadModel(
@@ -1315,6 +1332,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         config.llamaModelPath = path;
         config.inferenceBackend = 'llama_cpp';
         await config.saveLlamaConfig();
+        await _exitDemoModeForLocalGguf();
+        _isInitialAiCoreProbing = false;
         isAvailable = true;
         isInitialized = true;
         isError = false;
@@ -2053,6 +2072,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   /// `demo_mode_enabled` to Hive so only explicit user taps in [setDemoMode]
   /// lock the preference.
   Future<bool> _maybeAutoEnableUnsupportedDebugDemo() async {
+    if (isLlamaBackend) return false;
     if (_disposed) return false;
     final shouldActivate = shouldAutoEnableUnsupportedDebugDemo(
       isDebugMode: kDebugMode,
@@ -2105,6 +2125,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       await box.put('demo_mode_enabled', enabled);
     }
     if (enabled) {
+      _isInitialAiCoreProbing = false;
       await _statusSubscription?.cancel();
       _statusSubscription = null;
       modelDownloadLog.clear();
@@ -2124,6 +2145,18 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       notifyRemoteConfigChanged('model');
       notifyListeners();
     } else {
+      if (isLlamaBackend) {
+        if (modelInfo['isDemoMode'] == true) {
+          modelInfo = {};
+        }
+        isAvailable = llamaService.isModelLoaded;
+        isInitialized = true;
+        isError = false;
+        await log("demo", "info", "PAIOS Demo Mode disabled", sendRemote: false);
+        notifyRemoteConfigChanged('model');
+        notifyListeners();
+        return;
+      }
       isInitialized = false;
       await log("demo", "info", "PAIOS Demo Mode disabled", sendRemote: false);
       notifyRemoteConfigChanged('model');
@@ -2510,6 +2543,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   Future<void> refreshModelInfo() async {
     if (_disposed) return;
     if (isDemoMode) {
+      _isInitialAiCoreProbing = false;
       modelInfo = PaiosDemoService.buildMockModelInfo(
         releaseStage: config.modelReleaseStage,
         preference: config.modelPreference,
@@ -2519,7 +2553,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       notifyListeners();
       return;
     }
-    if (!_isAndroidPlatform) return;
+    if (!_isAndroidPlatform) {
+      _isInitialAiCoreProbing = false;
+      return;
+    }
     try {
       final info = await gemini
           .getModelInfo(
@@ -2537,7 +2574,15 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         await _syncConfigWithModelCapabilities();
         notifyListeners();
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (_isInitialAiCoreProbing) {
+        _isInitialAiCoreProbing = false;
+        if (!_disposed) {
+          notifyListeners();
+        }
+      }
+    }
   }
 
   Future<void> downloadVariant(String releaseStage, String preference) async {
@@ -4521,6 +4566,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       }
     }
 
+    if (_isAndroidPlatform && !isLlamaBackend && !_demoModeEnabled) {
+      _isInitialAiCoreProbing = true;
+    }
+
     unawaited(log("init", "info", "Checking Gemini Nano status"));
     await _runBootStep(() => checkEngine(), const Duration(seconds: 3));
 
@@ -4598,6 +4647,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           nThreads: llamaThreads,
         );
         if (loaded && !_disposed) {
+          await _exitDemoModeForLocalGguf();
+          _isInitialAiCoreProbing = false;
           isAvailable = true;
           isInitialized = true;
           isError = false;
@@ -4792,7 +4843,16 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   Future<void> checkEngine({bool isAutoRetry = false}) async {
     if (_disposed) return;
+    if (isLlamaBackend && llamaService.isModelLoaded) {
+      isAvailable = true;
+      isInitialized = true;
+      isError = false;
+      _isInitialAiCoreProbing = false;
+      notifyListeners();
+      return;
+    }
     if (isDemoMode) {
+      _isInitialAiCoreProbing = false;
       await _statusSubscription?.cancel();
       _statusSubscription = null;
       modelDownloadLog.clear();
@@ -4826,8 +4886,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       _downloadErrorRetryCount = 0;
       _stallRetryCount = 0;
       _unavailableToastShown = false;
+      modelDownloadLog.clear();
     }
-    modelDownloadLog.clear();
     if (!isDownloadingModel) {
       try {
         await refreshModelInfo().timeout(const Duration(seconds: 12));
@@ -5111,6 +5171,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   @visibleForTesting
   Future<void> handleDownloadStatus(String downloadStatus) async {
     if (_disposed) return;
+    if (_isInitialAiCoreProbing) {
+      _isInitialAiCoreProbing = false;
+    }
     final parts = downloadStatus.split("=");
     final activeKey = '$activeReleaseStage:$activePreference';
     switch (parts[0]) {
@@ -5254,7 +5317,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
               "Download error ($errDetail); retrying ($_downloadErrorRetryCount/$maxDownloadErrorRetries)",
               sendRemote: false,
             );
-            await checkEngine(isAutoRetry: true);
+            await Future.delayed(const Duration(seconds: 2));
+            if (!_disposed) {
+              await checkEngine(isAutoRetry: true);
+            }
           } else {
             isAvailable = false;
             notifyListeners();
