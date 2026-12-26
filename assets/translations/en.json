@@ -791,5 +791,21 @@
     "gguf_vulkan_ready": "Vulkan GPU Ready",
     "intro_gguf_fallback_title": "Run Offline AI Without AICore",
     "intro_gguf_fallback_desc": "Your device doesn't support Google AICore, but you can still run open-weight GGUF models (Qwen, Gemma, Llama, RWKV) completely offline via HuggingFace.",
-    "intro_gguf_fallback_cta": "Use Local GGUF"
+    "intro_gguf_fallback_cta": "Use Local GGUF",
+    "settings_model_engines": "Engine Settings",
+    "settings_model_aicore_title": "Google AICore (Gemini Nano)",
+    "settings_model_aicore_desc": "Nano variants, AICore status, downloads & system shortcuts",
+    "settings_model_llama_title": "Local GGUF (llama.cpp)",
+    "settings_model_llama_desc": "Installed GGUF models, HuggingFace, Vulkan/NPU, KV cache & threads",
+    "settings_model_switch": "Switch Model",
+    "gguf_gpu_layers_title": "GPU Layer Offload",
+    "gguf_gpu_layers_desc": "Percentage of model layers offloaded to Vulkan GPU. Lower values keep the UI smoother on shared mobile GPUs.",
+    "gguf_kv_cache_title": "KV Cache Quantization",
+    "gguf_kv_cache_desc": "Compress conversation memory to unlock longer contexts (Q8_0 saves ~50% RAM, Q4_0 saves ~75% RAM).",
+    "gguf_kv_f16": "F16 (Default)",
+    "gguf_kv_q8": "Q8_0 (Balanced)",
+    "gguf_kv_q4": "Q4_0 (Max Context)",
+    "gguf_threads_title": "CPU Threads",
+    "gguf_threads_auto": "Auto",
+    "gguf_download_eta": "~{eta} left"
 }

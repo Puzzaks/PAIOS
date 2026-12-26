@@ -901,6 +901,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
           useGpu: llamaUseGpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
         );
       }
       if (myGenId != _streamGenerationId || _disposed) {
@@ -1105,6 +1108,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   bool get llamaUseNpu => config.llamaUseNpu;
   bool get llamaUseGpu => config.llamaUseGpu;
   int get llamaContextSize => config.llamaContextSize;
+  String get llamaKvCacheType => config.llamaKvCacheType;
+  int get llamaGpuLayerPercent => config.llamaGpuLayerPercent;
+  int get llamaThreads => config.llamaThreads;
 
   Future<void> setInferenceBackend(String backend) async {
     final normalized = AppConfig.normalizeInferenceBackend(backend);
@@ -1118,6 +1124,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
           useGpu: llamaUseGpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
         );
       }
       if (llamaService.isModelLoaded) {
@@ -1145,6 +1154,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           nCtx: llamaContextSize,
           useNpu: value,
           useGpu: llamaUseGpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
         );
       }
     }
@@ -1162,6 +1174,69 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
           useGpu: value,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLlamaKvCacheType(String value) async {
+    config.llamaKvCacheType = AppConfig.normalizeLlamaKvCacheType(value);
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu,
+          kvCacheType: config.llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLlamaGpuLayerPercent(int value) async {
+    config.llamaGpuLayerPercent = value.clamp(0, 100);
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: config.llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLlamaThreads(int value) async {
+    config.llamaThreads = value < 0 ? 0 : value;
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: config.llamaThreads,
         );
       }
     }
@@ -1179,6 +1254,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           nCtx: config.llamaContextSize,
           useNpu: llamaUseNpu,
           useGpu: llamaUseGpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
         );
       }
     }
@@ -1198,6 +1276,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         nCtx: llamaContextSize,
         useNpu: llamaUseNpu,
         useGpu: llamaUseGpu,
+        kvCacheType: llamaKvCacheType,
+        gpuLayerPercent: llamaGpuLayerPercent,
+        nThreads: llamaThreads,
       );
       if (ok) {
         config.llamaModelPath = path;
@@ -1288,6 +1369,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         nCtx: llamaContextSize,
         useNpu: llamaUseNpu,
         useGpu: llamaUseGpu,
+        kvCacheType: llamaKvCacheType,
+        gpuLayerPercent: llamaGpuLayerPercent,
+        nThreads: llamaThreads,
       );
     }
     if (!llamaService.isModelLoaded) {
@@ -4463,6 +4547,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
           useGpu: llamaUseGpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
         );
         if (loaded && !_disposed) {
           isAvailable = true;
@@ -5681,6 +5768,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             nCtx: llamaContextSize,
             useNpu: llamaUseNpu,
             useGpu: llamaUseGpu,
+            kvCacheType: llamaKvCacheType,
+            gpuLayerPercent: llamaGpuLayerPercent,
+            nThreads: llamaThreads,
           );
           if (myInitToken != _initToken || _disposed) return;
         }
@@ -5868,6 +5958,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             nCtx: llamaContextSize,
             useNpu: llamaUseNpu,
             useGpu: llamaUseGpu,
+            kvCacheType: llamaKvCacheType,
+            gpuLayerPercent: llamaGpuLayerPercent,
+            nThreads: llamaThreads,
           );
           if (myInitToken != _initToken || _disposed) return;
         }

@@ -185,6 +185,7 @@ class HfGgufService {
   static const List<String> quantFilters = <String>[
     'ALL',
     'Q4_K_M',
+    'Q4_K_S',
     'Q5_K_M',
     'Q6_K',
     'Q8_0',

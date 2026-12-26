@@ -1,3 +1,13 @@
+## Update 1.11.0-beta.8 ([1.11.0-beta.8] - 2026-12-26)
+#### New Features & UX
+- **Model Settings Subpage Architecture (`lib/pages/settings/model.dart`, `model_aicore.dart`, `model_llama.dart`)**: Split the growing Model Parameters page into a clean Master **Model Parameters** hub (Active Model card with 1-tap **Switch Model** unified Nano + GGUF picker, shared generation defaults, and no redundant backend radio toggle) plus two dedicated subpages: **Google AICore (Gemini Nano)** and **Local GGUF (`llama.cpp`)**.
+- **Granular `llama.cpp` Performance Controls (`paios_llama_jni.cpp`, `PaiosLlamaPlugin.kt`, `app_config.dart`, `llama_local_service.dart`, `engine.dart`, `model_llama.dart`)**:
+  - **KV Cache Quantization (`type_k` / `type_v`)**: Choose `F16 (Default)`, `Q8_0 (Balanced, ~50% less KV RAM)`, or `Q4_0 (Max Context, ~75% less KV RAM)`.
+  - **GPU Layer Offload (`25% / 50% / 75% / 100%`)**: Reads the model's exact `*.block_count` from the GGUF header in <1ms so Vulkan GPU users can balance speed vs Android UI smoothness on shared mobile GPUs.
+  - **Expanded Context & CPU Threads**: Added `65536` context window preset and `CPU Threads` selector (`Auto`, `2`, `4`, `6`, `8`).
+- **Smoothed Download Speed, ETA & Unified AICore-Style Progress Card (`llama_local_service.dart`, `model_llama.dart`, `hf_explorer.dart`)**: Switched GGUF downloads to a ~1 Hz EMA-smoothed `MB/s` readout with live `~Xm Ys left` ETA and upgraded Settings download cards to use `CardContents.progress(...)` matching Gemini Nano's download UI.
+- **HuggingFace Explorer `Q4_K_S` Filter (`hf_gguf_service.dart`)**: Added `Q4_K_S` quantization filter chip alongside `Q4_K_M`, `Q5_K_M`, `Q6_K`, `Q8_0`, and `IQ4_XS` (809 verified matching keys across all 6 locales).
+
 ## Update 1.11.0-beta.7 ([1.11.0-beta.7] - 2026-12-26)
 #### Fixes & Stability
 - **Opt-In Vulkan GPU Toggle (`paios_llama_jni.cpp`, `PaiosLlamaPlugin.kt`, `app_config.dart`, `settings/model.dart`)**: Made Vulkan GPU offloading explicitly **opt-in (OFF by default)** via **Settings → Model Parameters → Vulkan GPU Acceleration (Experimental)** so Mali-G715 devices (Pixel 9/10) stay fast and responsive on ARM64 `+i8mm` CPU while Adreno/Snapdragon testers can still experiment with Vulkan; when GPU mode is enabled, capped `n_batch`/`n_ubatch` to `128` to prevent Android SurfaceFlinger UI freezes.

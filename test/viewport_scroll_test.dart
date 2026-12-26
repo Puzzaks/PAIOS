@@ -9,6 +9,7 @@ import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
 import 'package:geminilocal/pages/settings/model.dart';
+import 'package:geminilocal/pages/settings/model_aicore.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:m3x_chat/m3x_chat.dart';
@@ -544,7 +545,7 @@ void main() {
               ],
             };
 
-            await tester.pumpWidget(wrapWithApp(engine, const ModelSettings()));
+            await tester.pumpWidget(wrapWithApp(engine, const AiCoreModelSettingsPage()));
             await pumpFrames(tester);
 
             // SegmentedButton controls are replaced with the compact selector row
@@ -775,7 +776,7 @@ void main() {
             ],
           };
 
-          await tester.pumpWidget(wrapWithApp(engine, const ModelSettings()));
+          await tester.pumpWidget(wrapWithApp(engine, const AiCoreModelSettingsPage()));
           await pumpFrames(tester);
 
           // FeatureStatus.DOWNLOADABLE = 1 -> shows Downloadable + download button
@@ -1290,8 +1291,8 @@ void main() {
           await tester.tap(find.text(engine.dict.value('close')));
           await pumpFrames(tester);
 
-          // Verify ModelSettings displays the background download progress while Model A remains active
-          await tester.pumpWidget(wrapWithApp(engine, const ModelSettings()));
+          // Verify AiCoreModelSettingsPage displays the background download progress while Model A remains active
+          await tester.pumpWidget(wrapWithApp(engine, const AiCoreModelSettingsPage()));
           await pumpFrames(tester);
           expect(find.byType(LinearProgressIndicator), findsOneWidget);
           expect(find.text('50%'), findsOneWidget);

@@ -269,9 +269,13 @@ class LlamaLocalService extends ChangeNotifier {
   String? _activeDownloadName;
   double _downloadProgress = 0.0;
   String _downloadStatusText = '';
+  static const double _emaSpeedAlpha = 0.25;
+  static const Duration _downloadUiNotifyInterval = Duration(milliseconds: 900);
+
   int _downloadReceivedBytes = 0;
   int _downloadTotalBytes = 0;
-  double _downloadBytesPerSec = 0.0;
+  double _emaBytesPerSec = 0.0;
+  DateTime? _lastUiNotifyAt;
   int _prefillProcessed = 0;
   int _prefillTotal = 0;
 
@@ -321,13 +325,69 @@ class LlamaLocalService extends ChangeNotifier {
   String get downloadStatusText => _downloadStatusText;
   int get downloadReceivedBytes => _downloadReceivedBytes;
   int get downloadTotalBytes => _downloadTotalBytes;
-  double get downloadBytesPerSec => _downloadBytesPerSec;
+  double get downloadBytesPerSec => _emaBytesPerSec;
+  double get downloadSpeedMBps => _emaBytesPerSec / (1024 * 1024);
+  Duration? get downloadEta {
+    if (_emaBytesPerSec > 1024 && _downloadTotalBytes > _downloadReceivedBytes) {
+      final remainingSeconds =
+          ((_downloadTotalBytes - _downloadReceivedBytes) / _emaBytesPerSec)
+              .round();
+      if (remainingSeconds > 0) {
+        return Duration(seconds: remainingSeconds);
+      }
+    }
+    return null;
+  }
+
+  String get downloadEtaLabel {
+    final eta = downloadEta;
+    if (eta == null) return '';
+    final totalSeconds = eta.inSeconds;
+    if (totalSeconds <= 0) return '';
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    if (hours > 0) {
+      return minutes > 0 ? '${hours}h ${minutes}m' : '${hours}h';
+    }
+    if (minutes > 0) {
+      return seconds > 0 ? '${minutes}m ${seconds}s' : '${minutes}m';
+    }
+    return '${seconds}s';
+  }
+
   int get downloadRemainingBytes =>
       _downloadTotalBytes > _downloadReceivedBytes
           ? _downloadTotalBytes - _downloadReceivedBytes
           : 0;
   int get prefillProcessed => _prefillProcessed;
   int get prefillTotal => _prefillTotal;
+
+  void _resetDownloadSpeedState() {
+    _emaBytesPerSec = 0.0;
+    _lastUiNotifyAt = null;
+  }
+
+  void _updateEmaSpeed(double instantBytesPerSec) {
+    if (instantBytesPerSec <= 0 || !instantBytesPerSec.isFinite) return;
+    if (_emaBytesPerSec <= 0) {
+      _emaBytesPerSec = instantBytesPerSec;
+    } else {
+      _emaBytesPerSec = (_emaSpeedAlpha * instantBytesPerSec) +
+          ((1.0 - _emaSpeedAlpha) * _emaBytesPerSec);
+    }
+  }
+
+  void _notifyDownloadProgress({bool force = false}) {
+    final now = DateTime.now();
+    if (force ||
+        _downloadProgress >= 0.999 ||
+        _lastUiNotifyAt == null ||
+        now.difference(_lastUiNotifyAt!) >= _downloadUiNotifyInterval) {
+      _lastUiNotifyAt = now;
+      _safeNotifyListeners();
+    }
+  }
 
   void _resetPrefillProgress() {
     if (_prefillProcessed != 0 || _prefillTotal != 0) {
@@ -482,6 +542,9 @@ class LlamaLocalService extends ChangeNotifier {
     int nCtx = 4096,
     bool useNpu = true,
     bool useGpu = false,
+    String kvCacheType = 'f16',
+    int gpuLayerPercent = 100,
+    int nThreads = 0,
   }) async {
     if (!_isAndroidPlatform) {
       _lastError = 'Local GGUF inference is only available on Android.';
@@ -500,10 +563,18 @@ class LlamaLocalService extends ChangeNotifier {
     final bool effectiveUseNpu = useNpu &&
         (_deviceInfo?.isTensorG6 ?? false) &&
         (_deviceInfo?.kernelsInstalled ?? false);
+    final String normalizedKv = kvCacheType.trim().toLowerCase();
+    final int kvTypeInt = switch (normalizedKv) {
+      'q8_0' => 1,
+      'q4_0' => 2,
+      _ => 0,
+    };
+    final int clampedGpuLayers = gpuLayerPercent.clamp(0, 100);
+    final int effectiveThreads = nThreads < 0 ? 0 : nThreads;
     final String name = path.replaceAll('\\', '/').split('/').last;
     _log(
       'info',
-      'GGUF: Loading $name (ctx=$nCtx, npu=$effectiveUseNpu, gpu=$useGpu)',
+      'GGUF: Loading $name (ctx=$nCtx, npu=$effectiveUseNpu, gpu=$useGpu, kv=$kvCacheType, gpuLayers=$clampedGpuLayers%, threads=$effectiveThreads)',
     );
     bool ok = false;
     try {
@@ -512,8 +583,11 @@ class LlamaLocalService extends ChangeNotifier {
         <String, dynamic>{
           'modelPath': path,
           'nCtx': nCtx,
+          'nThreads': effectiveThreads,
           'useNpu': effectiveUseNpu,
           'useGpu': useGpu,
+          'kvCacheType': kvTypeInt,
+          'gpuLayerPercent': clampedGpuLayers,
         },
       );
       if (res is bool) {
@@ -860,7 +934,7 @@ class LlamaLocalService extends ChangeNotifier {
     _downloadProgress = 0.0;
     _downloadReceivedBytes = 0;
     _downloadTotalBytes = expectedBytes > 0 ? expectedBytes : 0;
-    _downloadBytesPerSec = 0.0;
+    _resetDownloadSpeedState();
     final approxMb =
         expectedBytes > 0 ? (expectedBytes / (1024 * 1024)).round() : 0;
     _downloadStatusText = approxMb > 0 ? '0 / $approxMb MB' : '0 MB';
@@ -885,7 +959,7 @@ class LlamaLocalService extends ChangeNotifier {
         _isDownloading = false;
         _activeDownloadId = null;
         _activeDownloadName = null;
-        _downloadBytesPerSec = 0.0;
+        _resetDownloadSpeedState();
         _safeNotifyListeners();
         return nativeResult.path;
       }
@@ -932,7 +1006,6 @@ class LlamaLocalService extends ChangeNotifier {
       sink = partFile.openWrite();
       int receivedBytes = 0;
       int lastSpeedBytes = 0;
-      final uiThrottle = Stopwatch()..start();
       final speedWatch = Stopwatch()..start();
 
       await for (final chunk in streamedResponse.stream) {
@@ -941,25 +1014,23 @@ class LlamaLocalService extends ChangeNotifier {
         }
         sink.add(chunk);
         receivedBytes += chunk.length;
-        if (uiThrottle.elapsedMilliseconds >= 150) {
-          final elapsedMs = speedWatch.elapsedMilliseconds;
+        final elapsedMs = speedWatch.elapsedMilliseconds;
+        if (elapsedMs >= 250 ||
+            (totalBytes > 0 && receivedBytes >= totalBytes)) {
           if (elapsedMs > 0) {
             final deltaBytes = receivedBytes - lastSpeedBytes;
             final double instantBps = (deltaBytes * 1000.0) / elapsedMs;
-            _downloadBytesPerSec = _downloadBytesPerSec <= 0
-                ? instantBps
-                : (_downloadBytesPerSec * 0.65 + instantBps * 0.35);
+            _updateEmaSpeed(instantBps);
             lastSpeedBytes = receivedBytes;
             speedWatch.reset();
           }
-          uiThrottle.reset();
           _downloadReceivedBytes = receivedBytes;
           _downloadProgress =
               totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
           final recMb = (receivedBytes / (1024 * 1024)).round();
           _downloadStatusText =
               totalMb > 0 ? '$recMb / $totalMb MB' : '$recMb MB';
-          _safeNotifyListeners();
+          _notifyDownloadProgress();
         }
       }
 
@@ -995,7 +1066,7 @@ class LlamaLocalService extends ChangeNotifier {
       _downloadProgress = 1.0;
       _downloadReceivedBytes = receivedBytes;
       _downloadTotalBytes = totalBytes > 0 ? totalBytes : receivedBytes;
-      _downloadBytesPerSec = 0.0;
+      _resetDownloadSpeedState();
       final finalMb = (receivedBytes / (1024 * 1024)).round();
       _downloadStatusText =
           totalMb > 0 ? '$finalMb / $totalMb MB' : '$finalMb MB';
@@ -1029,7 +1100,7 @@ class LlamaLocalService extends ChangeNotifier {
       _isDownloading = false;
       _activeDownloadId = null;
       _activeDownloadName = null;
-      _downloadBytesPerSec = 0.0;
+      _resetDownloadSpeedState();
       _safeNotifyListeners();
     }
   }
@@ -1046,6 +1117,8 @@ class LlamaLocalService extends ChangeNotifier {
     _nativeDownloadCompleter = completer;
     _usingNativeDownloader = true;
     bool fallbackToDart = false;
+    int lastSampleBytes = 0;
+    DateTime? lastSampleAt;
 
     final sub = _downloadEventChannel.receiveBroadcastStream().listen(
       (dynamic event) {
@@ -1064,13 +1137,29 @@ class LlamaLocalService extends ChangeNotifier {
             ? rawBps.toDouble()
             : (double.tryParse(rawBps?.toString() ?? '') ?? 0.0);
 
+        final now = DateTime.now();
+        double instantBps = bps > 0 ? bps : 0.0;
+        if (instantBps <= 0 &&
+            lastSampleAt != null &&
+            receivedBytes > lastSampleBytes) {
+          final elapsedMs = now.difference(lastSampleAt!).inMilliseconds;
+          if (elapsedMs > 0) {
+            instantBps =
+                ((receivedBytes - lastSampleBytes) * 1000.0) / elapsedMs;
+          }
+        }
+        if (lastSampleAt == null || receivedBytes > lastSampleBytes) {
+          lastSampleBytes = receivedBytes >= 0 ? receivedBytes : lastSampleBytes;
+          lastSampleAt = now;
+        }
+
         if (receivedBytes >= 0) {
           _downloadReceivedBytes = receivedBytes;
         }
         if (totalBytes > 0) {
           _downloadTotalBytes = totalBytes;
         }
-        _downloadBytesPerSec = bps >= 0 ? bps : 0.0;
+        _updateEmaSpeed(instantBps);
         if (_downloadTotalBytes > 0) {
           _downloadProgress =
               (_downloadReceivedBytes / _downloadTotalBytes).clamp(0.0, 1.0);
@@ -1084,7 +1173,7 @@ class LlamaLocalService extends ChangeNotifier {
 
         if (status == 'done') {
           _downloadProgress = 1.0;
-          _downloadBytesPerSec = 0.0;
+          _resetDownloadSpeedState();
           final path = event['path']?.toString().trim();
           _log('info', 'GGUF: Downloaded $name ($recMb MB)');
           _safeNotifyListeners();
@@ -1094,12 +1183,14 @@ class LlamaLocalService extends ChangeNotifier {
             );
           }
         } else if (status == 'cancelled') {
+          _resetDownloadSpeedState();
           _log('warning', 'GGUF: Download cancelled ($name)');
           _safeNotifyListeners();
           if (!completer.isCompleted) {
             completer.complete(null);
           }
         } else if (status == 'error') {
+          _resetDownloadSpeedState();
           final err = event['error']?.toString().trim();
           _lastError =
               (err != null && err.isNotEmpty) ? err : 'Download failed.';
@@ -1109,7 +1200,7 @@ class LlamaLocalService extends ChangeNotifier {
             completer.complete(null);
           }
         } else {
-          _safeNotifyListeners();
+          _notifyDownloadProgress();
         }
       },
       onError: (Object error) {
@@ -1223,7 +1314,7 @@ class LlamaLocalService extends ChangeNotifier {
     _downloadProgress = 0.0;
     _downloadReceivedBytes = 0;
     _downloadTotalBytes = 0;
-    _downloadBytesPerSec = 0.0;
+    _resetDownloadSpeedState();
     _downloadStatusText = '';
     _safeNotifyListeners();
   }
@@ -1313,7 +1404,7 @@ class LlamaLocalService extends ChangeNotifier {
     _downloadProgress = 0.0;
     _downloadReceivedBytes = 0;
     _downloadTotalBytes = 0;
-    _downloadBytesPerSec = 0.0;
+    _resetDownloadSpeedState();
     _downloadStatusText = '0 / 0';
     _lastError = null;
     _downloadCancelled = false;
@@ -1458,7 +1549,7 @@ class LlamaLocalService extends ChangeNotifier {
       _isDownloading = false;
       _activeDownloadId = null;
       _activeDownloadName = null;
-      _downloadBytesPerSec = 0.0;
+      _resetDownloadSpeedState();
       _safeNotifyListeners();
     }
   }

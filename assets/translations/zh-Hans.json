@@ -791,5 +791,21 @@
     "gguf_vulkan_ready": "Vulkan GPU 已就绪",
     "intro_gguf_fallback_title": "无需 AICore 即可运行离线 AI",
     "intro_gguf_fallback_desc": "您的设备不支持 Google AICore，但仍可通过 HuggingFace 完全离线运行开源权重 GGUF 模型（Qwen、Gemma、Llama、RWKV）。",
-    "intro_gguf_fallback_cta": "使用本地 GGUF"
+    "intro_gguf_fallback_cta": "使用本地 GGUF",
+    "settings_model_engines": "引擎设置",
+    "settings_model_aicore_title": "Google AICore (Gemini Nano)",
+    "settings_model_aicore_desc": "Nano 版本、AICore 状态、下载项目与系统快捷方式",
+    "settings_model_llama_title": "本地 GGUF (llama.cpp)",
+    "settings_model_llama_desc": "已安装的 GGUF 模型、HuggingFace、Vulkan/NPU、KV 缓存与线程",
+    "settings_model_switch": "切换模型",
+    "gguf_gpu_layers_title": "GPU 层级卸载",
+    "gguf_gpu_layers_desc": "卸载至 Vulkan GPU 的模型层级比例。较低的数值可让共享移动 GPU 上的界面更流畅。",
+    "gguf_kv_cache_title": "KV 缓存量化",
+    "gguf_kv_cache_desc": "压缩对话内存以解锁更长上下文（Q8_0 可节省约 50% 内存，Q4_0 可节省约 75% 内存）。",
+    "gguf_kv_f16": "F16（默认）",
+    "gguf_kv_q8": "Q8_0（均衡）",
+    "gguf_kv_q4": "Q4_0（最大上下文）",
+    "gguf_threads_title": "CPU 线程",
+    "gguf_threads_auto": "自动",
+    "gguf_download_eta": "剩余约 {eta}"
 }

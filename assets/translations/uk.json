@@ -791,5 +791,21 @@
     "gguf_vulkan_ready": "Vulkan GPU готовий",
     "intro_gguf_fallback_title": "Запускайте офлайн-ШІ без AICore",
     "intro_gguf_fallback_desc": "Ваш пристрій не підтримує Google AICore, але ви все одно можете запускати відкриті моделі GGUF (Qwen, Gemma, Llama, RWKV) повністю офлайн через HuggingFace.",
-    "intro_gguf_fallback_cta": "Використати локальний GGUF"
+    "intro_gguf_fallback_cta": "Використати локальний GGUF",
+    "settings_model_engines": "Налаштування рушіїв",
+    "settings_model_aicore_title": "Google AICore (Gemini Nano)",
+    "settings_model_aicore_desc": "Варіанти Nano, статус AICore, завантаження та системні ярлики",
+    "settings_model_llama_title": "Локальний GGUF (llama.cpp)",
+    "settings_model_llama_desc": "Встановлені моделі GGUF, HuggingFace, Vulkan/NPU, KV-кеш і потоки",
+    "settings_model_switch": "Змінити модель",
+    "gguf_gpu_layers_title": "Вивантаження шарів на GPU",
+    "gguf_gpu_layers_desc": "Відсоток шарів моделі, що вивантажуються на Vulkan GPU. Нижчі значення забезпечують плавніший інтерфейс на спільних мобільних GPU.",
+    "gguf_kv_cache_title": "Квантизація KV-кешу",
+    "gguf_kv_cache_desc": "Стискає пам'ять розмови для довшого контексту (Q8_0 економить ~50% ОЗП, Q4_0 економить ~75% ОЗП).",
+    "gguf_kv_f16": "F16 (За замовчуванням)",
+    "gguf_kv_q8": "Q8_0 (Збалансований)",
+    "gguf_kv_q4": "Q4_0 (Макс. контекст)",
+    "gguf_threads_title": "Потоки ЦП",
+    "gguf_threads_auto": "Авто",
+    "gguf_download_eta": "Залишилось ~{eta}"
 }

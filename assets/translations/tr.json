@@ -791,5 +791,21 @@
     "gguf_vulkan_ready": "Vulkan GPU Hazır",
     "intro_gguf_fallback_title": "AICore Olmadan Çevrimdışı Yapay Zeka",
     "intro_gguf_fallback_desc": "Cihazınız Google AICore'u desteklemiyor, ancak yine de HuggingFace üzerinden açık ağırlıklı GGUF modellerini (Qwen, Gemma, Llama, RWKV) tamamen çevrimdışı çalıştırabilirsiniz.",
-    "intro_gguf_fallback_cta": "Yerel GGUF Kullan"
+    "intro_gguf_fallback_cta": "Yerel GGUF Kullan",
+    "settings_model_engines": "Motor Ayarları",
+    "settings_model_aicore_title": "Google AICore (Gemini Nano)",
+    "settings_model_aicore_desc": "Nano sürümleri, AICore durumu, indirmeler ve sistem kısayolları",
+    "settings_model_llama_title": "Yerel GGUF (llama.cpp)",
+    "settings_model_llama_desc": "Yüklü GGUF modelleri, HuggingFace, Vulkan/NPU, KV önbelleği ve iş parçacıkları",
+    "settings_model_switch": "Model Değiştir",
+    "gguf_gpu_layers_title": "GPU Katman Aktarımı",
+    "gguf_gpu_layers_desc": "Vulkan GPU'ya aktarılan model katmanı yüzdesi. Daha düşük değerler paylaşımlı mobil GPU'larda arayüzü daha akıcı tutar.",
+    "gguf_kv_cache_title": "KV Önbellek Kuantizasyonu",
+    "gguf_kv_cache_desc": "Daha uzun bağlamların kilidini açmak için sohbet belleğini sıkıştırır (Q8_0 yaklaşık %50 RAM, Q4_0 yaklaşık %75 RAM tasarrufu sağlar).",
+    "gguf_kv_f16": "F16 (Varsayılan)",
+    "gguf_kv_q8": "Q8_0 (Dengeli)",
+    "gguf_kv_q4": "Q4_0 (Maks. Bağlam)",
+    "gguf_threads_title": "CPU İş Parçacıkları",
+    "gguf_threads_auto": "Otomatik",
+    "gguf_download_eta": "~{eta} kaldı"
 }

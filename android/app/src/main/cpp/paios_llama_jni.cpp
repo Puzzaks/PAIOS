@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 
 #include "llama.h"
 #include "ggml-backend.h"
+#include "gguf.h"
 
 #define LOG_TAG "PaiosLlamaJni"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -126,6 +128,39 @@ std::string list_backends() {
     return res;
 }
 
+int read_gguf_block_count(const std::string & path) {
+    gguf_init_params gp = { /*no_alloc=*/true, /*ctx=*/nullptr };
+    gguf_context * ctx = gguf_init_from_file(path.c_str(), gp);
+    if (!ctx) return 32;
+
+    int blocks = 32;
+    constexpr const char * kSuffix = ".block_count";
+    const size_t suffixLen = strlen(kSuffix);
+    const int64_t nKv = gguf_get_n_kv(ctx);
+    for (int64_t i = 0; i < nKv; ++i) {
+        const char * key = gguf_get_key(ctx, i);
+        if (!key) continue;
+        const size_t keyLen = strlen(key);
+        if (keyLen >= suffixLen && strcmp(key + keyLen - suffixLen, kSuffix) == 0) {
+            const gguf_type t = gguf_get_kv_type(ctx, i);
+            int64_t val = 0;
+            if (t == GGUF_TYPE_UINT32) {
+                val = static_cast<int64_t>(gguf_get_val_u32(ctx, i));
+            } else if (t == GGUF_TYPE_INT32) {
+                val = static_cast<int64_t>(gguf_get_val_i32(ctx, i));
+            } else if (t == GGUF_TYPE_UINT64) {
+                val = static_cast<int64_t>(gguf_get_val_u64(ctx, i));
+            }
+            if (val > 0) {
+                blocks = static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(256, val)));
+                break;
+            }
+        }
+    }
+    gguf_free(ctx);
+    return blocks;
+}
+
 } // namespace
 
 extern "C" {
@@ -190,7 +225,9 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     jint nThreads,
     jint nThreadsBatch,
     jboolean useNpu,
-    jboolean useGpu
+    jboolean useGpu,
+    jint kvCacheType,
+    jint gpuLayerPercent
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const std::string modelPath = jstring_to_std(env, jModelPath);
@@ -213,12 +250,26 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     const bool vulkanAvailable = has_vulkan_backend();
     const bool npuMode = (useNpu == JNI_TRUE) && has_g6npu_backend();
     const bool gpuMode = !npuMode && (useGpu == JNI_TRUE) && vulkanAvailable;
-    mparams.n_gpu_layers = (npuMode || gpuMode) ? 999 : 0;
+    if (npuMode) {
+        mparams.n_gpu_layers = 999;
+    } else if (gpuMode) {
+        if (gpuLayerPercent >= 100) {
+            mparams.n_gpu_layers = 999;
+        } else if (gpuLayerPercent <= 0) {
+            mparams.n_gpu_layers = 0;
+        } else {
+            const int totalLayers = read_gguf_block_count(modelPath);
+            mparams.n_gpu_layers = std::max(1, (totalLayers * static_cast<int>(gpuLayerPercent)) / 100);
+        }
+    } else {
+        mparams.n_gpu_layers = 0;
+    }
     mparams.use_extra_bufts = !npuMode;
 
-    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d, vulkan_avail=%d)",
+    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d, vulkan_avail=%d, kv_cache=%d, gpu_layers=%d)",
          modelPath.c_str(), nCtx, nThreads, nThreadsBatch,
-         npuMode ? 1 : 0, gpuMode ? 1 : 0, vulkanAvailable ? 1 : 0);
+         npuMode ? 1 : 0, gpuMode ? 1 : 0, vulkanAvailable ? 1 : 0,
+         static_cast<int>(kvCacheType), mparams.n_gpu_layers);
 
     g_model = llama_model_load_from_file(modelPath.c_str(), mparams);
     if (!g_model) {
@@ -233,6 +284,16 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     cparams.n_threads = nThreads > 0 ? nThreads : (npuMode ? 1 : 4);
     cparams.n_threads_batch = nThreadsBatch > 0 ? nThreadsBatch : 4;
     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (kvCacheType == 1) {
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+    } else if (kvCacheType == 2) {
+        cparams.type_k = GGML_TYPE_Q4_0;
+        cparams.type_v = GGML_TYPE_Q4_0;
+    } else {
+        cparams.type_k = GGML_TYPE_F16;
+        cparams.type_v = GGML_TYPE_F16;
+    }
 
     g_ctx = llama_init_from_model(g_model, cparams);
     if (!g_ctx) {

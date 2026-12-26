@@ -791,5 +791,21 @@
     "gguf_vulkan_ready": "Vulkan-GPU bereit",
     "intro_gguf_fallback_title": "Offline-KI ohne AICore nutzen",
     "intro_gguf_fallback_desc": "Dein Gerät unterstützt Google AICore nicht, aber du kannst dennoch offene GGUF-Modelle (Qwen, Gemma, Llama, RWKV) vollständig offline über HuggingFace ausführen.",
-    "intro_gguf_fallback_cta": "Lokales GGUF verwenden"
+    "intro_gguf_fallback_cta": "Lokales GGUF verwenden",
+    "settings_model_engines": "Engine-Einstellungen",
+    "settings_model_aicore_title": "Google AICore (Gemini Nano)",
+    "settings_model_aicore_desc": "Nano-Varianten, AICore-Status, Downloads & Systemverknüpfungen",
+    "settings_model_llama_title": "Lokales GGUF (llama.cpp)",
+    "settings_model_llama_desc": "Installierte GGUF-Modelle, HuggingFace, Vulkan/NPU, KV-Cache & Threads",
+    "settings_model_switch": "Modell wechseln",
+    "gguf_gpu_layers_title": "GPU-Layer-Auslagerung",
+    "gguf_gpu_layers_desc": "Anteil der Modell-Layer, die auf die Vulkan-GPU ausgelagert werden. Niedrigere Werte halten die Oberfläche auf geteilten Mobil-GPUs flüssiger.",
+    "gguf_kv_cache_title": "KV-Cache-Quantisierung",
+    "gguf_kv_cache_desc": "Komprimiert den Gesprächsspeicher für längere Kontexte (Q8_0 spart ~50 % RAM, Q4_0 spart ~75 % RAM).",
+    "gguf_kv_f16": "F16 (Standard)",
+    "gguf_kv_q8": "Q8_0 (Ausgewogen)",
+    "gguf_kv_q4": "Q4_0 (Max. Kontext)",
+    "gguf_threads_title": "CPU-Threads",
+    "gguf_threads_auto": "Automatisch",
+    "gguf_download_eta": "Noch ~{eta}"
 }

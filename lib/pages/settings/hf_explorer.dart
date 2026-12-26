@@ -307,9 +307,13 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
         : '';
     final String remainingSize =
         engine.convertSize(llama.downloadRemainingBytes, false);
-    final String metricsText;
+    final String etaRaw = llama.downloadEtaLabel.trim();
+    final String etaText = etaRaw.isNotEmpty
+        ? engine.dict.value('gguf_download_eta').replaceAll('{eta}', etaRaw)
+        : '';
+    final String baseMetrics;
     if (hasTotal) {
-      metricsText = speedText.isNotEmpty
+      baseMetrics = speedText.isNotEmpty
           ? engine.dict
               .value('model_download_speed_remaining')
               .replaceAll('{speed}', speedText)
@@ -318,13 +322,17 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
               .value('model_download_remaining')
               .replaceAll('{remaining}', remainingSize);
     } else if (speedText.isNotEmpty) {
-      metricsText =
+      baseMetrics =
           '${engine.convertSize(llama.downloadReceivedBytes, false)} • $speedText';
     } else if (llama.downloadReceivedBytes > 0) {
-      metricsText = engine.convertSize(llama.downloadReceivedBytes, false);
+      baseMetrics = engine.convertSize(llama.downloadReceivedBytes, false);
     } else {
-      metricsText = '';
+      baseMetrics = '';
     }
+    final String metricsText = <String>[
+      if (baseMetrics.isNotEmpty) baseMetrics,
+      if (etaText.isNotEmpty) etaText,
+    ].join(' • ');
 
     return Container(
       width: double.infinity,

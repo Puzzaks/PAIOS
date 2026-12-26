@@ -51,7 +51,9 @@ object PaiosLlamaBridge {
         nThreads: Int,
         nThreadsBatch: Int,
         useNpu: Boolean,
-        useGpu: Boolean
+        useGpu: Boolean,
+        kvCacheType: Int,
+        gpuLayerPercent: Int
     ): String
 
     external fun nativeUnloadModel()

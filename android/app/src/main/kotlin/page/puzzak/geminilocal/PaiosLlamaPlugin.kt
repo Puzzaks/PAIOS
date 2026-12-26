@@ -247,7 +247,19 @@ class PaiosLlamaPlugin :
                 val nThreadsBatch = call.argument<Number>("nThreadsBatch")?.toInt() ?: 4
                 val useNpu = call.argument<Boolean>("useNpu") ?: false
                 val useGpu = call.argument<Boolean>("useGpu") ?: false
-                handleLoadModel(modelPath, nCtx, nThreads, nThreadsBatch, useNpu, useGpu, result)
+                val kvCacheType = call.argument<Number>("kvCacheType")?.toInt() ?: 0
+                val gpuLayerPercent = call.argument<Number>("gpuLayerPercent")?.toInt() ?: 100
+                handleLoadModel(
+                    modelPath,
+                    nCtx,
+                    nThreads,
+                    nThreadsBatch,
+                    useNpu,
+                    useGpu,
+                    kvCacheType,
+                    gpuLayerPercent,
+                    result
+                )
             }
 
             "unloadModel" -> handleUnloadModel(result)
@@ -617,6 +629,8 @@ class PaiosLlamaPlugin :
         nThreadsBatch: Int,
         useNpu: Boolean,
         useGpu: Boolean,
+        kvCacheType: Int,
+        gpuLayerPercent: Int,
         result: MethodChannel.Result
     ) {
         if (!PaiosLlamaBridge.isLibraryLoaded) {
@@ -665,7 +679,9 @@ class PaiosLlamaPlugin :
                     nThreads,
                     nThreadsBatch,
                     useNpu,
-                    useGpu
+                    useGpu,
+                    kvCacheType,
+                    gpuLayerPercent
                 )
                 val json = JSONObject(raw)
                 if (json.optBoolean("ok", false)) {

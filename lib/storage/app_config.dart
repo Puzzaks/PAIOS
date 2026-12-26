@@ -35,6 +35,9 @@ class AppConfig {
   bool llamaUseNpu = true;
   bool llamaUseGpu = false;
   int llamaContextSize = 4096;
+  String llamaKvCacheType = 'f16';
+  int llamaGpuLayerPercent = 100;
+  int llamaThreads = 0;
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -89,6 +92,14 @@ class AppConfig {
         : 'aicore';
   }
 
+  static String normalizeLlamaKvCacheType(dynamic value) {
+    final normalized = value?.toString().trim().toLowerCase();
+    if (normalized == 'q8_0' || normalized == 'q4_0') {
+      return normalized!;
+    }
+    return 'f16';
+  }
+
   Future<void> endFirstLaunch() async {
     final box = Hive.box('paios_storage');
     await box.put("firstLaunch", false);
@@ -126,6 +137,12 @@ class AppConfig {
     await box.put("llamaUseNpu", llamaUseNpu);
     await box.put("llamaUseGpu", llamaUseGpu);
     await box.put("llamaContextSize", llamaContextSize);
+    await box.put(
+      "llamaKvCacheType",
+      normalizeLlamaKvCacheType(llamaKvCacheType),
+    );
+    await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent.clamp(0, 100));
+    await box.put("llamaThreads", llamaThreads < 0 ? 0 : llamaThreads);
     await syncToPrefs(
       promptContent: promptContent,
       promptTitle: promptTitle,
@@ -136,6 +153,11 @@ class AppConfig {
   /// [SharedPreferences].
   Future<void> saveLlamaConfig() async {
     inferenceBackend = normalizeInferenceBackend(inferenceBackend);
+    llamaKvCacheType = normalizeLlamaKvCacheType(llamaKvCacheType);
+    llamaGpuLayerPercent = llamaGpuLayerPercent.clamp(0, 100);
+    if (llamaThreads < 0) {
+      llamaThreads = 0;
+    }
     if (Hive.isBoxOpen('paios_storage')) {
       final box = Hive.box('paios_storage');
       await box.put("inferenceBackend", inferenceBackend);
@@ -143,6 +165,9 @@ class AppConfig {
       await box.put("llamaUseNpu", llamaUseNpu);
       await box.put("llamaUseGpu", llamaUseGpu);
       await box.put("llamaContextSize", llamaContextSize);
+      await box.put("llamaKvCacheType", llamaKvCacheType);
+      await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent);
+      await box.put("llamaThreads", llamaThreads);
     }
     await syncToPrefs();
   }
@@ -192,6 +217,15 @@ class AppConfig {
       await prefs.setBool("llamaUseNpu", llamaUseNpu);
       await prefs.setBool("llamaUseGpu", llamaUseGpu);
       await prefs.setInt("llamaContextSize", llamaContextSize);
+      await prefs.setString(
+        "llamaKvCacheType",
+        normalizeLlamaKvCacheType(llamaKvCacheType),
+      );
+      await prefs.setInt(
+        "llamaGpuLayerPercent",
+        llamaGpuLayerPercent.clamp(0, 100),
+      );
+      await prefs.setInt("llamaThreads", llamaThreads < 0 ? 0 : llamaThreads);
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
       }
@@ -272,6 +306,19 @@ class AppConfig {
     if (llamaContextSize < 512) {
       llamaContextSize = 4096;
     }
+    llamaKvCacheType = normalizeLlamaKvCacheType(
+      box?.get("llamaKvCacheType", defaultValue: "f16") ?? "f16",
+    );
+    final rawGpuLayers = box?.get("llamaGpuLayerPercent", defaultValue: 100);
+    llamaGpuLayerPercent = (rawGpuLayers is int
+            ? rawGpuLayers
+            : int.tryParse(rawGpuLayers?.toString() ?? '') ?? 100)
+        .clamp(0, 100);
+    final rawThreads = box?.get("llamaThreads", defaultValue: 0);
+    final parsedThreads = rawThreads is int
+        ? rawThreads
+        : int.tryParse(rawThreads?.toString() ?? '') ?? 0;
+    llamaThreads = parsedThreads < 0 ? 0 : parsedThreads;
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;

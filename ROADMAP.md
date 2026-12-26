@@ -41,7 +41,7 @@
     - Polishing and fixing issues, supporting users and optimisations
 
 
-## Phase 2 `AI Core - Improved` 20/24
+## Phase 2 `AI Core - Improved` 20/25
  - [x] **Agentism** `1.2.0`
     - Add agentic and RAG capabilities to the model with tool use loops, tool usage protocol
  - [ ] **Context expansion**
@@ -90,8 +90,10 @@
     - Re-exposed Nano v4 **Thinking mode** and **Show live thoughts** toggles, added one-tap Copy/Share response & conversation export, opt-in TTFT/tok/s performance stats, built-in **Blank (No System Prompt)** mode, flavor-aware extension store links, and launched the self-hosted F-Droid repository (`https://puzzaks.github.io/fdroid/`).
  - [x] **Privacy, Backup, Local Server & Inter-App Security Hardening + Full Docs Audit** `1.10.3`
     - Enforced strict opt-in defaults for telemetry/online sync, added `PaiosBackupAgent` + `data_extraction_rules.xml` excluding MCP secrets, hardened Local AI Server with Bearer Token auth & loopback/same-origin CORS, added `MeshOverlayActivity` signing-certificate verification, and audited all user-facing docs & localizations.
+ - [ ] **UI Polish: Blur on Scroll Toggle & Intensity Slider** *(Planned `1.12.x`)*
+    - Optional frosted-glass blur-on-scroll toggle and intensity slider for app bars and floating chrome, letting users balance visual depth against GPU overhead.
 
-## Phase 3 `Model-agnosticizm` 2/7
+## Phase 3 `Model-agnosticizm` 2/8
  - [ ] **Custom models**
     - Allow users to set up and run custom models (like Gemma 2B) besides Gemini Nano for redundancy
  - [x] **Local GGUF Engine (`llama.cpp` + Tensor G6 NPU), HuggingFace GGUF Explorer & Storage Manager** `1.11.0-beta.1`
@@ -105,6 +107,8 @@
     - This has to be made in a way that allows even users who are not tech-savvy to just install the model and run it
  - [ ] **Failover**
     - Auto-switch to local model if the remote connection drops.
+ - [ ] **Hybrid Nano Foreground + Local GGUF Background Fallback & Orchestration** *(Planned `1.12.x`)*
+    - Use Gemini Nano as the fast foreground primary/orchestrator model and seamlessly hand off to an installed Local GGUF model whenever PAIOS is backgrounded (e.g., during LAN Web UI / MCP / long tasks) so inference never stalls.
  - [x] **Voice Assistant & Voice Confirmation (`M3x Mesh` Companion: Speech Services)** `1.9.0`
     - Standalone **Speech Services (`TinyASR` + TTS)** companion M3x Extension app (`page.puzzak.speech`, `android.speech.RecognitionService` + `TextToSpeech` + `M3xMesh` IPC), integrated into PAIOS chat and Assistant Overlay while keeping PAIOS dependency-light.
 
