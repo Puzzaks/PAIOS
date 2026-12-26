@@ -1301,7 +1301,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   }
 
   Future<void> setLlamaContextSize(int nCtx) async {
-    config.llamaContextSize = nCtx.clamp(512, 32768);
+    config.llamaContextSize = nCtx.clamp(512, 65536);
     await config.saveLlamaConfig();
     if (llamaService.isModelLoaded) {
       final path = llamaService.loadedModelPath ?? llamaModelPath;
@@ -1466,10 +1466,18 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final int maxTok = config.maxTokens ??
         (tokens > contextDefaultMaxTok ? tokens : contextDefaultMaxTok);
     final double temp = config.temperature ?? temperature;
+    final int maxKeep = llamaContextSize ~/ 3;
+    final int nKeep = effectiveSystem.isNotEmpty
+        ? (effectiveSystem.length / 4)
+            .round()
+            .clamp(64, maxKeep < 64 ? 64 : maxKeep)
+        : 0;
     yield* llamaService.generateTextEvents(
       prompt: formattedPrompt,
       maxTokens: maxTok,
       temperature: temp,
+      nKeep: nKeep,
+      seqId: 0,
     );
   }
 
@@ -5964,6 +5972,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         hasAttachedImage: hasAttachedImage,
         maxHistoryChars: historyBudget,
         maxToolSchemaChars: schemaBudget,
+        activeModelLabel: activeModelName,
+        isLocalGguf: isLlamaBackend,
       );
       if (myInitToken != _initToken || _disposed) return;
 
@@ -6173,6 +6183,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             ? 1400
             : Prompt.defaultContinuationQuestionChars,
         toolsSummary: toolsSummary,
+        activeModelLabel: activeModelName,
+        isLocalGguf: isLlamaBackend,
       );
       if (myInitToken != _initToken || _disposed) return;
       _lastLlamaSystemInstructions = instruction;

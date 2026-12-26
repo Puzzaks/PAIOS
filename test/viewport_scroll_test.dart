@@ -8,6 +8,7 @@ import 'package:geminilocal/engine.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
+import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/settings/model_aicore.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -424,6 +425,8 @@ void main() {
             ),
           );
 
+          await tester.ensureVisible(find.text('Open Dialog'));
+          await pumpFrames(tester);
           await tester.tap(find.text('Open Dialog'));
           await pumpFrames(tester);
           expect(find.text('English (United States)'), findsOneWidget);
@@ -544,17 +547,18 @@ void main() {
               ],
             };
 
-            await tester.pumpWidget(wrapWithApp(engine, const AiCoreModelSettingsPage()));
+            await tester.pumpWidget(wrapWithApp(engine, const ModelSettings()));
             await pumpFrames(tester);
 
-            // SegmentedButton controls are replaced with the compact selector row
+            // SegmentedButton controls are replaced with the compact selector trigger on Master ModelSettings
             expect(find.byType(SegmentedButton<String>), findsNothing);
-            final selectorTile = find.text(engine.dict.value('model_selector_title'));
-            expect(selectorTile, findsOneWidget);
+            final selectorTrigger =
+                find.text(engine.dict.value('settings_model_switch'));
+            expect(selectorTrigger, findsOneWidget);
 
-            await tester.ensureVisible(selectorTile);
+            await tester.ensureVisible(selectorTrigger);
             await pumpFrames(tester);
-            await tester.tap(selectorTile);
+            await tester.tap(selectorTrigger);
             await pumpFrames(tester);
 
             expect(find.byType(AlertDialog), findsOneWidget);
@@ -787,10 +791,6 @@ void main() {
             find.text(engine.dict.value('download_preview_model')),
             findsOneWidget,
           );
-          expect(
-            find.textContaining('gemini-nano-v4-full'),
-            findsOneWidget,
-          );
 
           // FeatureStatus.DOWNLOADING = 2 -> shows Downloading...
           engine.modelInfo = {
@@ -809,16 +809,23 @@ void main() {
             findsOneWidget,
           );
 
-          // Active-inference lock on ModelSettings selector row
+          // Active-inference lock and active model name on Master ModelSettings
           engine.isLoading = true;
           engine.genericRefresh();
+          await tester.pumpWidget(wrapWithApp(engine, const ModelSettings()));
           await pumpFrames(tester);
           expect(
-            find.textContaining(engine.dict.value('model_selector_locked_generating')),
+            find.textContaining('nano-v4-full'),
             findsOneWidget,
           );
           expect(find.byIcon(Icons.lock_outline_rounded), findsOneWidget);
-          await tester.tap(find.text(engine.dict.value('model_selector_title')));
+          final switchButton = find.widgetWithText(
+            FilledButton,
+            engine.dict.value('settings_model_switch'),
+          );
+          expect(switchButton, findsOneWidget);
+          expect(tester.widget<FilledButton>(switchButton).onPressed, isNull);
+          await tester.tap(switchButton, warnIfMissed: false);
           await pumpFrames(tester);
           expect(find.byType(AlertDialog), findsNothing);
         });
@@ -1402,24 +1409,40 @@ void main() {
           await pumpFrames(tester);
           expect(find.byType(LinearProgressIndicator), findsOneWidget);
           expect(find.textContaining('50.0%'), findsOneWidget);
+          expect(find.textContaining('remaining'), findsOneWidget);
 
-          // Advance to final slide — Get Started must be disabled with helper label
-          for (int i = 3; i < 7; i++) {
-            await tester.tap(find.widgetWithText(FilledButton, nextLabel));
-            await pumpFrames(tester);
-          }
-
-          final getStartedLabel = engine.dict.value('intro_get_started');
-          expect(find.text(getStartedLabel), findsOneWidget);
+          // Slide A-4 gate: Next must be disabled and horizontal forward swipe blocked while downloading
+          final nextBtnAtSlide4 = find.widgetWithText(FilledButton, nextLabel);
+          expect(nextBtnAtSlide4, findsOneWidget);
+          expect(tester.widget<FilledButton>(nextBtnAtSlide4).onPressed, isNull);
+          await tester.tap(nextBtnAtSlide4, warnIfMissed: false);
+          await pumpFrames(tester);
           expect(
-            find.text(engine.dict.value('onboarding_download_required')),
+            find.text(engine.dict.value('intro_prompt_title')),
+            findsNothing,
+          );
+
+          // Forward swipe past Slide A-4 must remain clamped on Slide A-4
+          await tester.drag(find.byType(PageView), const Offset(-260, 0));
+          await pumpFrames(tester);
+          expect(
+            find.text(engine.dict.value('intro_prompt_title')),
+            findsNothing,
+          );
+          expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+          // Swiping back to Slide A-3 must still work, and Next returns to Slide A-4
+          await tester.drag(find.byType(PageView), const Offset(260, 0));
+          await pumpFrames(tester);
+          expect(
+            find.text(engine.dict.value('intro_assistant_title')),
             findsOneWidget,
           );
-          await tester.tap(find.text(getStartedLabel));
+          await tester.tap(find.widgetWithText(FilledButton, nextLabel));
           await pumpFrames(tester);
-          expect(engine.firstLaunch, isTrue);
+          expect(find.byType(LinearProgressIndicator), findsOneWidget);
 
-          // Completing ONLY the single default stable model unlocks Get Started (preview remains downloadable)
+          // Completing ONLY the single default stable model unlocks Next and Get Started (preview remains downloadable)
           engine.isAvailable = true;
           engine.modelInfo = {
             ...engine.modelInfo,
@@ -1456,6 +1479,19 @@ void main() {
             find.text(engine.dict.value('onboarding_download_required')),
             findsNothing,
           );
+          expect(
+            tester.widget<FilledButton>(find.widgetWithText(FilledButton, nextLabel)).onPressed,
+            isNotNull,
+          );
+
+          // Advance through Slides A-5..A-8 to final slide and finish onboarding
+          for (int i = 3; i < 7; i++) {
+            await tester.tap(find.widgetWithText(FilledButton, nextLabel));
+            await pumpFrames(tester);
+          }
+
+          final getStartedLabel = engine.dict.value('intro_get_started');
+          expect(find.text(getStartedLabel), findsOneWidget);
           await tester.tap(find.text(getStartedLabel));
           await pumpFrames(tester);
           expect(engine.firstLaunch, isFalse);

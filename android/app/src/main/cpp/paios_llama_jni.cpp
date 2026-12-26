@@ -9,6 +9,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "llama.h"
@@ -389,13 +390,25 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
         return env->NewStringUTF(errOss.str().c_str());
     }
 
+    const int hwCores = std::max(2, static_cast<int>(std::thread::hardware_concurrency()));
+    const int autoThreads = npuMode ? 1 : std::clamp(hwCores / 2, 2, 6);
+    const uint32_t nCtxTrain = static_cast<uint32_t>(std::max<int32_t>(0, llama_model_n_ctx_train(g_model)));
+    uint32_t requestedCtx = nCtx > 0 ? static_cast<uint32_t>(nCtx) : 4096u;
+    if (nCtxTrain > 0 && requestedCtx > nCtxTrain) {
+        LOGW("Requested n_ctx=%u exceeds model n_ctx_train=%u; clamping to %u", requestedCtx, nCtxTrain, nCtxTrain);
+        requestedCtx = nCtxTrain;
+    }
+
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = nCtx > 0 ? static_cast<uint32_t>(nCtx) : 4096;
+    cparams.n_ctx = requestedCtx;
     cparams.n_batch = gpuMode ? 128 : 512;
     cparams.n_ubatch = gpuMode ? 128 : 512;
-    cparams.n_threads = nThreads > 0 ? nThreads : (npuMode ? 1 : 4);
-    cparams.n_threads_batch = nThreadsBatch > 0 ? nThreadsBatch : 4;
+    cparams.n_seq_max = 2;
+    cparams.n_threads = nThreads > 0 ? std::min(static_cast<int>(nThreads), hwCores) : autoThreads;
+    cparams.n_threads_batch = nThreadsBatch > 0 ? std::min(static_cast<int>(nThreadsBatch), hwCores) : cparams.n_threads;
     cparams.flash_attn_type = npuMode ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    LOGI("Context params: n_ctx=%u (train=%u), n_seq_max=%u, threads=%d/%d (hwCores=%d)",
+         cparams.n_ctx, nCtxTrain, cparams.n_seq_max, cparams.n_threads, cparams.n_threads_batch, hwCores);
     if (kvCacheType == 1) {
         cparams.type_k = GGML_TYPE_Q8_0;
         cparams.type_v = GGML_TYPE_Q8_0;
@@ -446,6 +459,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     oss << "{\"ok\":true"
         << ",\"model_desc\":\"" << json_escape(desc) << "\""
         << ",\"n_ctx\":" << llama_n_ctx(g_ctx)
+        << ",\"n_ctx_train\":" << nCtxTrain
         << ",\"npu_active\":" << (npuMode ? "true" : "false")
         << ",\"gpu_active\":" << (gpuMode ? "true" : "false")
         << ",\"vulkan_available\":" << (vulkanAvailable ? "true" : "false")
@@ -571,7 +585,10 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     jfloat temperature,
     jint topK,
     jint seed,
-    jobject callback
+    jobject callback,
+    jint nKeep,
+    jint seqId,
+    jstring jGrammar
 ) {
     g_cancel.store(false);
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -597,7 +614,9 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         return;
     }
 
+    const llama_seq_id activeSeq = (seqId == 1) ? 1 : 0;
     const std::string prompt = jstring_to_std(env, jPrompt);
+    const std::string grammarStr = jstring_to_std(env, jGrammar);
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
     llama_memory_t mem = llama_get_memory(g_ctx);
 
@@ -629,59 +648,97 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     }
 
     const int nCtx = static_cast<int>(llama_n_ctx(g_ctx));
-    if (nPrompt >= nCtx - 16) {
-        // Keep the newest tokens within context window
-        const int keep = std::max(16, nCtx - 256);
-        promptTokens.erase(promptTokens.begin(), promptTokens.end() - keep);
-        nPrompt = static_cast<int>(promptTokens.size());
-    }
-
-    // KV Prefix Caching: compute longest common prefix with cached tokens
-    int nKeep = 0;
-    const int maxCommon = std::min(static_cast<int>(g_cached_tokens.size()), nPrompt - 1);
-    while (nKeep < maxCommon && g_cached_tokens[static_cast<size_t>(nKeep)] == promptTokens[static_cast<size_t>(nKeep)]) {
-        ++nKeep;
-    }
-
-    if (nKeep > 0) {
-        if (!llama_memory_seq_rm(mem, 0, nKeep, -1)) {
-            // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm; fall back cleanly
-            llama_memory_clear(mem, true);
-            g_cached_tokens.clear();
-            nKeep = 0;
-        } else {
-            g_cached_tokens.resize(static_cast<size_t>(nKeep));
-            LOGI("KV prefix cache hit: reused %d / %d prompt tokens", nKeep, nPrompt);
+    const int pinnedKeep = (activeSeq == 0) ? std::clamp(static_cast<int>(nKeep), 0, nCtx / 2) : 0;
+    if (nPrompt >= nCtx - 32) {
+        const int targetLen = std::max(pinnedKeep + 16, nCtx - 256);
+        if (nPrompt > targetLen) {
+            const int dropCount = nPrompt - targetLen;
+            const int eraseStart = std::min(pinnedKeep, nPrompt);
+            const int eraseEnd = std::min(nPrompt, eraseStart + dropCount);
+            if (eraseEnd > eraseStart) {
+                promptTokens.erase(promptTokens.begin() + eraseStart, promptTokens.begin() + eraseEnd);
+                nPrompt = static_cast<int>(promptTokens.size());
+            }
         }
+    }
+
+    int commonPrefix = 0;
+    if (activeSeq == 1) {
+        // Slot 1 (internal/title inference): never touch seq_id = 0 or g_cached_tokens
+        llama_memory_seq_rm(mem, 1, -1, -1);
     } else {
-        llama_memory_clear(mem, true);
-        g_cached_tokens.clear();
+        // Slot 0 (user chat): KV Prefix Caching against g_cached_tokens
+        const int maxCommon = std::min(static_cast<int>(g_cached_tokens.size()), nPrompt - 1);
+        while (commonPrefix < maxCommon &&
+               g_cached_tokens[static_cast<size_t>(commonPrefix)] == promptTokens[static_cast<size_t>(commonPrefix)]) {
+            ++commonPrefix;
+        }
+
+        if (commonPrefix > 0) {
+            if (!llama_memory_seq_rm(mem, 0, commonPrefix, -1)) {
+                // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm; fall back cleanly
+                llama_memory_clear(mem, true);
+                g_cached_tokens.clear();
+                commonPrefix = 0;
+            } else {
+                g_cached_tokens.resize(static_cast<size_t>(commonPrefix));
+                LOGI("KV prefix cache hit: reused %d / %d prompt tokens", commonPrefix, nPrompt);
+            }
+        } else {
+            llama_memory_seq_rm(mem, 0, -1, -1);
+            g_cached_tokens.clear();
+        }
     }
 
     auto tStart = std::chrono::steady_clock::now();
 
     if (onPrefillMid) {
-        env->CallVoidMethod(callback, onPrefillMid, nKeep, nPrompt);
+        env->CallVoidMethod(callback, onPrefillMid, commonPrefix, nPrompt);
     }
 
-    // Prefill only uncached suffix [nKeep .. nPrompt) in chunks <= n_batch for responsive progress & cancellation
+    // Prefill only uncached suffix [commonPrefix .. nPrompt) in chunks <= n_batch for responsive progress & cancellation
     int chunk = g_gpu_active ? 128 : 256;
     const int nBatch = static_cast<int>(llama_n_batch(g_ctx));
     if (nBatch > 0) {
         chunk = std::min(chunk, nBatch);
     }
-    for (int i = nKeep; i < nPrompt; i += chunk) {
+    chunk = std::max(1, chunk);
+
+    struct BatchGuard {
+        llama_batch batch;
+        explicit BatchGuard(int32_t cap) : batch(llama_batch_init(cap, 0, 1)) {}
+        ~BatchGuard() { llama_batch_free(batch); }
+    };
+    BatchGuard batchGuard(chunk);
+    llama_batch & batch = batchGuard.batch;
+
+    for (int i = commonPrefix; i < nPrompt; i += chunk) {
         if (g_cancel.load()) {
-            g_cached_tokens.clear();
-            llama_memory_clear(mem, true);
+            if (activeSeq == 1) {
+                llama_memory_seq_rm(mem, 1, -1, -1);
+            } else {
+                g_cached_tokens.clear();
+                llama_memory_seq_rm(mem, 0, -1, -1);
+            }
             env->CallVoidMethod(callback, onDoneMid, nPrompt, 0, static_cast<jlong>(0), 0.0);
             return;
         }
         const int cur = std::min(chunk, nPrompt - i);
-        llama_batch batch = llama_batch_get_one(promptTokens.data() + i, cur);
+        batch.n_tokens = cur;
+        for (int k = 0; k < cur; ++k) {
+            batch.token[k] = promptTokens[static_cast<size_t>(i + k)];
+            batch.pos[k] = i + k;
+            batch.n_seq_id[k] = 1;
+            batch.seq_id[k][0] = activeSeq;
+            batch.logits[k] = (i + k == nPrompt - 1) ? 1 : 0;
+        }
         if (llama_decode(g_ctx, batch) != 0) {
-            g_cached_tokens.clear();
-            llama_memory_clear(mem, true);
+            if (activeSeq == 1) {
+                llama_memory_seq_rm(mem, 1, -1, -1);
+            } else {
+                g_cached_tokens.clear();
+                llama_memory_seq_rm(mem, 0, -1, -1);
+            }
             emitError("llama_decode failed during prompt prefill");
             return;
         }
@@ -689,7 +746,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
             env->CallVoidMethod(callback, onPrefillMid, i + cur, nPrompt);
         }
     }
-    g_cached_tokens = promptTokens;
+
+    int nPast = nPrompt;
+    if (activeSeq == 0) {
+        g_cached_tokens = promptTokens;
+    }
 
     auto tPrefillEnd = std::chrono::steady_clock::now();
     const int64_t ttftMs = std::chrono::duration_cast<std::chrono::milliseconds>(tPrefillEnd - tStart).count();
@@ -707,6 +768,15 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(topP > 0.0f ? topP : 0.90f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_min_p(0.05f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature >= 0.0f ? temperature : 0.7f));
+    if (!grammarStr.empty()) {
+        llama_sampler * gSmpl = llama_sampler_init_grammar(vocab, grammarStr.c_str(), "root");
+        if (gSmpl != nullptr) {
+            llama_sampler_chain_add(smpl, gSmpl);
+            LOGI("GBNF grammar sampler attached (%zu bytes)", grammarStr.size());
+        } else {
+            LOGW("Failed to initialize GBNF grammar sampler; proceeding unconstrained");
+        }
+    }
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(effectiveSeed));
 
     static const std::vector<std::string> kStopMarkers = {
@@ -805,10 +875,49 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         }
 
         ++genCount;
-        llama_batch nextBatch = llama_batch_get_one(&tok, 1);
-        if (llama_decode(g_ctx, nextBatch) != 0) {
+
+        if (nPast + 1 >= nCtx) {
+            if (activeSeq == 1) {
+                break;
+            }
+            const int keep = std::clamp(static_cast<int>(nKeep), 0, nCtx / 2);
+            const int nLeft = nPast - keep;
+            const int nDiscard = std::max(1, nLeft / 2);
+            const bool rmOk = (nLeft > 1) && llama_memory_can_shift(mem) &&
+                llama_memory_seq_rm(mem, 0, keep, keep + nDiscard);
+            if (rmOk) {
+                llama_memory_seq_add(mem, 0, keep + nDiscard, -1, -nDiscard);
+                nPast -= nDiscard;
+                if (static_cast<int>(g_cached_tokens.size()) >= keep + nDiscard) {
+                    g_cached_tokens.erase(
+                        g_cached_tokens.begin() + keep,
+                        g_cached_tokens.begin() + keep + nDiscard
+                    );
+                } else {
+                    g_cached_tokens.clear();
+                }
+                LOGI("Context shift (seq 0): kept=%d discarded=%d nPast=%d/%d", keep, nDiscard, nPast, nCtx);
+            } else {
+                LOGW("Context shift unsupported on this model/memory; clearing KV cache");
+                llama_memory_clear(mem, true);
+                g_cached_tokens.clear();
+                nPast = 0;
+            }
+        }
+
+        batch.n_tokens = 1;
+        batch.token[0] = tok;
+        batch.pos[0] = nPast;
+        batch.n_seq_id[0] = 1;
+        batch.seq_id[0][0] = activeSeq;
+        batch.logits[0] = 1;
+        if (llama_decode(g_ctx, batch) != 0) {
             kvDirty = true;
             break;
+        }
+        ++nPast;
+        if (activeSeq == 0) {
+            g_cached_tokens.push_back(tok);
         }
     }
 
@@ -817,9 +926,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         emitBuffer.clear();
     }
 
-    if (kvDirty) {
+    if (activeSeq == 1) {
+        llama_memory_seq_rm(mem, 1, -1, -1);
+    } else if (kvDirty) {
         g_cached_tokens.clear();
-        llama_memory_clear(mem, true);
+        llama_memory_seq_rm(mem, 0, -1, -1);
     }
 
     llama_sampler_free(smpl);
@@ -829,6 +940,72 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     const double tps = decodeSec > 0.001 ? (static_cast<double>(genCount) / decodeSec) : 0.0;
 
     env->CallVoidMethod(callback, onDoneMid, nPrompt, genCount, static_cast<jlong>(ttftMs), tps);
+}
+
+JNIEXPORT jstring JNICALL
+Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeSaveSessionState(
+    JNIEnv * env,
+    jobject /* thiz */,
+    jstring jPath
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ctx) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"No GGUF context is loaded\"}");
+    }
+    const std::string path = jstring_to_std(env, jPath);
+    if (path.empty()) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"Empty session state path\"}");
+    }
+    const size_t written = llama_state_seq_save_file(
+        g_ctx,
+        path.c_str(),
+        0,
+        g_cached_tokens.data(),
+        g_cached_tokens.size()
+    );
+    if (written == 0) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"Failed to save session state\"}");
+    }
+    std::ostringstream oss;
+    oss << "{\"ok\":true,\"bytes\":" << written << ",\"tokens\":" << g_cached_tokens.size() << "}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadSessionState(
+    JNIEnv * env,
+    jobject /* thiz */,
+    jstring jPath
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ctx) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"No GGUF context is loaded\"}");
+    }
+    const std::string path = jstring_to_std(env, jPath);
+    if (path.empty()) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"Empty session state path\"}");
+    }
+    const size_t cap = std::max<size_t>(1, static_cast<size_t>(llama_n_ctx(g_ctx)));
+    std::vector<llama_token> buf(cap);
+    size_t nRead = 0;
+    const size_t bytesRead = llama_state_seq_load_file(
+        g_ctx,
+        path.c_str(),
+        0,
+        buf.data(),
+        buf.size(),
+        &nRead
+    );
+    if (bytesRead == 0) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"Failed to load session state\"}");
+    }
+    if (nRead > buf.size()) {
+        nRead = buf.size();
+    }
+    g_cached_tokens.assign(buf.data(), buf.data() + nRead);
+    std::ostringstream oss;
+    oss << "{\"ok\":true,\"tokens\":" << nRead << ",\"bytes\":" << bytesRead << "}";
+    return env->NewStringUTF(oss.str().c_str());
 }
 
 } // extern "C"

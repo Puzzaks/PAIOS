@@ -427,55 +427,65 @@ class CardContents {
   }) {
     final bool hasSubtitle = subtitle.isNotEmpty;
     final bool hasSubsubtitle = subsubtitle.isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-          horizontal: 20, vertical: 10
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-            overflow: TextOverflow.ellipsis,
+    return Builder(
+      builder: (context) {
+        final ThemeData theme = Theme.of(context);
+        return Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 10,
           ),
-          if (hasSubtitle || hasSubsubtitle)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                if (hasSubtitle)
-                  Flexible(
-                    child: Text(
-                      subtitle,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  )
-                else
-                  const SizedBox.shrink(),
-                if (hasSubtitle && hasSubsubtitle) const SizedBox(width: 8),
-                if (hasSubsubtitle)
-                  Flexible(
-                    child: Text(
-                      subsubtitle,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                title,
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (hasSubtitle || hasSubsubtitle) ...[
+                const SizedBox(height: 2),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: [
+                      if (hasSubtitle)
+                        Text(
+                          subtitle,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      if (hasSubsubtitle)
+                        Text(
+                          subsubtitle,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
                   ),
+                ),
               ],
-            ),
-          Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: !hasSubtitle ? 9 : 5
-            ),
-            child: LinearProgressIndicator(
-              value: (progress == null || progress < 0)
-                  ? null
-                  : progress.clamp(0.0, 1.0),
-              borderRadius: BorderRadius.circular(20),
-            ),
-          )
-        ],
-      ),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  vertical: (!hasSubtitle && !hasSubsubtitle) ? 9 : 5,
+                ),
+                child: LinearProgressIndicator(
+                  value: (progress == null || progress < 0)
+                      ? null
+                      : progress.clamp(0.0, 1.0),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
   static Widget doubleTap({

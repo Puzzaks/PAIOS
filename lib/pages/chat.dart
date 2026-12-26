@@ -313,72 +313,52 @@ class ChatPageState extends State<ChatPage> {
     }
   }
 
-  Widget _buildLlamaPrefillStrip(
-    BuildContext context,
-    PaiosChatController engine,
-    ColorScheme scheme,
-    TextTheme textTheme,
-    bool isCompactHeight,
-  ) {
-    final prefill = _activeLlamaPrefill(engine);
-    if (prefill == null) {
-      return const SizedBox.shrink();
+  String _buildComposerHelperText(PaiosChatController engine) {
+    if ((engine.isLoading || engine.isGenerating) &&
+        (engine.status.startsWith('Routing ') ||
+            engine.status.startsWith('Calling ') ||
+            engine.status.startsWith('Distilling '))) {
+      return engine.status;
     }
-    final double progress = (prefill.processed / prefill.total).clamp(0.0, 1.0);
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        isCompactHeight ? 16 : 20,
-        isCompactHeight ? 4 : 6,
-        isCompactHeight ? 16 : 20,
-        0,
-      ),
-      child: Material(
-        key: const ValueKey<String>('chat_llama_prefill_strip'),
-        color: scheme.secondaryContainer.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.memory_rounded,
-                    size: 15,
-                    color: scheme.onSecondaryContainer,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '${engine.dict.value('gguf_reading_prompt')} ${prefill.processed} / ${prefill.total}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelMedium?.copyWith(
-                        color: scheme.onSecondaryContainer,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  minHeight: 4,
-                  backgroundColor:
-                      scheme.onSecondaryContainer.withValues(alpha: 0.14),
-                  valueColor: AlwaysStoppedAnimation<Color>(scheme.primary),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    if (engine.isLoading && engine.responseText.isEmpty) {
+      final prefill = _activeLlamaPrefill(engine);
+      if (prefill != null) {
+        return '${engine.dict.value('gguf_reading_prompt')} ${prefill.processed} / ${prefill.total}';
+      }
+    }
+    if (engine.isLoading && engine.responseText.isNotEmpty) {
+      final int totalMs = engine.cumulativeGenerationMs +
+          (engine.responseGenerationTimeMs ?? 0);
+      final int totalTokens =
+          engine.cumulativeTokenCount + (engine.responseTokenCount ?? 0);
+      return engine.dict
+          .value("generating_hint")
+          .replaceAll("%seconds%", (totalMs / 1000).toStringAsFixed(2))
+          .replaceAll("%tokens%", totalTokens.toString())
+          .replaceAll(
+            "%tokenspersec%",
+            totalMs > 0
+                ? (totalTokens / (totalMs / 1000)).toStringAsFixed(2)
+                : "0",
+          );
+    }
+    if (engine.responseText.isEmpty) {
+      return engine.dict.value("no_context_yet");
+    }
+    final int totalMs = engine.cumulativeGenerationMs +
+        (engine.responseGenerationTimeMs ?? 0);
+    final int totalTokens =
+        engine.cumulativeTokenCount + (engine.responseTokenCount ?? 0);
+    return engine.dict
+        .value("generated_hint")
+        .replaceAll("%seconds%", (totalMs / 1000).toStringAsFixed(2))
+        .replaceAll("%tokens%", totalTokens.toString())
+        .replaceAll(
+          "%tokenspersec%",
+          totalMs > 0
+              ? (totalTokens / (totalMs / 1000)).toStringAsFixed(2)
+              : "0",
+        );
   }
 
   Widget _buildVoiceStatusPill(
@@ -1379,13 +1359,6 @@ class ChatPageState extends State<ChatPage> {
                               textTheme,
                               isCompactHeight,
                             ),
-                            _buildLlamaPrefillStrip(
-                              context,
-                              engine,
-                              scheme,
-                              textTheme,
-                              isCompactHeight,
-                            ),
                             _buildMcpMentionStrip(
                               context,
                               engine,
@@ -1545,95 +1518,7 @@ class ChatPageState extends State<ChatPage> {
                                           "chat_composer_unavailable_hint")
                                       : engine.dict.value("prompt"),
                                   alignLabelWithHint: true,
-                                  helperText: (engine.isLoading ||
-                                              engine.isGenerating) &&
-                                          (engine.status
-                                                  .startsWith('Routing ') ||
-                                              engine.status
-                                                  .startsWith('Calling ') ||
-                                              engine.status
-                                                  .startsWith('Distilling '))
-                                      ? engine.status
-                                      : engine.isLoading &&
-                                              !(engine.responseText == "")
-                                      ? engine.dict
-                                          .value("generating_hint")
-                                          .replaceAll(
-                                            "%seconds%",
-                                            ((engine.cumulativeGenerationMs +
-                                                        (engine
-                                                                .responseGenerationTimeMs ??
-                                                            0)) /
-                                                    1000)
-                                                .toStringAsFixed(2),
-                                          )
-                                          .replaceAll(
-                                            "%tokens%",
-                                            (engine.cumulativeTokenCount +
-                                                    (engine
-                                                            .responseTokenCount ??
-                                                        0))
-                                                .toString(),
-                                          )
-                                          .replaceAll(
-                                            "%tokenspersec%",
-                                            engine.cumulativeGenerationMs +
-                                                        (engine
-                                                                .responseGenerationTimeMs ??
-                                                            0) >
-                                                    0
-                                                ? ((engine.cumulativeTokenCount +
-                                                            (engine
-                                                                    .responseTokenCount ??
-                                                                0)) /
-                                                        ((engine.cumulativeGenerationMs +
-                                                                (engine
-                                                                        .responseGenerationTimeMs ??
-                                                                    0)) /
-                                                            1000))
-                                                    .toStringAsFixed(2)
-                                                : "0",
-                                          )
-                                      : engine.responseText == ""
-                                          ? engine.dict.value("no_context_yet")
-                                          : engine.dict
-                                              .value("generated_hint")
-                                              .replaceAll(
-                                                "%seconds%",
-                                                ((engine.cumulativeGenerationMs +
-                                                            (engine
-                                                                    .responseGenerationTimeMs ??
-                                                                0)) /
-                                                        1000)
-                                                    .toStringAsFixed(2),
-                                              )
-                                              .replaceAll(
-                                                "%tokens%",
-                                                (engine.cumulativeTokenCount +
-                                                        (engine
-                                                                .responseTokenCount ??
-                                                            0))
-                                                    .toString(),
-                                              )
-                                              .replaceAll(
-                                                "%tokenspersec%",
-                                                engine.cumulativeGenerationMs +
-                                                            (engine
-                                                                    .responseGenerationTimeMs ??
-                                                                0) >
-                                                        0
-                                                    ? ((engine.cumulativeTokenCount +
-                                                                (engine
-                                                                        .responseTokenCount ??
-                                                                    0)) /
-                                                            ((engine.cumulativeGenerationMs +
-                                                                    (engine
-                                                                            .responseGenerationTimeMs ??
-                                                                        0)) /
-                                                                1000))
-                                                        .toStringAsFixed(2)
-                                                    : "0",
-                                              ),
+                                  helperText: _buildComposerHelperText(engine),
                                 ),
                                 maxLines: 3,
                                 minLines: 1,

@@ -246,6 +246,12 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
             !isDownloadingKernels &&
             !LlamaLocalService.curatedPresets
                 .any((CuratedGgufPreset p) => p.id == llama.activeDownloadId);
+        final int rawCores = llama.deviceInfo?.cpuCores ?? 0;
+        final int maxCores = (rawCores > 0 ? rawCores : 8).clamp(2, 16);
+        final List<int> threadOptions = <int>[
+          0,
+          for (int t = 2; t <= maxCores; t += 2) t,
+        ];
 
         return Scaffold(
           appBar: AppBar(
@@ -783,8 +789,7 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                         Wrap(
                           spacing: 8,
                           runSpacing: 6,
-                          children:
-                              const <int>[0, 2, 4, 6, 8].map((int threads) {
+                          children: threadOptions.map((int threads) {
                             final bool selected =
                                 engine.llamaThreads == threads;
                             final String label = threads == 0
@@ -994,6 +999,7 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                         final RamFitLevel ramFit = llama.evaluateRamFit(
                           preset.approxBytes,
                           nCtx: engine.llamaContextSize,
+                          kvCacheType: engine.llamaKvCacheType,
                         );
 
                         return Padding(

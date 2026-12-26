@@ -71,6 +71,13 @@ object PaiosLlamaBridge {
         temperature: Float,
         topK: Int,
         seed: Int,
-        callback: Any
+        callback: Any,
+        nKeep: Int,
+        seqId: Int,
+        grammar: String
     )
+
+    external fun nativeSaveSessionState(path: String): String
+
+    external fun nativeLoadSessionState(path: String): String
 }

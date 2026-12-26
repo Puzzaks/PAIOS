@@ -69,6 +69,7 @@ class PaiosLlamaPlugin :
         private const val STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
         private const val MAX_REDIRECTS = 8
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
+        private const val MAX_SESSION_STATE_FILES = 3
         private val GGUF_MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46) // "GGUF"
     }
 
@@ -80,6 +81,7 @@ class PaiosLlamaPlugin :
     private lateinit var modelsDir: File
     private lateinit var kernelsDir: File
     private lateinit var packCacheDir: File
+    private lateinit var stateCacheDir: File
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var nativeExecutor: ExecutorService = newNativeExecutor()
@@ -97,6 +99,9 @@ class PaiosLlamaPlugin :
 
     @Volatile
     private var loadedModelDesc: String? = null
+
+    @Volatile
+    private var loadedNCtxTrain: Int = 0
 
     @Volatile
     private var npuActive: Boolean = false
@@ -139,6 +144,7 @@ class PaiosLlamaPlugin :
         modelsDir = File(appContext.filesDir, "gguf_models")
         kernelsDir = File(appContext.filesDir, "npu_kernels/g6")
         packCacheDir = File(appContext.cacheDir, "g6npu")
+        stateCacheDir = File(appContext.cacheDir, "llama_state")
 
         if (nativeExecutor.isShutdown) {
             nativeExecutor = newNativeExecutor()
@@ -244,7 +250,7 @@ class PaiosLlamaPlugin :
                 }
                 val nCtx = call.argument<Number>("nCtx")?.toInt() ?: 4096
                 val nThreads = call.argument<Number>("nThreads")?.toInt() ?: 0
-                val nThreadsBatch = call.argument<Number>("nThreadsBatch")?.toInt() ?: 4
+                val nThreadsBatch = call.argument<Number>("nThreadsBatch")?.toInt() ?: 0
                 val useNpu = call.argument<Boolean>("useNpu") ?: false
                 val useGpu = call.argument<Boolean>("useGpu") ?: false
                 val kvCacheType = call.argument<Number>("kvCacheType")?.toInt() ?: 0
@@ -302,6 +308,30 @@ class PaiosLlamaPlugin :
 
             "clearTempMediaCache" -> handleClearTempMediaCache(result)
 
+            "saveSessionState" -> {
+                val sessionId = call.argument<String>("sessionId")
+                    ?: call.argument<String>("chatId")
+                    ?: call.argument<String>("key")
+                if (sessionId.isNullOrBlank()) {
+                    result.error("BAD_ARGS", "sessionId is required", null)
+                    return
+                }
+                handleSaveSessionState(sessionId, result)
+            }
+
+            "loadSessionState" -> {
+                val sessionId = call.argument<String>("sessionId")
+                    ?: call.argument<String>("chatId")
+                    ?: call.argument<String>("key")
+                if (sessionId.isNullOrBlank()) {
+                    result.error("BAD_ARGS", "sessionId is required", null)
+                    return
+                }
+                handleLoadSessionState(sessionId, result)
+            }
+
+            "clearSessionStateCache" -> handleClearSessionStateCache(result)
+
             "setServerKeepAlive" -> {
                 val enabled = call.argument<Boolean>("enabled") ?: false
                 PaiosBackgroundService.setServerActive(appContext, enabled)
@@ -341,6 +371,9 @@ class PaiosLlamaPlugin :
         val temperature = (args?.get("temperature") as? Number)?.toFloat() ?: 0.7f
         val topK = (args?.get("topK") as? Number)?.toInt() ?: 40
         val seed = (args?.get("seed") as? Number)?.toInt() ?: -1
+        val nKeep = (args?.get("nKeep") as? Number)?.toInt() ?: 0
+        val seqId = (args?.get("seqId") as? Number)?.toInt() ?: 0
+        val grammar = args?.get("grammar") as? String ?: ""
 
         val cancelled = AtomicBoolean(false)
         currentStreamCancelled?.set(true)
@@ -453,7 +486,10 @@ class PaiosLlamaPlugin :
                     temperature = temperature,
                     topK = topK,
                     seed = seed,
-                    callback = callback
+                    callback = callback,
+                    nKeep = nKeep,
+                    seqId = seqId,
+                    grammar = grammar
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "Error during nativeGenerateStream", t)
@@ -563,6 +599,8 @@ class PaiosLlamaPlugin :
             "loadError" to PaiosLlamaBridge.loadError,
             "loadedModelPath" to loadedModelPath,
             "loadedModelDesc" to loadedModelDesc,
+            "nCtxTrain" to loadedNCtxTrain,
+            "cpuCores" to Runtime.getRuntime().availableProcessors(),
             "npuActive" to npuActive,
             "gpuActive" to gpuActive,
             "vulkanAvailable" to vulkanAvailable,
@@ -670,6 +708,7 @@ class PaiosLlamaPlugin :
                 // Clear cached model state before C++ calls unload_locked() so Dart never sees stale state on failure
                 loadedModelPath = null
                 loadedModelDesc = null
+                loadedNCtxTrain = 0
                 npuActive = false
                 gpuActive = false
 
@@ -687,6 +726,7 @@ class PaiosLlamaPlugin :
                 if (json.optBoolean("ok", false)) {
                     loadedModelPath = modelPath
                     loadedModelDesc = json.optString("model_desc", "")
+                    loadedNCtxTrain = json.optInt("n_ctx_train", 0)
                     npuActive = json.optBoolean("npu_active", false)
                     gpuActive = json.optBoolean("gpu_active", false)
                     if (json.has("vulkan_available")) {
@@ -696,6 +736,7 @@ class PaiosLlamaPlugin :
                 } else {
                     loadedModelPath = null
                     loadedModelDesc = null
+                    loadedNCtxTrain = 0
                     npuActive = false
                     gpuActive = false
                 }
@@ -703,10 +744,14 @@ class PaiosLlamaPlugin :
                 if (json.has("vulkan_available")) {
                     map["vulkanAvailable"] = json.optBoolean("vulkan_available", false)
                 }
+                if (json.has("n_ctx_train")) {
+                    map["nCtxTrain"] = json.optInt("n_ctx_train", 0)
+                }
                 mainHandler.post { result.success(map) }
             } catch (t: Throwable) {
                 loadedModelPath = null
                 loadedModelDesc = null
+                loadedNCtxTrain = 0
                 npuActive = false
                 gpuActive = false
                 Log.e(TAG, "loadModel failed", t)
@@ -728,6 +773,7 @@ class PaiosLlamaPlugin :
                 }
                 loadedModelPath = null
                 loadedModelDesc = null
+                loadedNCtxTrain = 0
                 npuActive = false
                 gpuActive = false
                 mainHandler.post { result.success(true) }
@@ -829,6 +875,7 @@ class PaiosLlamaPlugin :
                         }
                         loadedModelPath = null
                         loadedModelDesc = null
+                        loadedNCtxTrain = 0
                         npuActive = false
                         gpuActive = false
                     }
@@ -1006,11 +1053,153 @@ class PaiosLlamaPlugin :
                         }
                     }
                 }
+                if (stateCacheDir.exists()) {
+                    stateCacheDir.listFiles()?.forEach { child ->
+                        if (child.isFile) {
+                            val size = child.length()
+                            if (child.delete()) {
+                                freedBytes += size
+                            }
+                        } else if (child.isDirectory) {
+                            val (dirBytes, _) = dirSizeAndCount(child)
+                            if (child.deleteRecursively()) {
+                                freedBytes += dirBytes
+                            }
+                        }
+                    }
+                }
                 mainHandler.post { result.success(freedBytes) }
             } catch (e: Exception) {
                 Log.e(TAG, "clearTempMediaCache failed", e)
                 mainHandler.post {
                     result.error("CLEAR_TEMP_CACHE_ERROR", e.message ?: e.javaClass.simpleName, null)
+                }
+            }
+        }
+    }
+
+    // ── Serialized KV / Recurrent Session State Cache (#113) ──────────────────
+
+    private fun resolveSessionStateFile(sessionId: String): File {
+        val cleaned = sessionId
+            .trim()
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trimStart('.')
+        val base = if (cleaned.isBlank()) "default" else cleaned
+        val fileName = if (base.endsWith(".state", ignoreCase = true)) base else "$base.state"
+        return File(stateCacheDir, fileName)
+    }
+
+    private fun pruneSessionStateCacheLru() {
+        runCatching {
+            if (!stateCacheDir.exists()) return
+            val files = stateCacheDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".state", ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() }
+                ?: return
+            if (files.size > MAX_SESSION_STATE_FILES) {
+                files.drop(MAX_SESSION_STATE_FILES).forEach { oldFile ->
+                    oldFile.delete()
+                }
+            }
+        }
+    }
+
+    private fun handleSaveSessionState(sessionId: String, result: MethodChannel.Result) {
+        if (!PaiosLlamaBridge.isLibraryLoaded) {
+            result.success(
+                mapOf(
+                    "ok" to false,
+                    "error" to (PaiosLlamaBridge.loadError ?: "Native library libpaios_llama.so is not loaded")
+                )
+            )
+            return
+        }
+
+        nativeExecutor.execute {
+            try {
+                stateCacheDir.mkdirs()
+                val targetFile = resolveSessionStateFile(sessionId)
+                val raw = PaiosLlamaBridge.nativeSaveSessionState(targetFile.absolutePath)
+                val json = JSONObject(raw)
+                val map = LinkedHashMap(jsonObjectToMap(json))
+                if (json.optBoolean("ok", false)) {
+                    targetFile.setLastModified(System.currentTimeMillis())
+                    pruneSessionStateCacheLru()
+                    map["path"] = targetFile.absolutePath
+                } else if (targetFile.exists() && targetFile.length() == 0L) {
+                    targetFile.delete()
+                }
+                mainHandler.post { result.success(map) }
+            } catch (t: Throwable) {
+                Log.e(TAG, "saveSessionState failed", t)
+                mainHandler.post {
+                    result.error("SAVE_STATE_ERROR", t.message ?: t.javaClass.simpleName, null)
+                }
+            }
+        }
+    }
+
+    private fun handleLoadSessionState(sessionId: String, result: MethodChannel.Result) {
+        if (!PaiosLlamaBridge.isLibraryLoaded) {
+            result.success(
+                mapOf(
+                    "ok" to false,
+                    "error" to (PaiosLlamaBridge.loadError ?: "Native library libpaios_llama.so is not loaded")
+                )
+            )
+            return
+        }
+
+        nativeExecutor.execute {
+            try {
+                val targetFile = resolveSessionStateFile(sessionId)
+                if (!targetFile.exists() || !targetFile.isFile) {
+                    mainHandler.post {
+                        result.success(mapOf("ok" to false, "error" to "Session state file not found"))
+                    }
+                    return@execute
+                }
+                val raw = PaiosLlamaBridge.nativeLoadSessionState(targetFile.absolutePath)
+                val json = JSONObject(raw)
+                val map = LinkedHashMap(jsonObjectToMap(json))
+                if (json.optBoolean("ok", false)) {
+                    targetFile.setLastModified(System.currentTimeMillis())
+                }
+                mainHandler.post { result.success(map) }
+            } catch (t: Throwable) {
+                Log.e(TAG, "loadSessionState failed", t)
+                mainHandler.post {
+                    result.error("LOAD_STATE_ERROR", t.message ?: t.javaClass.simpleName, null)
+                }
+            }
+        }
+    }
+
+    private fun handleClearSessionStateCache(result: MethodChannel.Result) {
+        pluginScope.launch {
+            try {
+                var freedBytes = 0L
+                if (stateCacheDir.exists()) {
+                    stateCacheDir.listFiles()?.forEach { child ->
+                        if (child.isFile) {
+                            val size = child.length()
+                            if (child.delete()) {
+                                freedBytes += size
+                            }
+                        } else if (child.isDirectory) {
+                            val (dirBytes, _) = dirSizeAndCount(child)
+                            if (child.deleteRecursively()) {
+                                freedBytes += dirBytes
+                            }
+                        }
+                    }
+                }
+                mainHandler.post { result.success(freedBytes) }
+            } catch (e: Exception) {
+                Log.e(TAG, "clearSessionStateCache failed", e)
+                mainHandler.post {
+                    result.error("CLEAR_STATE_CACHE_ERROR", e.message ?: e.javaClass.simpleName, null)
                 }
             }
         }

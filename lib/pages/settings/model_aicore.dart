@@ -7,7 +7,6 @@ import 'package:provider/provider.dart';
 
 import '../../engine.dart';
 import '../support/elements.dart';
-import '../support/model_selector_dialog.dart';
 
 class AiCoreModelSettingsPage extends StatelessWidget {
   const AiCoreModelSettingsPage({super.key});
@@ -284,28 +283,6 @@ class AiCoreModelSettingsPage extends StatelessWidget {
                 engine.modelFeatureStatus == '1' ||
                 statusCodeStr == '1' ||
                 isDownloading;
-
-        PaiosModelVariant? activeVariant;
-        for (final variant in engine.selectorModelVariants) {
-          if (variant.isActive) {
-            activeVariant = variant;
-            break;
-          }
-        }
-        if (activeVariant == null) {
-          for (final variant in engine.modelVariants) {
-            if (variant.isActive) {
-              activeVariant = variant;
-              break;
-            }
-          }
-        }
-        final String? variantInternalName =
-            activeVariant?.internalModelName.trim();
-        final String activeSelectorName =
-            (variantInternalName != null && variantInternalName.isNotEmpty)
-                ? variantInternalName
-                : "$activeStageText • $activePrefText";
 
         final bool isDemoInfo = engine.isDemoMode &&
             (engine.modelInfo.isEmpty ||
@@ -643,33 +620,6 @@ class AiCoreModelSettingsPage extends StatelessWidget {
                         ],
                       ],
                     ),
-                  ),
-                  CardContents.tap(
-                    title: engine.dict.value("model_selector_title"),
-                    subtitle: engine.isLoading
-                        ? "$activeSelectorName\n${engine.dict.value("model_selector_locked_generating")}"
-                        : activeSelectorName,
-                    trailing: engine.isSwitchingModelConfig
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : engine.isLoading
-                            ? Icon(
-                                Icons.lock_outline_rounded,
-                                color: colorScheme.onSurfaceVariant,
-                              )
-                            : Icon(
-                                Icons.chevron_right_rounded,
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                    action: (engine.isSwitchingModelConfig || engine.isLoading)
-                        ? () {}
-                        : () {
-                            HapticFeedback.lightImpact();
-                            showModelSelectorDialog(context, engine);
-                          },
                   ),
                   if (_isAndroid) ...[
                     CardContents.tapIcon(

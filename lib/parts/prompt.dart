@@ -281,8 +281,40 @@ class Prompt{
     return "\n - ${line["user"]} ($timeStr) : ${line["message"]}$attachmentSuffix";
   }
 
-  String _resolveSystemInstructions(String userprompt, Map modelInfo) {
-    final resolved = _replacePlaceholders(userprompt, modelInfo, appInfo, ghUrl);
+  static String _applyLocalGgufIdentity(
+    String text,
+    String activeModelLabel,
+  ) {
+    final label = activeModelLabel.trim();
+    if (label.isEmpty) return text;
+    final identity = '$label (running locally on-device via llama.cpp)';
+    return text
+        .replaceAll(
+          RegExp(r"Google'?s?\s+Gemini\s+Nano", caseSensitive: false),
+          identity,
+        )
+        .replaceAll(
+          RegExp(r"Google'?s?\s+AI\s*Core(?:\s+service)?", caseSensitive: false),
+          identity,
+        )
+        .replaceAll(
+          RegExp(r'\bGemini\s+Nano\b(?!\s+docs\b)', caseSensitive: false),
+          identity,
+        );
+  }
+
+  String _resolveSystemInstructions(
+    String userprompt,
+    Map modelInfo, {
+    String? activeModelLabel,
+    bool isLocalGguf = false,
+  }) {
+    var resolved = _replacePlaceholders(userprompt, modelInfo, appInfo, ghUrl);
+    if (isLocalGguf &&
+        activeModelLabel != null &&
+        activeModelLabel.trim().isNotEmpty) {
+      resolved = _applyLocalGgufIdentity(resolved, activeModelLabel);
+    }
     return "## [SYSTEM INSTRUCTIONS]\n$resolved";
   }
 
@@ -375,6 +407,8 @@ class Prompt{
     int? maxHistoryChars,
     int? maxToolSchemaChars,
     bool compactHistoryTools = true,
+    String? activeModelLabel,
+    bool isLocalGguf = false,
   }) async {
     // Used only for title generation — skip everything
     if (ignoreContext) return "";
@@ -447,7 +481,12 @@ class Prompt{
     }
 
     // ── 1. System instructions block ─────────────────────────────────────────
-    String output = _resolveSystemInstructions(userprompt, modelInfo);
+    String output = _resolveSystemInstructions(
+      userprompt,
+      modelInfo,
+      activeModelLabel: activeModelLabel,
+      isLocalGguf: isLocalGguf,
+    );
 
     // ── 2. Optional contextual data ──────────────────────────────────────────
     output += _buildContextualData(
@@ -609,13 +648,23 @@ class Prompt{
     int maxPersonaChars = defaultContinuationPersonaChars,
     int maxQuestionChars = defaultContinuationQuestionChars,
     String? toolsSummary,
+    String? activeModelLabel,
+    bool isLocalGguf = false,
   }) async {
-    final resolvedPersona = _replacePlaceholders(
+    var resolvedPersona = _replacePlaceholders(
       userprompt,
       modelInfo,
       appInfo,
       ghUrl,
     );
+    if (isLocalGguf &&
+        activeModelLabel != null &&
+        activeModelLabel.trim().isNotEmpty) {
+      resolvedPersona = _applyLocalGgufIdentity(
+        resolvedPersona,
+        activeModelLabel,
+      );
+    }
     final boundedPersona = _isDefaultPaiosSelfIntroPersona(resolvedPersona)
         ? ""
         : boundHeadAtBoundary(

@@ -32,6 +32,8 @@ class LlamaDeviceInfo {
   final int thermalStatus;
   final bool gpuActive;
   final bool vulkanAvailable;
+  final int cpuCores;
+  final int nCtxTrain;
 
   const LlamaDeviceInfo({
     required this.abi,
@@ -57,6 +59,8 @@ class LlamaDeviceInfo {
     this.thermalStatus = 0,
     this.gpuActive = false,
     this.vulkanAvailable = false,
+    this.cpuCores = 8,
+    this.nCtxTrain = 0,
   });
 
   static String? _nonEmptyString(dynamic value) {
@@ -108,6 +112,8 @@ class LlamaDeviceInfo {
       thermalStatus: _asInt(map['thermalStatus']),
       gpuActive: _asBool(map['gpuActive']),
       vulkanAvailable: _asBool(map['vulkanAvailable']),
+      cpuCores: _asInt(map['cpuCores']) > 0 ? _asInt(map['cpuCores']) : 8,
+      nCtxTrain: _asInt(map['nCtxTrain']),
     );
   }
 }
@@ -407,14 +413,29 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
-  RamFitLevel evaluateRamFit(int modelBytes, {int nCtx = 4096}) {
+  RamFitLevel evaluateRamFit(
+    int modelBytes, {
+    int nCtx = 4096,
+    String kvCacheType = 'f16',
+  }) {
     if (_deviceInfo == null ||
         _deviceInfo!.totalRamBytes <= 0 ||
         modelBytes <= 0) {
       return RamFitLevel.unknown;
     }
-    final int footprint = modelBytes + (nCtx * 64 * 1024);
-    final int usable = (_deviceInfo!.totalRamBytes * 0.55).round();
+    if (_deviceInfo!.lowMemory) {
+      return RamFitLevel.mayOom;
+    }
+    final String normalizedKv = kvCacheType.trim().toLowerCase();
+    final double kvMult = normalizedKv == 'q4_0'
+        ? 0.30
+        : (normalizedKv == 'q8_0' ? 0.55 : 1.0);
+    final int kvBytes = (nCtx * 64 * 1024 * kvMult).round();
+    final int footprint = modelBytes + kvBytes;
+    final int totalUsable = (_deviceInfo!.totalRamBytes * 0.55).round();
+    final int availRam = _deviceInfo!.availRamBytes;
+    final int availUsable = availRam > 0 ? (availRam * 0.85).round() : totalUsable;
+    final int usable = totalUsable < availUsable ? totalUsable : availUsable;
     if (footprint <= usable * 0.75) {
       return RamFitLevel.fits;
     }
@@ -632,6 +653,7 @@ class LlamaLocalService extends ChangeNotifier {
           'modelPath': path,
           'nCtx': nCtx,
           'nThreads': effectiveThreads,
+          'nThreadsBatch': effectiveThreads,
           'useNpu': effectiveUseNpu,
           'useGpu': useGpu,
           'kvCacheType': kvTypeInt,
@@ -765,11 +787,54 @@ class LlamaLocalService extends ChangeNotifier {
     return _fallbackFormatChat(messages);
   }
 
+  Future<bool> saveSessionState(String chatId) async {
+    if (!_isAndroidPlatform || !isModelLoaded || chatId.trim().isEmpty) {
+      return false;
+    }
+    try {
+      final res = await _methodChannel.invokeMethod<dynamic>(
+        'saveSessionState',
+        <String, dynamic>{'chatId': chatId.trim()},
+      );
+      return res == true || (res is Map && res['ok'] == true);
+    } on MissingPluginException {
+      return false;
+    } on UnsupportedError {
+      return false;
+    } catch (e) {
+      _log('warning', 'GGUF: saveSessionState failed: $e');
+      return false;
+    }
+  }
+
+  Future<bool> loadSessionState(String chatId) async {
+    if (!_isAndroidPlatform || !isModelLoaded || chatId.trim().isEmpty) {
+      return false;
+    }
+    try {
+      final res = await _methodChannel.invokeMethod<dynamic>(
+        'loadSessionState',
+        <String, dynamic>{'chatId': chatId.trim()},
+      );
+      return res == true || (res is Map && res['ok'] == true);
+    } on MissingPluginException {
+      return false;
+    } on UnsupportedError {
+      return false;
+    } catch (e) {
+      _log('warning', 'GGUF: loadSessionState failed: $e');
+      return false;
+    }
+  }
+
   Stream<AiEvent> generateTextEvents({
     required String prompt,
     int maxTokens = 1024,
     double temperature = 0.7,
     int topK = 40,
+    int nKeep = 0,
+    int seqId = 0,
+    String grammar = '',
   }) async* {
     if (!_isAndroidPlatform) {
       const err = 'Local GGUF inference is only available on Android.';
@@ -780,16 +845,21 @@ class LlamaLocalService extends ChangeNotifier {
       );
       return;
     }
-    _resetPrefillProgress();
-    _lastDoneTtftMs = null;
-    _lastDoneTps = null;
-    _lastDoneGenTimeMs = null;
-    _lastDoneTokenCount = null;
+    if (seqId == 0) {
+      _resetPrefillProgress();
+      _lastDoneTtftMs = null;
+      _lastDoneTps = null;
+      _lastDoneGenTimeMs = null;
+      _lastDoneTokenCount = null;
+    }
     final arguments = <String, dynamic>{
       'prompt': prompt,
       'maxTokens': maxTokens,
       'temperature': temperature,
       'topK': topK,
+      'nKeep': nKeep,
+      'seqId': seqId,
+      'grammar': grammar,
     };
     try {
       await for (final dynamic event
@@ -819,10 +889,12 @@ class LlamaLocalService extends ChangeNotifier {
                 (ttftMs > 0 && genTimeMs > ttftMs) ? (genTimeMs - ttftMs) : genTimeMs;
             final double tpsVal = nativeTps ??
                 (decodeMs > 0 ? (tokenCount * 1000.0 / decodeMs) : 0.0);
-            _lastDoneTtftMs = ttftMs > 0 ? ttftMs : null;
-            _lastDoneTps = tpsVal > 0 ? tpsVal : null;
-            _lastDoneGenTimeMs = genTimeMs > 0 ? genTimeMs : null;
-            _lastDoneTokenCount = tokenCount > 0 ? tokenCount : null;
+            if (seqId == 0) {
+              _lastDoneTtftMs = ttftMs > 0 ? ttftMs : null;
+              _lastDoneTps = tpsVal > 0 ? tpsVal : null;
+              _lastDoneGenTimeMs = genTimeMs > 0 ? genTimeMs : null;
+              _lastDoneTokenCount = tokenCount > 0 ? tokenCount : null;
+            }
             final tps = tpsVal.toStringAsFixed(1);
             _log(
               'info',
@@ -869,6 +941,7 @@ class LlamaLocalService extends ChangeNotifier {
       prompt: formattedPrompt,
       maxTokens: maxTokens,
       temperature: temperature,
+      seqId: 1,
     ).listen(
       (AiEvent event) {
         if (event.status == AiEventStatus.streaming) {

@@ -222,7 +222,10 @@ class IntroPageState extends State<IntroPage> {
     } catch (_) {}
   }
 
-  void _nextPage(int totalSlides) {
+  static const int _branchAModelSlideIndex = 3;
+
+  void _nextPage(int totalSlides, {bool blockForward = false}) {
+    if (blockForward) return;
     if (_currentPage < totalSlides - 1) {
       _pageController.nextPage(
         duration: const Duration(milliseconds: 380),
@@ -451,6 +454,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       final isLastSlide = totalSlides == 0 || safeCurrentPage >= totalSlides - 1;
       final bool requiresModelDownload =
           isSupported && !engine.hasAnyAvailableModel;
+      final bool isBlockedAtModelSlide =
+          requiresModelDownload && safeCurrentPage >= _branchAModelSlideIndex;
 
       return Scaffold(
         body: SafeArea(
@@ -461,11 +466,29 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 child: PaiosMotionBlur(
                   child: PageView(
                     controller: _pageController,
-                    physics: const ClampingScrollPhysics(),
-                    onPageChanged: (i) => setState(
-                      () => _currentPage =
-                          totalSlides > 0 ? i.clamp(0, totalSlides - 1) : 0,
-                    ),
+                    physics: requiresModelDownload
+                        ? const _ForwardGatedPageScrollPhysics(
+                            maxPage: _branchAModelSlideIndex,
+                          )
+                        : null,
+                    onPageChanged: (i) {
+                      final int clamped =
+                          totalSlides > 0 ? i.clamp(0, totalSlides - 1) : 0;
+                      if (requiresModelDownload &&
+                          clamped > _branchAModelSlideIndex) {
+                        setState(() => _currentPage = _branchAModelSlideIndex);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted || !_pageController.hasClients) return;
+                          _pageController.animateToPage(
+                            _branchAModelSlideIndex,
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                          );
+                        });
+                        return;
+                      }
+                      setState(() => _currentPage = clamped);
+                    },
                     children: slides,
                   ),
                 ),
@@ -595,7 +618,12 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                       Flexible(
                         child: !isLastSlide
                             ? FilledButton(
-                                onPressed: () => _nextPage(totalSlides),
+                                onPressed: isBlockedAtModelSlide
+                                    ? null
+                                    : () => _nextPage(
+                                          totalSlides,
+                                          blockForward: isBlockedAtModelSlide,
+                                        ),
                                 child: Text(
                                   engine.dict.value("intro_next"),
                                   overflow: TextOverflow.ellipsis,
@@ -1694,5 +1722,37 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
         ),
       ),
     );
+  }
+}
+
+class _ForwardGatedPageScrollPhysics extends ClampingScrollPhysics {
+  final int? maxPage;
+
+  const _ForwardGatedPageScrollPhysics({
+    this.maxPage,
+    super.parent,
+  });
+
+  @override
+  _ForwardGatedPageScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return _ForwardGatedPageScrollPhysics(
+      maxPage: maxPage,
+      parent: buildParent(ancestor),
+    );
+  }
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    final int? limit = maxPage;
+    if (limit != null && position.viewportDimension > 0) {
+      final double maxAllowed = limit * position.viewportDimension;
+      if (maxAllowed <= position.pixels && position.pixels < value) {
+        return value - position.pixels;
+      }
+      if (position.pixels < maxAllowed && maxAllowed < value) {
+        return value - maxAllowed;
+      }
+    }
+    return super.applyBoundaryConditions(position, value);
   }
 }

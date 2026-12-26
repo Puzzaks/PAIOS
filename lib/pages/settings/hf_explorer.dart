@@ -437,6 +437,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     final RamFitLevel ramFit = llama.evaluateRamFit(
       file.sizeBytes,
       nCtx: engine.llamaContextSize,
+      kvCacheType: engine.llamaKvCacheType,
     );
 
     return Padding(
@@ -602,6 +603,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                   llama.evaluateRamFit(
                     f.sizeBytes,
                     nCtx: engine.llamaContextSize,
+                    kvCacheType: engine.llamaKvCacheType,
                   ) !=
                   RamFitLevel.mayOom,
             )
