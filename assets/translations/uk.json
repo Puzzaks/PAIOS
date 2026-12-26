@@ -811,5 +811,8 @@
     "gguf_download_eta": "Залишилось ~{eta}",
     "settings_verbose_debug_title": "Детальне налагодження та монітор просідань кадрів",
     "settings_verbose_debug_desc": "Записувати просідання кадрів інтерфейсу (>16,7 мс / >50 мс) і детальну діагностику інференсу в Журнали та Android logcat (нульове навантаження, коли вимкнено).",
-    "settings_frame_jank_summary": "Кадри: {total} • Просідання: {jank} • Серйозні: {severe} • Найгірший: {worst}мс"
+    "settings_frame_jank_summary": "Кадри: {total} • Просідання: {jank} • Серйозні: {severe} • Найгірший: {worst}мс",
+    "settings_motion_blur_title": "Розмиття в русі під час прокручування",
+    "settings_motion_blur_desc": "Застосовувати легке спрямоване розмиття під час прокручування списків і чатів",
+    "settings_motion_blur_intensity": "Інтенсивність розмиття: {percent}%"
 }

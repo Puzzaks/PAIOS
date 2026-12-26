@@ -6,12 +6,9 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:m3x/m3x.dart' show M3x;
 import 'settings/doc_explorer.dart';
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
 import 'package:m3x_ui/m3x_ui.dart'
-    show
-        ChoiceCard,
-        M3xAdaptiveContentFrame,
-        M3xAdaptiveSplitHero,
-        MotionBlurContainer;
+    show ChoiceCard, M3xAdaptiveContentFrame, M3xAdaptiveSplitHero;
 import '../engine.dart';
 import '../storage/intro_slide_repository.dart';
 import 'github_explorer_page.dart';
@@ -390,7 +387,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
             children: [
               // Top PageView
               Expanded(
-                child: MotionBlurContainer(
+                child: PaiosMotionBlur(
                   child: PageView(
                     controller: _pageController,
                     physics: const ClampingScrollPhysics(),

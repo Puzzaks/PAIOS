@@ -5,8 +5,8 @@ import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
-import 'package:m3x_ui/m3x_ui.dart'
-    show M3xAdaptiveMasterDetail, MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveMasterDetail;
 import 'support/elements.dart';
 
 class ChatsPage extends StatefulWidget {
@@ -590,7 +590,7 @@ class ChatsPageState extends State<ChatsPage> {
             bottom: false,
             right: !isSplit,
             sliver: SliverToBoxAdapter(
-              child: MotionBlurContainer(
+              child: PaiosMotionBlur(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [

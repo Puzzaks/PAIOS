@@ -7,8 +7,8 @@ import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
 import 'package:geminilocal/services/chat_bubble_service.dart';
 import 'package:geminilocal/services/cloud_handoff_service.dart';
 import 'package:geminilocal/services/web_image_picker.dart';
-import 'package:m3x_ui/m3x_ui.dart'
-    show M3xAdaptiveContentFrame, MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'support/elements.dart';
 
 class ChatPage extends StatefulWidget {
@@ -784,7 +784,7 @@ class ChatPageState extends State<ChatPage> {
                               height: double.infinity,
                               child: Stack(
                                 children: [
-                                  MotionBlurContainer(
+                                  PaiosMotionBlur(
                                     child: SingleChildScrollView(
                                       controller: engine.scroller,
                                       scrollDirection: Axis.vertical,

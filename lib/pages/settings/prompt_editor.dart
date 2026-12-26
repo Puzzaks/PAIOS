@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:m3x_ui/m3x_ui.dart' show MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
 import '../../services/toast_service.dart';
@@ -208,7 +208,7 @@ class PromptEditorPageState extends State<PromptEditorPage> {
                   body: CustomScrollView(
                     slivers: <Widget>[
                       SliverToBoxAdapter(
-                        child: MotionBlurContainer(
+                        child: PaiosMotionBlur(
                           child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [

@@ -811,5 +811,8 @@
     "gguf_download_eta": "剩余约 {eta}",
     "settings_verbose_debug_title": "详细调试与帧卡顿监控",
     "settings_verbose_debug_desc": "将界面掉帧（>16.7ms / >50ms）与详细推理诊断记录至日志与 Android logcat（关闭时零额外开销）。",
-    "settings_frame_jank_summary": "帧数：{total} • 卡顿：{jank} • 严重：{severe} • 最差：{worst}ms"
+    "settings_frame_jank_summary": "帧数：{total} • 卡顿：{jank} • 严重：{severe} • 最差：{worst}ms",
+    "settings_motion_blur_title": "滚动动态模糊",
+    "settings_motion_blur_desc": "滚动列表和聊天时应用细微的方向性模糊",
+    "settings_motion_blur_intensity": "模糊强度：{percent}%"
 }

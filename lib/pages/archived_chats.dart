@@ -2,8 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:m3x_ui/m3x_ui.dart'
-    show M3xAdaptiveContentFrame, MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import '../engine.dart';
 import '../services/toast_service.dart';
 import 'chat.dart';
@@ -311,7 +311,7 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
                   pinned: true,
                 ),
                 SliverToBoxAdapter(
-                  child: MotionBlurContainer(
+                  child: PaiosMotionBlur(
                     child: M3xAdaptiveContentFrame(
                       maxWidth: 820,
                       child: Column(

@@ -252,6 +252,14 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     );
     notifyListeners();
   }
+
+  bool get motionBlurEnabled => config.motionBlurEnabled;
+  double get motionBlurIntensity => config.motionBlurIntensity;
+  Future<void> setMotionBlurEnabled(bool value) =>
+      config.setMotionBlurEnabled(value);
+  Future<void> setMotionBlurIntensity(double value) =>
+      config.setMotionBlurIntensity(value);
+
   String _lastLlamaSystemInstructions = '';
   static const MethodChannel _localAiChannel = MethodChannel('flutter_local_ai');
   final toolRegistry = M3xToolRegistry();

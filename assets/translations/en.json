@@ -811,5 +811,8 @@
     "gguf_download_eta": "~{eta} left",
     "settings_verbose_debug_title": "Verbose Debug & Frame Jank Monitor",
     "settings_verbose_debug_desc": "Log UI frame drops (>16.7ms / >50ms) and verbose inference diagnostics to Logs & Android logcat (zero overhead when off).",
-    "settings_frame_jank_summary": "Frames: {total} • Jank: {jank} • Severe: {severe} • Worst: {worst}ms"
+    "settings_frame_jank_summary": "Frames: {total} • Jank: {jank} • Severe: {severe} • Worst: {worst}ms",
+    "settings_motion_blur_title": "Motion Blur on Scroll",
+    "settings_motion_blur_desc": "Apply subtle directional blur while scrolling lists and chats",
+    "settings_motion_blur_intensity": "Blur intensity: {percent}%"
 }

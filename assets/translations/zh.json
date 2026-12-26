@@ -811,5 +811,8 @@
     "gguf_download_eta": "剩餘約 {eta}",
     "settings_verbose_debug_title": "詳細除錯與影格卡頓監控",
     "settings_verbose_debug_desc": "將介面掉幀（>16.7ms / >50ms）與詳細推論診斷記錄至日誌與 Android logcat（關閉時零額外負擔）。",
-    "settings_frame_jank_summary": "影格：{total} • 卡頓：{jank} • 嚴重：{severe} • 最差：{worst}ms"
+    "settings_frame_jank_summary": "影格：{total} • 卡頓：{jank} • 嚴重：{severe} • 最差：{worst}ms",
+    "settings_motion_blur_title": "捲動動態模糊",
+    "settings_motion_blur_desc": "捲動清單與聊天時套用細微的方向性模糊",
+    "settings_motion_blur_intensity": "模糊強度：{percent}%"
 }

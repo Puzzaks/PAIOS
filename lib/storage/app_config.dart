@@ -31,6 +31,8 @@ class AppConfig {
   bool _autoSyncOnlineResources = false;
   bool _allowCloudBackup = false;
   bool _verboseDebugLogging = false;
+  bool _motionBlurEnabled = true;
+  double _motionBlurIntensity = 1.0;
   String inferenceBackend = 'aicore';
   String llamaModelPath = '';
   bool llamaUseNpu = true;
@@ -50,6 +52,10 @@ class AppConfig {
   bool get allowCloudBackup => _allowCloudBackup;
 
   bool get verboseDebugLogging => _verboseDebugLogging;
+
+  bool get motionBlurEnabled => _motionBlurEnabled;
+
+  double get motionBlurIntensity => _motionBlurIntensity;
 
   Future<void> setAutoSyncOnlineResources(bool value) async {
     _autoSyncOnlineResources = value;
@@ -73,6 +79,23 @@ class AppConfig {
     _verboseDebugLogging = value;
     if (Hive.isBoxOpen('paios_storage')) {
       await Hive.box('paios_storage').put('verboseDebugLogging', value);
+    }
+    notifyEngine();
+  }
+
+  Future<void> setMotionBlurEnabled(bool value) async {
+    _motionBlurEnabled = value;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('motionBlurEnabled', value);
+    }
+    notifyEngine();
+  }
+
+  Future<void> setMotionBlurIntensity(double value) async {
+    final clamped = value.clamp(0.25, 2.0).toDouble();
+    _motionBlurIntensity = clamped;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('motionBlurIntensity', clamped);
     }
     notifyEngine();
   }
@@ -144,6 +167,11 @@ class AppConfig {
     await box.put("autoSyncOnlineResources", _autoSyncOnlineResources);
     await box.put("allowCloudBackup", _allowCloudBackup);
     await box.put("verboseDebugLogging", _verboseDebugLogging);
+    await box.put("motionBlurEnabled", _motionBlurEnabled);
+    await box.put(
+      "motionBlurIntensity",
+      _motionBlurIntensity.clamp(0.25, 2.0).toDouble(),
+    );
     await box.put("inferenceBackend", normalizeInferenceBackend(inferenceBackend));
     await box.put("llamaModelPath", llamaModelPath);
     await box.put("llamaUseNpu", llamaUseNpu);
@@ -305,6 +333,15 @@ class AppConfig {
         (box?.get("allowCloudBackup", defaultValue: false) ?? false) == true;
     _verboseDebugLogging =
         (box?.get('verboseDebugLogging', defaultValue: false) ?? false) == true;
+    _motionBlurEnabled =
+        (box?.get('motionBlurEnabled', defaultValue: true) ?? true) == true;
+    final rawMotionBlurIntensity =
+        box?.get('motionBlurIntensity', defaultValue: 1.0);
+    final parsedMotionBlurIntensity = rawMotionBlurIntensity is num
+        ? rawMotionBlurIntensity.toDouble()
+        : double.tryParse(rawMotionBlurIntensity?.toString() ?? '') ?? 1.0;
+    _motionBlurIntensity =
+        parsedMotionBlurIntensity.clamp(0.25, 2.0).toDouble();
     inferenceBackend = normalizeInferenceBackend(
       box?.get("inferenceBackend", defaultValue: "aicore") ?? "aicore",
     );

@@ -811,5 +811,8 @@
     "gguf_download_eta": "~{eta} kaldı",
     "settings_verbose_debug_title": "Ayrıntılı Hata Ayıklama ve Kare Takılma İzleyici",
     "settings_verbose_debug_desc": "Arayüz kare düşüşlerini (>16,7ms / >50ms) ve ayrıntılı çıkarım tanılamalarını Günlükler ve Android logcat'e kaydeder (kapalıyken ek yük yoktur).",
-    "settings_frame_jank_summary": "Kare: {total} • Takılma: {jank} • Ciddi: {severe} • En kötü: {worst}ms"
+    "settings_frame_jank_summary": "Kare: {total} • Takılma: {jank} • Ciddi: {severe} • En kötü: {worst}ms",
+    "settings_motion_blur_title": "Kaydırmada Hareket Bulanıklığı",
+    "settings_motion_blur_desc": "Listeleri ve sohbetleri kaydırırken hafif yönlü bulanıklık uygula",
+    "settings_motion_blur_intensity": "Bulanıklık yoğunluğu: %{percent}"
 }
