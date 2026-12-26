@@ -7,8 +7,8 @@ body:
     id: version
     attributes:
       label: PAIOS Version & Channel
-      description: Found in Settings → About (e.g., 1.10.3-GitHub, 1.10.3-PlayStore, 1.10.3-FDroid)
-      placeholder: "1.10.3-PlayStore"
+      description: Found in Settings → About (e.g., 1.11.0-GitHub, 1.11.0-PlayStore, 1.11.0-Telegram, 1.11.0-FDroid)
+      placeholder: "1.11.0-PlayStore"
     validations:
       required: true
   - type: input
@@ -16,6 +16,19 @@ body:
     attributes:
       label: Device & Android Version
       placeholder: "Pixel 9 Pro / Android 16 (API 36)"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Active Inference Backend
+      description: Select the backend that was active when the issue occurred.
+      options:
+        - "Google AICore (Gemini Nano)"
+        - "Local GGUF (llama.cpp - CPU)"
+        - "Local GGUF (llama.cpp - Vulkan GPU)"
+        - "Local GGUF (llama.cpp - Tensor G6 NPU)"
+        - "Local AI Server / Web UI"
     validations:
       required: true
   - type: textarea

@@ -6,5 +6,5 @@
 - [ ] `flutter analyze --no-fatal-infos` passes with 0 errors and 0 warnings.
 - [ ] `flutter test` passes locally.
 - [ ] `./gradlew :app:testDebugUnitTest -PnoFirebase=true` passes (if Kotlin/Gradle files changed).
-- [ ] `CHANGELOG.md` and relevant user-facing docs (`README.md`, `docs/FAQ.md`, `SECURITY.md`, `CONTRIBUTING.md`) updated if behavior changed.
+- [ ] `CHANGELOG.md` updated, and relevant user-facing docs (`README.md`, `SECURITY.md`, `CONTRIBUTING.md`, and [GitHub Wiki](https://github.com/Puzzaks/PAIOS/wiki) for major/public releases) updated if behavior changed.
 - [ ] No secrets, keystores, or `google-services.json` included.
