@@ -505,7 +505,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         : static_cast<uint32_t>(
               std::chrono::high_resolution_clock::now().time_since_epoch().count()
           );
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, 1.10f, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.10f, 0.0f, 0.0f));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK > 0 ? topK : 40));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(topP > 0.0f ? topP : 0.90f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_min_p(0.05f, 1));
