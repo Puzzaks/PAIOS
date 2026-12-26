@@ -444,7 +444,14 @@ Future<void> showModelSelectorDialog(
                                       m.path;
                               final bool isThisLoading =
                                   liveEngine.llamaService.isLoadingModel &&
-                                      liveEngine.llamaModelPath == m.path;
+                                      (liveEngine.llamaService
+                                              .loadingModelPath ==
+                                          m.path ||
+                                          (liveEngine.llamaService
+                                                  .loadingModelPath ==
+                                              null &&
+                                              liveEngine.llamaModelPath ==
+                                                  m.path));
                               final String statusText = isThisLoaded
                                   ? liveEngine.dict.value('gguf_loaded')
                                   : isThisLoading

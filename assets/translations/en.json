@@ -725,6 +725,8 @@
     "gguf_device_cpu_mode": "ARM64 CPU Mode",
     "gguf_npu_toggle": "Tensor G6 NPU Acceleration",
     "gguf_npu_toggle_desc": "Offload GGUF inference to Tensor G6 NPU when kernels are installed",
+    "gguf_gpu_toggle": "Vulkan GPU Acceleration (Experimental)",
+    "gguf_gpu_toggle_desc": "Offload layers to the GPU via Vulkan. Can speed up Adreno GPUs, but may slow down or freeze Mali GPUs (Pixel) — keep off for fast ARM64 CPU mode.",
     "gguf_context_size": "Context Window",
     "gguf_kernels_title": "Tensor G6 NPU Kernels",
     "gguf_kernels_installed": "Installed on device",

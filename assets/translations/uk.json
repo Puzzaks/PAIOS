@@ -725,6 +725,8 @@
     "gguf_device_cpu_mode": "Режим ARM64 CPU",
     "gguf_npu_toggle": "Прискорення Tensor G6 NPU",
     "gguf_npu_toggle_desc": "Переносити інференс GGUF на Tensor G6 NPU, коли встановлено ядра",
+    "gguf_gpu_toggle": "Прискорення Vulkan GPU (експериментально)",
+    "gguf_gpu_toggle_desc": "Переносити шари на GPU через Vulkan. Може прискорити Adreno GPU, але на Mali GPU (Pixel) здатне гальмувати систему — тримайте вимкненим для швидкого ARM64 CPU.",
     "gguf_context_size": "Вікно контексту",
     "gguf_kernels_title": "Ядра Tensor G6 NPU",
     "gguf_kernels_installed": "Встановлено на пристрої",

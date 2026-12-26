@@ -597,8 +597,20 @@ class ChatPageState extends State<ChatPage> {
                 availableVal?.toString().toLowerCase() == "false" ||
                 statusCodeVal == 0 ||
                 statusCodeVal?.toString() == "0");
-        final bool aiCoreUnavailable =
-            !engine.isAiCoreAvailable || modelReportedUnavailable;
+        final bool isLlamaActive = () {
+          if (kIsWeb) return false;
+          try {
+            final dynamic dyn = engine;
+            if (dyn.isLlamaBackend == true) {
+              final dynamic llama = dyn.llamaService;
+              return llama.isModelLoaded == true ||
+                  llama.isLoadingModel == true;
+            }
+          } catch (_) {}
+          return false;
+        }();
+        final bool aiCoreUnavailable = !engine.isAiCoreAvailable ||
+            (!isLlamaActive && modelReportedUnavailable);
         final bool showStatusBanner = aiCoreUnavailable || engine.isError;
         final String currentChatTitle = () {
           final raw = engine.chats[engine.currentChat]?["name"]?.toString();

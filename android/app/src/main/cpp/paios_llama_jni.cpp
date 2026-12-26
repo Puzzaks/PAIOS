@@ -166,14 +166,17 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeInitBackend(
     }
 
     g_npu_active = g_npu_requested && has_g6npu_backend();
+    const bool vulkanAvailable = has_vulkan_backend();
     const std::string backends = list_backends();
-    LOGI("Backend initialized: npu_requested=%d npu_active=%d backends=%s",
-         g_npu_requested ? 1 : 0, g_npu_active ? 1 : 0, backends.c_str());
+    LOGI("Backend initialized: npu_requested=%d npu_active=%d vulkan_available=%d backends=%s",
+         g_npu_requested ? 1 : 0, g_npu_active ? 1 : 0, vulkanAvailable ? 1 : 0, backends.c_str());
 
     std::ostringstream oss;
     oss << "{\"ok\":true"
         << ",\"npu_requested\":" << (g_npu_requested ? "true" : "false")
         << ",\"npu_active\":" << (g_npu_active ? "true" : "false")
+        << ",\"gpu_active\":" << (g_gpu_active ? "true" : "false")
+        << ",\"vulkan_available\":" << (vulkanAvailable ? "true" : "false")
         << ",\"backends\":\"" << json_escape(backends) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
 }
@@ -186,7 +189,8 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     jint nCtx,
     jint nThreads,
     jint nThreadsBatch,
-    jboolean useNpu
+    jboolean useNpu,
+    jboolean useGpu
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const std::string modelPath = jstring_to_std(env, jModelPath);
@@ -206,13 +210,15 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     unload_locked();
 
     llama_model_params mparams = llama_model_default_params();
+    const bool vulkanAvailable = has_vulkan_backend();
     const bool npuMode = (useNpu == JNI_TRUE) && has_g6npu_backend();
-    const bool gpuMode = !npuMode && has_vulkan_backend();
+    const bool gpuMode = !npuMode && (useGpu == JNI_TRUE) && vulkanAvailable;
     mparams.n_gpu_layers = (npuMode || gpuMode) ? 999 : 0;
     mparams.use_extra_bufts = !npuMode;
 
-    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d)",
-         modelPath.c_str(), nCtx, nThreads, nThreadsBatch, npuMode ? 1 : 0, gpuMode ? 1 : 0);
+    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d, vulkan_avail=%d)",
+         modelPath.c_str(), nCtx, nThreads, nThreadsBatch,
+         npuMode ? 1 : 0, gpuMode ? 1 : 0, vulkanAvailable ? 1 : 0);
 
     g_model = llama_model_load_from_file(modelPath.c_str(), mparams);
     if (!g_model) {
@@ -222,11 +228,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = nCtx > 0 ? static_cast<uint32_t>(nCtx) : 4096;
-    cparams.n_batch = 512;
-    cparams.n_ubatch = 512;
+    cparams.n_batch = gpuMode ? 128 : 512;
+    cparams.n_ubatch = gpuMode ? 128 : 512;
     cparams.n_threads = nThreads > 0 ? nThreads : (npuMode ? 1 : 4);
     cparams.n_threads_batch = nThreadsBatch > 0 ? nThreadsBatch : 4;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
 
     g_ctx = llama_init_from_model(g_model, cparams);
     if (!g_ctx) {
@@ -249,6 +255,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
         << ",\"n_ctx\":" << llama_n_ctx(g_ctx)
         << ",\"npu_active\":" << (npuMode ? "true" : "false")
         << ",\"gpu_active\":" << (gpuMode ? "true" : "false")
+        << ",\"vulkan_available\":" << (vulkanAvailable ? "true" : "false")
         << ",\"backends\":\"" << json_escape(list_backends()) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
 }
@@ -300,12 +307,60 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeFormatChat(
     const char * tmpl = llama_model_chat_template(g_model, nullptr);
     int32_t needed = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), true, nullptr, 0);
     if (needed <= 0) {
-        // Fallback ChatML formatting
+        char archBuf[128] = {0};
+        llama_model_meta_val_str(g_model, "general.architecture", archBuf, sizeof(archBuf));
+        const std::string arch(archBuf);
         std::ostringstream oss;
-        for (jsize i = 0; i < count; ++i) {
-            oss << "<|im_start|>" << roles[i] << "\n" << contents[i] << "<|im_end|>\n";
+
+        if (arch == "gemma" || arch == "gemma2" || arch == "gemma3") {
+            std::string systemText;
+            for (jsize i = 0; i < count; ++i) {
+                if (roles[i] == "system") {
+                    if (!systemText.empty()) systemText += "\n\n";
+                    systemText += contents[i];
+                }
+            }
+            bool systemFolded = false;
+            for (jsize i = 0; i < count; ++i) {
+                if (roles[i] == "system") continue;
+                const bool isAssistant = (roles[i] == "assistant" || roles[i] == "model");
+                const char * mappedRole = isAssistant ? "model" : "user";
+                oss << "<start_of_turn>" << mappedRole << "\n";
+                if (!isAssistant && !systemFolded && !systemText.empty()) {
+                    oss << systemText << "\n\n";
+                    systemFolded = true;
+                }
+                oss << contents[i] << "<end_of_turn>\n";
+            }
+            if (!systemFolded && !systemText.empty()) {
+                oss << "<start_of_turn>user\n" << systemText << "<end_of_turn>\n";
+            }
+            oss << "<start_of_turn>model\n";
+        } else if (arch == "llama") {
+            oss << "<|begin_of_text|>";
+            for (jsize i = 0; i < count; ++i) {
+                oss << "<|start_of_header_id|>" << roles[i] << "<|end_of_header_id|>\n\n"
+                    << contents[i] << "<|eot_id|>";
+            }
+            oss << "<|start_of_header_id|>assistant<|end_of_header_id|>\n\n";
+        } else if (arch.rfind("rwkv", 0) == 0) {
+            for (jsize i = 0; i < count; ++i) {
+                if (roles[i] == "system") {
+                    oss << "System: " << contents[i] << "\n\n";
+                } else if (roles[i] == "assistant") {
+                    oss << "Assistant: " << contents[i] << "\n\n";
+                } else {
+                    oss << "User: " << contents[i] << "\n\n";
+                }
+            }
+            oss << "Assistant:";
+        } else {
+            // Default ChatML formatting
+            for (jsize i = 0; i < count; ++i) {
+                oss << "<|im_start|>" << roles[i] << "\n" << contents[i] << "<|im_end|>\n";
+            }
+            oss << "<|im_start|>assistant\n";
         }
-        oss << "<|im_start|>assistant\n";
         return env->NewStringUTF(oss.str().c_str());
     }
     std::vector<char> buf(static_cast<size_t>(needed) + 16, 0);
@@ -372,6 +427,14 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     }
     promptTokens.resize(static_cast<size_t>(nPrompt));
 
+    // Double-BOS guard: strip duplicate leading BOS if chat template already included one
+    const llama_token bos = llama_vocab_bos(vocab);
+    if (bos != LLAMA_TOKEN_NULL && promptTokens.size() >= 2 &&
+        promptTokens[0] == bos && promptTokens[1] == bos) {
+        promptTokens.erase(promptTokens.begin());
+        nPrompt = static_cast<int>(promptTokens.size());
+    }
+
     const int nCtx = static_cast<int>(llama_n_ctx(g_ctx));
     if (nPrompt >= nCtx - 16) {
         // Keep the newest tokens within context window
@@ -408,8 +471,8 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         env->CallVoidMethod(callback, onPrefillMid, nKeep, nPrompt);
     }
 
-    // Prefill only uncached suffix [nKeep .. nPrompt) in chunks of 256 for responsive progress & cancellation
-    const int chunk = 256;
+    // Prefill only uncached suffix [nKeep .. nPrompt) in chunks <= n_batch for responsive progress & cancellation
+    const int chunk = g_gpu_active ? 128 : 256;
     for (int i = nKeep; i < nPrompt; i += chunk) {
         if (g_cancel.load()) {
             g_cached_tokens.clear();
@@ -436,29 +499,55 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
 
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
-    if (topK > 0) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK));
-    }
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
-    if (temperature <= 0.01f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
-    } else {
-        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
-        llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed >= 0 ? static_cast<uint32_t>(seed) : LLAMA_DEFAULT_SEED));
-    }
+    const float topP = 0.90f;
+    const uint32_t effectiveSeed = seed >= 0
+        ? static_cast<uint32_t>(seed)
+        : static_cast<uint32_t>(
+              std::chrono::high_resolution_clock::now().time_since_epoch().count()
+          );
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, 1.10f, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK > 0 ? topK : 40));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(topP > 0.0f ? topP : 0.90f, 1));
+    llama_sampler_chain_add(smpl, llama_sampler_init_min_p(0.05f, 1));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature >= 0.0f ? temperature : 0.7f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_dist(effectiveSeed));
+
+    static const std::vector<std::string> kStopMarkers = {
+        "<|im_end|>",
+        "<end_of_turn>",
+        "<|eot_id|>",
+        "<|endoftext|>",
+        "</s>",
+        "\nUser:"
+    };
+
+    auto emitTokenChunk = [&](const std::string & s) {
+        if (s.empty()) return;
+        jstring js = env->NewStringUTF(s.c_str());
+        if (js) {
+            env->CallVoidMethod(callback, onTokenMid, js);
+            env->DeleteLocalRef(js);
+        }
+    };
 
     const int limit = maxTokens > 0 ? maxTokens : 512;
     int genCount = 0;
     std::string utf8Pending;
+    std::string emitBuffer;
+    bool stoppedByMarker = false;
+    bool kvDirty = false;
 
     for (int step = 0; step < limit; ++step) {
-        if (g_cancel.load()) break;
+        if (g_cancel.load()) {
+            kvDirty = true;
+            break;
+        }
 
         llama_token tok = llama_sampler_sample(smpl, g_ctx, -1);
         if (llama_vocab_is_eog(vocab, tok)) break;
 
         char piece[256];
-        int n = llama_token_to_piece(vocab, tok, piece, sizeof(piece), 0, true);
+        int n = llama_token_to_piece(vocab, tok, piece, sizeof(piece), 0, false);
         if (n > 0) {
             utf8Pending.append(piece, static_cast<size_t>(n));
             // Emit only valid UTF-8 prefix so JNI NewStringUTF never aborts on split multibyte chars
@@ -481,12 +570,39 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
                 break;
             }
             if (validLen > 0) {
-                std::string chunkStr = utf8Pending.substr(0, validLen);
+                emitBuffer.append(utf8Pending, 0, validLen);
                 utf8Pending.erase(0, validLen);
-                jstring js = env->NewStringUTF(chunkStr.c_str());
-                if (js) {
-                    env->CallVoidMethod(callback, onTokenMid, js);
-                    env->DeleteLocalRef(js);
+
+                // Check for stop markers in the accumulated emit buffer
+                size_t earliestStop = std::string::npos;
+                for (const auto & marker : kStopMarkers) {
+                    const size_t pos = emitBuffer.find(marker);
+                    if (pos != std::string::npos && pos < earliestStop) {
+                        earliestStop = pos;
+                    }
+                }
+                if (earliestStop != std::string::npos) {
+                    emitTokenChunk(emitBuffer.substr(0, earliestStop));
+                    emitBuffer.clear();
+                    stoppedByMarker = true;
+                    break;
+                }
+
+                // Hold back only a trailing suffix that could be the start of a stop marker
+                size_t holdLen = 0;
+                for (const auto & marker : kStopMarkers) {
+                    const size_t maxCheck = std::min(emitBuffer.size(), marker.size() - 1);
+                    for (size_t k = maxCheck; k > holdLen; --k) {
+                        if (emitBuffer.compare(emitBuffer.size() - k, k, marker, 0, k) == 0) {
+                            holdLen = k;
+                            break;
+                        }
+                    }
+                }
+                const size_t safeLen = emitBuffer.size() - holdLen;
+                if (safeLen > 0) {
+                    emitTokenChunk(emitBuffer.substr(0, safeLen));
+                    emitBuffer.erase(0, safeLen);
                 }
             }
         }
@@ -494,8 +610,19 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         ++genCount;
         llama_batch nextBatch = llama_batch_get_one(&tok, 1);
         if (llama_decode(g_ctx, nextBatch) != 0) {
+            kvDirty = true;
             break;
         }
+    }
+
+    if (!stoppedByMarker && !g_cancel.load() && !emitBuffer.empty()) {
+        emitTokenChunk(emitBuffer);
+        emitBuffer.clear();
+    }
+
+    if (kvDirty) {
+        g_cached_tokens.clear();
+        llama_memory_clear(mem, true);
     }
 
     llama_sampler_free(smpl);

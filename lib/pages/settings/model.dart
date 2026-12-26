@@ -776,6 +776,21 @@ class ModelSettingsState extends State<ModelSettings> {
             ),
           ),
         ],
+        if (engine.llamaService.hasVulkanBackend &&
+            (!isG6 || !engine.llamaUseNpu))
+          CardContents.turn(
+            title: engine.dict.value("gguf_gpu_toggle"),
+            subtitle: engine.dict.value("gguf_gpu_toggle_desc"),
+            action: () {
+              HapticFeedback.selectionClick();
+              engine.setLlamaUseGpu(!engine.llamaUseGpu);
+            },
+            switcher: (value) {
+              HapticFeedback.selectionClick();
+              engine.setLlamaUseGpu(value);
+            },
+            value: engine.llamaUseGpu,
+          ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           child: Column(

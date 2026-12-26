@@ -725,6 +725,8 @@
     "gguf_device_cpu_mode": "ARM64 CPU 模式",
     "gguf_npu_toggle": "Tensor G6 NPU 加速",
     "gguf_npu_toggle_desc": "安装内核文件后，将 GGUF 推理卸载至 Tensor G6 NPU",
+    "gguf_gpu_toggle": "Vulkan GPU 加速（实验性）",
+    "gguf_gpu_toggle_desc": "通过 Vulkan 将模型层卸载到 GPU。可加速 Adreno GPU，但在 Mali GPU（Pixel）上可能变慢或卡顿——保持关闭以使用高速 ARM64 CPU 模式。",
     "gguf_context_size": "上下文窗口",
     "gguf_kernels_title": "Tensor G6 NPU 内核文件",
     "gguf_kernels_installed": "已安装于设备",

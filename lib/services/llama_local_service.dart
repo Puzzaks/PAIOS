@@ -31,6 +31,7 @@ class LlamaDeviceInfo {
   final int totalStorageBytes;
   final int thermalStatus;
   final bool gpuActive;
+  final bool vulkanAvailable;
 
   const LlamaDeviceInfo({
     required this.abi,
@@ -55,6 +56,7 @@ class LlamaDeviceInfo {
     this.totalStorageBytes = 0,
     this.thermalStatus = 0,
     this.gpuActive = false,
+    this.vulkanAvailable = false,
   });
 
   static String? _nonEmptyString(dynamic value) {
@@ -105,6 +107,7 @@ class LlamaDeviceInfo {
       totalStorageBytes: _asInt(map['totalStorageBytes']),
       thermalStatus: _asInt(map['thermalStatus']),
       gpuActive: _asBool(map['gpuActive']),
+      vulkanAvailable: _asBool(map['vulkanAvailable']),
     );
   }
 }
@@ -259,6 +262,7 @@ class LlamaLocalService extends ChangeNotifier {
   LlamaDeviceInfo? _deviceInfo;
   List<LocalGgufModel> _localModels = const [];
   bool _isLoadingModel = false;
+  String? _loadingModelPath;
   String? _lastError;
   bool _isDownloading = false;
   String? _activeDownloadId;
@@ -290,6 +294,10 @@ class LlamaLocalService extends ChangeNotifier {
       _deviceInfo?.loadedModelPath != null &&
       _deviceInfo!.loadedModelPath!.isNotEmpty;
   bool get isLoadingModel => _isLoadingModel;
+  String? get loadingModelPath => _loadingModelPath;
+  bool get hasVulkanBackend =>
+      (_deviceInfo?.backends.toLowerCase().contains('vulkan') ?? false) ||
+      (_deviceInfo?.vulkanAvailable ?? false);
   String? get loadedModelPath => _deviceInfo?.loadedModelPath;
 
   String? get loadedModelName {
@@ -473,6 +481,7 @@ class LlamaLocalService extends ChangeNotifier {
     String path, {
     int nCtx = 4096,
     bool useNpu = true,
+    bool useGpu = false,
   }) async {
     if (!_isAndroidPlatform) {
       _lastError = 'Local GGUF inference is only available on Android.';
@@ -484,6 +493,7 @@ class LlamaLocalService extends ChangeNotifier {
       await refreshStatus();
     }
     _isLoadingModel = true;
+    _loadingModelPath = path;
     _lastError = null;
     _safeNotifyListeners();
 
@@ -491,7 +501,10 @@ class LlamaLocalService extends ChangeNotifier {
         (_deviceInfo?.isTensorG6 ?? false) &&
         (_deviceInfo?.kernelsInstalled ?? false);
     final String name = path.replaceAll('\\', '/').split('/').last;
-    _log('info', 'GGUF: Loading $name (ctx=$nCtx, npu=$effectiveUseNpu)');
+    _log(
+      'info',
+      'GGUF: Loading $name (ctx=$nCtx, npu=$effectiveUseNpu, gpu=$useGpu)',
+    );
     bool ok = false;
     try {
       final res = await _methodChannel.invokeMethod<dynamic>(
@@ -500,6 +513,7 @@ class LlamaLocalService extends ChangeNotifier {
           'modelPath': path,
           'nCtx': nCtx,
           'useNpu': effectiveUseNpu,
+          'useGpu': useGpu,
         },
       );
       if (res is bool) {
@@ -523,7 +537,7 @@ class LlamaLocalService extends ChangeNotifier {
       if (ok) {
         _log(
           'info',
-          'GGUF: Loaded $name (backends=${_deviceInfo?.backends ?? ''}, npu=${_deviceInfo?.npuActive ?? false})',
+          'GGUF: Loaded $name (backends=${_deviceInfo?.backends ?? ''}, npu=${_deviceInfo?.npuActive ?? false}, gpu=${_deviceInfo?.gpuActive ?? false})',
         );
       } else {
         _log('error', 'GGUF: Load failed: $_lastError');
@@ -544,6 +558,7 @@ class LlamaLocalService extends ChangeNotifier {
       return false;
     } finally {
       _isLoadingModel = false;
+      _loadingModelPath = null;
       _safeNotifyListeners();
     }
   }

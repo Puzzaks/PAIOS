@@ -725,6 +725,8 @@
     "gguf_device_cpu_mode": "ARM64-CPU-Modus",
     "gguf_npu_toggle": "Tensor G6 NPU-Beschleunigung",
     "gguf_npu_toggle_desc": "GGUF-Inferenz auf die Tensor G6 NPU auslagern, wenn Kernel installiert sind",
+    "gguf_gpu_toggle": "Vulkan-GPU-Beschleunigung (Experimentell)",
+    "gguf_gpu_toggle_desc": "Schichten per Vulkan auf die GPU auslagern. Kann Adreno-GPUs beschleunigen, aber Mali-GPUs (Pixel) ausbremsen oder einfrieren — für schnellen ARM64-CPU-Modus deaktiviert lassen.",
     "gguf_context_size": "Kontextfenster",
     "gguf_kernels_title": "Tensor G6 NPU-Kernel",
     "gguf_kernels_installed": "Auf dem Gerät installiert",

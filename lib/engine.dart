@@ -900,6 +900,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           llamaModelPath,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu,
         );
       }
       if (myGenId != _streamGenerationId || _disposed) {
@@ -1102,6 +1103,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   bool get isLlamaBackend => config.inferenceBackend == 'llama_cpp';
   String get llamaModelPath => config.llamaModelPath;
   bool get llamaUseNpu => config.llamaUseNpu;
+  bool get llamaUseGpu => config.llamaUseGpu;
   int get llamaContextSize => config.llamaContextSize;
 
   Future<void> setInferenceBackend(String backend) async {
@@ -1115,6 +1117,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           llamaModelPath,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu,
         );
       }
       if (llamaService.isModelLoaded) {
@@ -1141,6 +1144,24 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: llamaContextSize,
           useNpu: value,
+          useGpu: llamaUseGpu,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> setLlamaUseGpu(bool value) async {
+    config.llamaUseGpu = value;
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: value,
         );
       }
     }
@@ -1157,6 +1178,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           path,
           nCtx: config.llamaContextSize,
           useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu,
         );
       }
     }
@@ -1164,23 +1186,36 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   }
 
   Future<bool> loadLlamaModel(String path) async {
-    final ok = await llamaService.loadModel(
-      path,
-      nCtx: llamaContextSize,
-      useNpu: llamaUseNpu,
-    );
-    if (ok) {
-      config.llamaModelPath = path;
-      config.inferenceBackend = 'llama_cpp';
-      await config.saveLlamaConfig();
-      isAvailable = true;
-      isInitialized = true;
-      isError = false;
-      status = "";
-      notifyRemoteConfigChanged('model');
+    if (_isTurnBusy || isGenerating) {
+      await cancelGeneration();
     }
+    isSwitchingModelConfig = true;
+    isError = false;
     notifyListeners();
-    return ok;
+    try {
+      final ok = await llamaService.loadModel(
+        path,
+        nCtx: llamaContextSize,
+        useNpu: llamaUseNpu,
+        useGpu: llamaUseGpu,
+      );
+      if (ok) {
+        config.llamaModelPath = path;
+        config.inferenceBackend = 'llama_cpp';
+        await config.saveLlamaConfig();
+        isAvailable = true;
+        isInitialized = true;
+        isError = false;
+        status = "";
+        notifyRemoteConfigChanged('model');
+      }
+      return ok;
+    } finally {
+      isSwitchingModelConfig = false;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> unloadLlamaModel() async {
@@ -1252,6 +1287,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         llamaModelPath,
         nCtx: llamaContextSize,
         useNpu: llamaUseNpu,
+        useGpu: llamaUseGpu,
       );
     }
     if (!llamaService.isModelLoaded) {
@@ -1721,7 +1757,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   bool get isAiCoreKnownUnavailable {
     if (isDemoMode) return false;
-    if (isLlamaBackend && llamaService.isModelLoaded) return false;
+    if (isLlamaBackend &&
+        (llamaService.isModelLoaded || llamaService.isLoadingModel)) {
+      return false;
+    }
     if (!_hasInitializationProbed) return false;
     if (hasAnySupportedModel) return false;
     if (_isRawModelInfoUnavailable) return true;
@@ -4423,6 +4462,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           llamaModelPath,
           nCtx: llamaContextSize,
           useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu,
         );
         if (loaded && !_disposed) {
           isAvailable = true;
@@ -5618,7 +5658,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
       final instruction = await promptEngine.generate(
         specificPromptText,
-        context,
+        isLlamaBackend ? const [] : context,
         modelInfo,
         currentLocale: dict.value("current_language"),
         addTime: runAddTime,
@@ -5640,6 +5680,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             llamaModelPath,
             nCtx: llamaContextSize,
             useNpu: llamaUseNpu,
+            useGpu: llamaUseGpu,
           );
           if (myInitToken != _initToken || _disposed) return;
         }
@@ -5826,6 +5867,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             llamaModelPath,
             nCtx: llamaContextSize,
             useNpu: llamaUseNpu,
+            useGpu: llamaUseGpu,
           );
           if (myInitToken != _initToken || _disposed) return;
         }
@@ -6654,9 +6696,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
     double runTemperature = chatData.chats.containsKey(currentChat) && chatData.chats[currentChat].containsKey("chatTemperature") ? chatData.chats[currentChat]["chatTemperature"] : temperature;
 
-    final String baseUserTurnPrompt = hasAttachedImage
-        ? "[Image attached to this message]\nUser's request: $effectiveUserPrompt"
-        : "User's request: $effectiveUserPrompt";
+    final String baseUserTurnPrompt = isLlamaBackend
+        ? (hasAttachedImage
+            ? "[Image attached to this message]\n$effectiveUserPrompt"
+            : effectiveUserPrompt)
+        : (hasAttachedImage
+            ? "[Image attached to this message]\nUser's request: $effectiveUserPrompt"
+            : "User's request: $effectiveUserPrompt");
     final String userTurnPrompt = hintedServer != null
         ? '[Hint: ${hintedServer.orchestratorToolName} (${hintedServer.name}) may help if this needs live/domain lookup.]\n$baseUserTurnPrompt'
         : baseUserTurnPrompt;
@@ -8930,9 +8976,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             ? lastPrompt.trim()
             : "Please answer my previous question.");
     lastPrompt = effectivePrompt;
-    final userTurnPrompt = hasAttachedImage
-        ? "[Image attached to this message]\nUser's request: $effectivePrompt"
-        : "User's request: $effectivePrompt";
+    final userTurnPrompt = isLlamaBackend
+        ? (hasAttachedImage
+            ? "[Image attached to this message]\n$effectivePrompt"
+            : effectivePrompt)
+        : (hasAttachedImage
+            ? "[Image attached to this message]\nUser's request: $effectivePrompt"
+            : "User's request: $effectivePrompt");
     final double runTemperature = chatData.chats.containsKey(currentChat) &&
             chatData.chats[currentChat].containsKey("chatTemperature")
         ? chatData.chats[currentChat]["chatTemperature"]

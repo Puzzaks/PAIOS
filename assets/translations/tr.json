@@ -725,6 +725,8 @@
     "gguf_device_cpu_mode": "ARM64 CPU Modu",
     "gguf_npu_toggle": "Tensor G6 NPU Hızlandırma",
     "gguf_npu_toggle_desc": "Çekirdekler kuruluysa GGUF çıkarımını Tensor G6 NPU'ya aktar",
+    "gguf_gpu_toggle": "Vulkan GPU Hızlandırma (Deneysel)",
+    "gguf_gpu_toggle_desc": "Katmanları Vulkan ile GPU'ya aktarır. Adreno GPU'ları hızlandırabilir ancak Mali GPU'larda (Pixel) yavaşlamaya veya donmaya yol açabilir — hızlı ARM64 CPU modu için kapalı tutun.",
     "gguf_context_size": "Bağlam Penceresi",
     "gguf_kernels_title": "Tensor G6 NPU Çekirdekleri",
     "gguf_kernels_installed": "Cihazda kurulu",

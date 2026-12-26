@@ -105,6 +105,9 @@ class PaiosLlamaPlugin :
     private var gpuActive: Boolean = false
 
     @Volatile
+    private var vulkanAvailable: Boolean = false
+
+    @Volatile
     private var backends: String = ""
 
     @Volatile
@@ -243,7 +246,8 @@ class PaiosLlamaPlugin :
                 val nThreads = call.argument<Number>("nThreads")?.toInt() ?: 0
                 val nThreadsBatch = call.argument<Number>("nThreadsBatch")?.toInt() ?: 4
                 val useNpu = call.argument<Boolean>("useNpu") ?: false
-                handleLoadModel(modelPath, nCtx, nThreads, nThreadsBatch, useNpu, result)
+                val useGpu = call.argument<Boolean>("useGpu") ?: false
+                handleLoadModel(modelPath, nCtx, nThreads, nThreadsBatch, useNpu, useGpu, result)
             }
 
             "unloadModel" -> handleUnloadModel(result)
@@ -549,6 +553,7 @@ class PaiosLlamaPlugin :
             "loadedModelDesc" to loadedModelDesc,
             "npuActive" to npuActive,
             "gpuActive" to gpuActive,
+            "vulkanAvailable" to vulkanAvailable,
             "thermalStatus" to thermalStatus,
             "backends" to backends,
             "totalRamBytes" to totalRamBytes,
@@ -585,9 +590,16 @@ class PaiosLlamaPlugin :
                 if (json.optBoolean("ok", false)) {
                     backendInitialized = true
                     npuActive = json.optBoolean("npu_active", false)
+                    gpuActive = json.optBoolean("gpu_active", gpuActive)
+                    if (json.has("vulkan_available")) {
+                        vulkanAvailable = json.optBoolean("vulkan_available", false)
+                    }
                     backends = json.optString("backends", backends)
                 }
-                val map = jsonObjectToMap(json)
+                val map = LinkedHashMap(jsonObjectToMap(json))
+                if (json.has("vulkan_available")) {
+                    map["vulkanAvailable"] = json.optBoolean("vulkan_available", false)
+                }
                 mainHandler.post { result.success(map) }
             } catch (t: Throwable) {
                 Log.e(TAG, "initBackend failed", t)
@@ -604,6 +616,7 @@ class PaiosLlamaPlugin :
         nThreads: Int,
         nThreadsBatch: Int,
         useNpu: Boolean,
+        useGpu: Boolean,
         result: MethodChannel.Result
     ) {
         if (!PaiosLlamaBridge.isLibraryLoaded) {
@@ -614,6 +627,10 @@ class PaiosLlamaPlugin :
                 )
             )
             return
+        }
+
+        if (PaiosLlamaBridge.isLibraryLoaded) {
+            PaiosLlamaBridge.nativeCancel()
         }
 
         nativeExecutor.execute {
@@ -629,16 +646,26 @@ class PaiosLlamaPlugin :
                     val initJson = JSONObject(initRaw)
                     if (initJson.optBoolean("ok", false)) {
                         backendInitialized = true
+                        if (initJson.has("vulkan_available")) {
+                            vulkanAvailable = initJson.optBoolean("vulkan_available", false)
+                        }
                         backends = initJson.optString("backends", backends)
                     }
                 }
+
+                // Clear cached model state before C++ calls unload_locked() so Dart never sees stale state on failure
+                loadedModelPath = null
+                loadedModelDesc = null
+                npuActive = false
+                gpuActive = false
 
                 val raw = PaiosLlamaBridge.nativeLoadModel(
                     modelPath,
                     nCtx,
                     nThreads,
                     nThreadsBatch,
-                    useNpu
+                    useNpu,
+                    useGpu
                 )
                 val json = JSONObject(raw)
                 if (json.optBoolean("ok", false)) {
@@ -646,11 +673,26 @@ class PaiosLlamaPlugin :
                     loadedModelDesc = json.optString("model_desc", "")
                     npuActive = json.optBoolean("npu_active", false)
                     gpuActive = json.optBoolean("gpu_active", false)
+                    if (json.has("vulkan_available")) {
+                        vulkanAvailable = json.optBoolean("vulkan_available", false)
+                    }
                     backends = json.optString("backends", backends)
+                } else {
+                    loadedModelPath = null
+                    loadedModelDesc = null
+                    npuActive = false
+                    gpuActive = false
                 }
-                val map = jsonObjectToMap(json)
+                val map = LinkedHashMap(jsonObjectToMap(json))
+                if (json.has("vulkan_available")) {
+                    map["vulkanAvailable"] = json.optBoolean("vulkan_available", false)
+                }
                 mainHandler.post { result.success(map) }
             } catch (t: Throwable) {
+                loadedModelPath = null
+                loadedModelDesc = null
+                npuActive = false
+                gpuActive = false
                 Log.e(TAG, "loadModel failed", t)
                 mainHandler.post {
                     result.error("LOAD_MODEL_ERROR", t.message ?: t.javaClass.simpleName, null)

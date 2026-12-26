@@ -33,6 +33,7 @@ class AppConfig {
   String inferenceBackend = 'aicore';
   String llamaModelPath = '';
   bool llamaUseNpu = true;
+  bool llamaUseGpu = false;
   int llamaContextSize = 4096;
   
   // Future remote config overrides could go here
@@ -123,6 +124,7 @@ class AppConfig {
     await box.put("inferenceBackend", normalizeInferenceBackend(inferenceBackend));
     await box.put("llamaModelPath", llamaModelPath);
     await box.put("llamaUseNpu", llamaUseNpu);
+    await box.put("llamaUseGpu", llamaUseGpu);
     await box.put("llamaContextSize", llamaContextSize);
     await syncToPrefs(
       promptContent: promptContent,
@@ -139,6 +141,7 @@ class AppConfig {
       await box.put("inferenceBackend", inferenceBackend);
       await box.put("llamaModelPath", llamaModelPath);
       await box.put("llamaUseNpu", llamaUseNpu);
+      await box.put("llamaUseGpu", llamaUseGpu);
       await box.put("llamaContextSize", llamaContextSize);
     }
     await syncToPrefs();
@@ -187,6 +190,7 @@ class AppConfig {
       );
       await prefs.setString("llamaModelPath", llamaModelPath);
       await prefs.setBool("llamaUseNpu", llamaUseNpu);
+      await prefs.setBool("llamaUseGpu", llamaUseGpu);
       await prefs.setInt("llamaContextSize", llamaContextSize);
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
@@ -259,6 +263,8 @@ class AppConfig {
     llamaModelPath =
         (box?.get("llamaModelPath", defaultValue: "") ?? "").toString();
     llamaUseNpu = (box?.get("llamaUseNpu", defaultValue: true) ?? true) == true;
+    llamaUseGpu =
+        (box?.get("llamaUseGpu", defaultValue: false) ?? false) == true;
     final rawLlamaCtx = box?.get("llamaContextSize", defaultValue: 4096);
     llamaContextSize = rawLlamaCtx is int
         ? rawLlamaCtx

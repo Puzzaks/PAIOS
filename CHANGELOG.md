@@ -1,3 +1,12 @@
+## Update 1.11.0-beta.7 ([1.11.0-beta.7] - 2026-12-26)
+#### Fixes & Stability
+- **Opt-In Vulkan GPU Toggle (`paios_llama_jni.cpp`, `PaiosLlamaPlugin.kt`, `app_config.dart`, `settings/model.dart`)**: Made Vulkan GPU offloading explicitly **opt-in (OFF by default)** via **Settings → Model Parameters → Vulkan GPU Acceleration (Experimental)** so Mali-G715 devices (Pixel 9/10) stay fast and responsive on ARM64 `+i8mm` CPU while Adreno/Snapdragon testers can still experiment with Vulkan; when GPU mode is enabled, capped `n_batch`/`n_ubatch` to `128` to prevent Android SurfaceFlinger UI freezes.
+- **Large-Model Hallucination Fixes (`paios_llama_jni.cpp`, `lib/engine.dart`)**:
+  - Eliminated duplicate chat history injection (no longer embedding formatted Nano history inside the GGUF system prompt alongside structured multi-turn messages) and removed the `"User's request: "` prompt wrapper on Local GGUF.
+  - Switched `flash_attn_type` from forced `ENABLED` to `LLAMA_FLASH_ATTN_TYPE_AUTO` (fixing Gemma 2/3 softcapping, RWKV-7 recurrent models, and mobile Vulkan logit corruption).
+  - Stripped duplicate leading BOS tokens after `llama_tokenize`, upgraded the sampler chain with `penalties(64, 1.10)` and `min_p(0.05)`, added architecture-aware chat template fallbacks (`gemma*`, `llama`, `rwkv*`, ChatML), added trailing stop-sequence holdback (`<|im_end|>`, `<end_of_turn>`, `<|eot_id|>`, `<|endoftext|>`, `</s>`, `\nUser:`), and cleared KV cache on mid-decode cancel/error.
+- **GGUF-to-GGUF Switching Fixes (`PaiosLlamaPlugin.kt`, `lib/engine.dart`, `lib/pages/chat.dart`, `lib/pages/support/model_selector_dialog.dart`)**: Cancel active inference before switching models, clear stale `loadedModelPath` on load failure so C++ and Dart never desync, prevent AICore's `modelInfo` status from locking out the chat composer when Local GGUF is active/loading, and show the loading spinner on the target GGUF in the Model Selector.
+
 ## Update 1.11.0-beta.6 ([1.11.0-beta.6] - 2026-12-25)
 #### New Features & Performance
 - **Vulkan GPU Acceleration (`libpaios_llama.so`, `GGML_VULKAN=ON` + `GGML_G6NPU=ON`)**: Replaced the CPU-only `libpaios_llama.so` with the GitHub Actions CI-compiled Vulkan + Tensor G6 NPU build (`libvulkan.so` dynamically linked, SPIR-V compute shaders embedded). Devices with Vulkan-capable GPUs (Pixel 9/10 Mali-G715, Adreno, Immortalis, Xclipse) now automatically offload GGUF layers (`n_gpu_layers = 999`) to the GPU with zero root or Shizuku required, showing the **Vulkan GPU Ready** badge in Model Parameters.
