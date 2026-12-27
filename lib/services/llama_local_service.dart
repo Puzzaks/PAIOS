@@ -34,6 +34,7 @@ class LlamaDeviceInfo {
   final bool vulkanAvailable;
   final int cpuCores;
   final int nCtxTrain;
+  final bool supportsThinking;
 
   const LlamaDeviceInfo({
     required this.abi,
@@ -61,6 +62,7 @@ class LlamaDeviceInfo {
     this.vulkanAvailable = false,
     this.cpuCores = 8,
     this.nCtxTrain = 0,
+    this.supportsThinking = false,
   });
 
   static String? _nonEmptyString(dynamic value) {
@@ -114,8 +116,21 @@ class LlamaDeviceInfo {
       vulkanAvailable: _asBool(map['vulkanAvailable']),
       cpuCores: _asInt(map['cpuCores']) > 0 ? _asInt(map['cpuCores']) : 8,
       nCtxTrain: _asInt(map['nCtxTrain']),
+      supportsThinking: _asBool(map['supportsThinking']),
     );
   }
+}
+
+class ParsedThinkResult {
+  final String thought;
+  final String text;
+  final bool isInsideThink;
+
+  const ParsedThinkResult({
+    required this.thought,
+    required this.text,
+    required this.isInsideThink,
+  });
 }
 
 enum RamFitLevel { fits, tight, mayOom, unknown }
@@ -318,6 +333,7 @@ class LlamaLocalService extends ChangeNotifier {
   bool get hasVulkanBackend =>
       (_deviceInfo?.backends.toLowerCase().contains('vulkan') ?? false) ||
       (_deviceInfo?.vulkanAvailable ?? false);
+  bool get supportsThinking => _deviceInfo?.supportsThinking ?? false;
   String? get loadedModelPath => _deviceInfo?.loadedModelPath;
 
   String? get loadedModelName {
@@ -827,6 +843,147 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  static const List<String> _thinkTagLiterals = <String>[
+    '<think>',
+    '</think>',
+    '<thought>',
+    '</thought>',
+  ];
+
+  static final RegExp _thinkTagRegex = RegExp(
+    r'<(/?)(?:think|thought)>',
+    caseSensitive: false,
+  );
+
+  static ParsedThinkResult splitThinkTags(
+    String raw, {
+    required bool isFinal,
+    bool startsInsideThink = false,
+  }) {
+    if (raw.isEmpty) {
+      return ParsedThinkResult(
+        thought: '',
+        text: '',
+        isInsideThink: startsInsideThink,
+      );
+    }
+
+    String working = raw;
+    if (!isFinal) {
+      final int lastLt = working.lastIndexOf('<');
+      if (lastLt >= 0 && (working.length - lastLt) < 10) {
+        final String tail = working.substring(lastLt).toLowerCase();
+        final bool isPartialTag = _thinkTagLiterals.any(
+          (tag) => tail.length < tag.length && tag.startsWith(tail),
+        );
+        if (isPartialTag) {
+          working = working.substring(0, lastLt);
+        }
+      }
+    }
+
+    final matches = _thinkTagRegex.allMatches(working).toList(growable: false);
+    if (matches.isEmpty) {
+      if (startsInsideThink) {
+        return ParsedThinkResult(
+          thought: working.trim(),
+          text: '',
+          isInsideThink: true,
+        );
+      }
+      return ParsedThinkResult(
+        thought: '',
+        text: working,
+        isInsideThink: false,
+      );
+    }
+
+    final thoughtBuf = StringBuffer();
+    final textBuf = StringBuffer();
+    bool inThink = startsInsideThink;
+    bool hadCloseTag = false;
+    int cursor = 0;
+
+    void appendThought(String segment) {
+      if (segment.isEmpty) return;
+      if (thoughtBuf.isNotEmpty) {
+        final existing = thoughtBuf.toString();
+        if (!existing.endsWith('\n') && !segment.startsWith('\n')) {
+          thoughtBuf.write('\n\n');
+        }
+      }
+      thoughtBuf.write(segment);
+    }
+
+    for (final m in matches) {
+      final segment = working.substring(cursor, m.start);
+      if (inThink) {
+        appendThought(segment);
+      } else {
+        textBuf.write(segment);
+      }
+
+      final bool isClosing = m.group(1) == '/';
+      if (isClosing) {
+        hadCloseTag = true;
+        if (!inThink && textBuf.isNotEmpty) {
+          appendThought(textBuf.toString());
+          textBuf.clear();
+        }
+        inThink = false;
+      } else {
+        inThink = true;
+      }
+      cursor = m.end;
+    }
+
+    if (cursor < working.length) {
+      final tail = working.substring(cursor);
+      if (inThink) {
+        appendThought(tail);
+      } else {
+        textBuf.write(tail);
+      }
+    }
+
+    final String thought = thoughtBuf.toString().trim();
+    String text = textBuf.toString();
+    if (hadCloseTag || startsInsideThink) {
+      text = text.trimLeft();
+    }
+
+    return ParsedThinkResult(
+      thought: thought,
+      text: text,
+      isInsideThink: inThink,
+    );
+  }
+
+  static String _stripResidualThinkTags(String raw) {
+    return raw
+        .replaceAll(
+          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'<thought>[\s\S]*?</thought>', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'<think>[\s\S]*$', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'<thought>[\s\S]*$', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'^[\s\S]*?</(?:think|thought)>', caseSensitive: false),
+          '',
+        )
+        .trim();
+  }
+
   Stream<AiEvent> generateTextEvents({
     required String prompt,
     int maxTokens = 1024,
@@ -835,6 +992,8 @@ class LlamaLocalService extends ChangeNotifier {
     int nKeep = 0,
     int seqId = 0,
     String grammar = '',
+    bool parseThinkingTags = true,
+    bool startsInsideThink = false,
   }) async* {
     if (!_isAndroidPlatform) {
       const err = 'Local GGUF inference is only available on Android.';
@@ -861,6 +1020,7 @@ class LlamaLocalService extends ChangeNotifier {
       'seqId': seqId,
       'grammar': grammar,
     };
+    String lastEmittedText = '';
     try {
       await for (final dynamic event
           in _eventChannel.receiveBroadcastStream(arguments)) {
@@ -905,7 +1065,43 @@ class LlamaLocalService extends ChangeNotifier {
             final err = aiEvent.error ?? 'Unknown error';
             _log('error', 'GGUF: Generation error: $err');
           }
-          yield aiEvent;
+
+          if (parseThinkingTags &&
+              (aiEvent.status == AiEventStatus.streaming ||
+                  aiEvent.status == AiEventStatus.done) &&
+              aiEvent.response != null) {
+            final origResp = aiEvent.response!;
+            final bool isDone = aiEvent.status == AiEventStatus.done;
+            final parsed = splitThinkTags(
+              origResp.text,
+              isFinal: isDone,
+              startsInsideThink: startsInsideThink,
+            );
+            final String adjustedChunk;
+            if (parsed.text.startsWith(lastEmittedText)) {
+              adjustedChunk = parsed.text.substring(lastEmittedText.length);
+            } else {
+              adjustedChunk = parsed.text;
+            }
+            lastEmittedText = parsed.text;
+            yield AiEvent(
+              status: aiEvent.status,
+              response: AiResponse(
+                text: parsed.text,
+                chunk: adjustedChunk,
+                tokenCount: origResp.tokenCount,
+                generationTimeMs: origResp.generationTimeMs,
+                finishReason: origResp.finishReason,
+              ),
+              error: aiEvent.error,
+              reason: aiEvent.reason,
+              thought: parsed.thought.isNotEmpty
+                  ? parsed.thought
+                  : aiEvent.thought,
+            );
+          } else {
+            yield aiEvent;
+          }
         } else {
           _resetPrefillProgress();
           const err = 'Malformed llama event payload';
@@ -933,7 +1129,14 @@ class LlamaLocalService extends ChangeNotifier {
         {'role': 'system', 'content': instructions},
       {'role': 'user', 'content': prompt},
     ];
-    final formattedPrompt = await formatChat(messages);
+    String formattedPrompt = await formatChat(messages);
+    if (supportsThinking) {
+      if (formattedPrompt.trimRight().endsWith('<think>')) {
+        formattedPrompt = '$formattedPrompt</think>\n';
+      } else {
+        formattedPrompt = '$formattedPrompt<think>\n</think>\n';
+      }
+    }
     final completer = Completer<String>();
     final buffer = StringBuffer();
     String latestText = '';
@@ -942,6 +1145,7 @@ class LlamaLocalService extends ChangeNotifier {
       maxTokens: maxTokens,
       temperature: temperature,
       seqId: 1,
+      parseThinkingTags: true,
     ).listen(
       (AiEvent event) {
         if (event.status == AiEventStatus.streaming) {
@@ -959,7 +1163,7 @@ class LlamaLocalService extends ChangeNotifier {
           }
           if (!completer.isCompleted) {
             final result = latestText.isNotEmpty ? latestText : buffer.toString();
-            completer.complete(result.trim());
+            completer.complete(_stripResidualThinkTags(result));
           }
         } else if (event.status == AiEventStatus.error) {
           if (!completer.isCompleted) {
@@ -975,7 +1179,7 @@ class LlamaLocalService extends ChangeNotifier {
       onDone: () {
         if (!completer.isCompleted) {
           final result = latestText.isNotEmpty ? latestText : buffer.toString();
-          completer.complete(result.trim());
+          completer.complete(_stripResidualThinkTags(result));
         }
       },
     );
@@ -985,7 +1189,7 @@ class LlamaLocalService extends ChangeNotifier {
         onTimeout: () {
           unawaited(cancelGeneration());
           final result = latestText.isNotEmpty ? latestText : buffer.toString();
-          return result.trim();
+          return _stripResidualThinkTags(result);
         },
       );
     } finally {

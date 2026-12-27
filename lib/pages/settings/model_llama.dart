@@ -198,6 +198,8 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
         final bool kernelsInstalled = info?.kernelsInstalled == true;
         final bool gpuActive = info?.gpuActive == true;
         final bool isThermalWarm = (info?.thermalStatus ?? 0) >= 2;
+        final bool showThinkingBadge =
+            llama.isModelLoaded && llama.supportsThinking;
         final bool showVulkanToggle = llama.hasVulkanBackend;
         final bool showSecondaryVulkanBadge = isG6
             ? (llama.hasVulkanBackend || gpuActive)
@@ -419,51 +421,91 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                             );
                           },
                         ),
-                        if (isThermalWarm) ...[
+                        if (showThinkingBadge || isThermalWarm) ...[
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
                             runSpacing: 6,
                             children: [
-                              Container(
-                                key: const ValueKey<String>(
-                                  'gguf_thermal_warm_chip',
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.amber.withValues(alpha: 0.2),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.thermostat_rounded,
-                                      size: 14,
-                                      color: isDark
-                                          ? Colors.amber.shade300
-                                          : Colors.amber.shade900,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        engine.dict.value("gguf_thermal_warm"),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: textTheme.labelSmall?.copyWith(
-                                          fontWeight: FontWeight.w600,
-                                          color: isDark
-                                              ? Colors.amber.shade300
-                                              : Colors.amber.shade900,
+                              if (showThinkingBadge)
+                                Container(
+                                  key: const ValueKey<String>(
+                                    'gguf_thinking_mode_badge',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.tertiaryContainer,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.psychology_alt_rounded,
+                                        size: 14,
+                                        color: colorScheme.onTertiaryContainer,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          engine.dict
+                                              .value("badge_thinking_mode"),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: textTheme.labelSmall?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            color:
+                                                colorScheme.onTertiaryContainer,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
+                              if (isThermalWarm)
+                                Container(
+                                  key: const ValueKey<String>(
+                                    'gguf_thermal_warm_chip',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.thermostat_rounded,
+                                        size: 14,
+                                        color: isDark
+                                            ? Colors.amber.shade300
+                                            : Colors.amber.shade900,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          engine.dict
+                                              .value("gguf_thermal_warm"),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: textTheme.labelSmall?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            color: isDark
+                                                ? Colors.amber.shade300
+                                                : Colors.amber.shade900,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                             ],
                           ),
                         ],

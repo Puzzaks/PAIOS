@@ -1,0 +1,31 @@
+[
+  {
+    "name": "PTK (Puzzak's ToolKit)",
+    "description": "Server telemetry, Statuspage incident monitoring, and TCP ping diagnostics",
+    "package": "page.puzzak.ptk",
+    "icon": "dns_rounded",
+    "status": "Available",
+    "url": "https://play.google.com/store/apps/details?id=page.puzzak.ptk",
+    "githubUrl": "https://github.com/Puzzaks/PTK/releases/latest"
+  },
+  {
+    "name": "Alerts",
+    "description": "Ukraine air raid alerts and map",
+    "package": "page.puzzak.alerts",
+    "icon": "alert",
+    "status": "Available",
+    "url": "https://play.google.com/store/apps/details?id=page.puzzak.alerts",
+    "githubUrl": "https://github.com/Puzzaks/alerts/releases/latest"
+  },
+  {
+    "id": "paios_voice_extension",
+    "name": "Speech Services (TinyASR & TTS)",
+    "description": "Offline voice input & Read Aloud extension powered by Android SpeechRecognitionService + M3x Mesh.",
+    "package": "page.puzzak.speech",
+    "packageName": "page.puzzak.speech",
+    "icon": "record_voice_over_rounded",
+    "status": "Available",
+    "url": "https://play.google.com/store/apps/details?id=page.puzzak.speech",
+    "githubUrl": "https://github.com/Puzzaks/speech/releases/latest"
+  }
+]

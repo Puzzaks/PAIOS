@@ -1104,6 +1104,69 @@ class text {
     return parts.join(' • ');
   }
 
+  static final RegExp _thinkTagHintRegex = RegExp(
+    r'</?(?:think|thought)\s*>',
+    caseSensitive: false,
+  );
+  static final RegExp _closedThinkBlockRegex = RegExp(
+    r'<(?:think|thought)\s*>([\s\S]*?)</(?:think|thought)\s*>',
+    caseSensitive: false,
+  );
+  static final RegExp _openThinkTagRegex = RegExp(
+    r'<(?:think|thought)\s*>',
+    caseSensitive: false,
+  );
+  static final RegExp _closeThinkTagRegex = RegExp(
+    r'</(?:think|thought)\s*>',
+    caseSensitive: false,
+  );
+
+  /// Retroactively separates `<think>...</think>` / `<thought>...</thought>`
+  /// (including orphan closing tags or unclosed opening tags) from legacy
+  /// committed AI messages stored before native thought-stream splitting.
+  static ({String? thoughts, String answer}) _extractRetroactiveThoughts(
+    String raw,
+  ) {
+    if (!raw.contains('<') || !_thinkTagHintRegex.hasMatch(raw)) {
+      return (thoughts: null, answer: raw);
+    }
+
+    final List<String> thoughtParts = <String>[];
+
+    String remaining = raw.replaceAllMapped(_closedThinkBlockRegex, (Match m) {
+      final String body = (m.group(1) ?? '').trim();
+      if (body.isNotEmpty) {
+        thoughtParts.add(body);
+      }
+      return '';
+    });
+
+    final RegExpMatch? orphanClose = _closeThinkTagRegex.firstMatch(remaining);
+    if (orphanClose != null) {
+      final String before = remaining.substring(0, orphanClose.start).trim();
+      if (before.isNotEmpty) {
+        thoughtParts.add(before);
+      }
+      remaining = remaining.substring(orphanClose.end);
+    }
+
+    final RegExpMatch? unclosedOpen = _openThinkTagRegex.firstMatch(remaining);
+    if (unclosedOpen != null) {
+      final String after = remaining.substring(unclosedOpen.end).trim();
+      if (after.isNotEmpty) {
+        thoughtParts.add(after);
+      }
+      remaining = remaining.substring(0, unclosedOpen.start);
+    }
+
+    final String combinedThoughts = thoughtParts.join('\n\n').trim();
+    final String cleanedAnswer = remaining.trim();
+    return (
+      thoughts: combinedThoughts.isNotEmpty ? combinedThoughts : null,
+      answer: cleanedAnswer,
+    );
+  }
+
   static Widget _buildAiMessageActions({
     required BuildContext context,
     required String aiText,
@@ -1589,16 +1652,29 @@ class text {
         continue;
       }
 
-      if (rawMsg.isNotEmpty || parsed.hasThoughts) {
+      String? effectiveThoughts = parsed.thoughts;
+      String effectiveMessage = rawMsg;
+      if (!parsed.hasThoughts && rawMsg.isNotEmpty) {
+        final extracted = _extractRetroactiveThoughts(rawMsg);
+        if (extracted.thoughts != null || extracted.answer != rawMsg) {
+          effectiveThoughts = extracted.thoughts;
+          effectiveMessage = extracted.answer;
+        }
+      }
+      final bool hasEffectiveThoughts =
+          effectiveThoughts != null && effectiveThoughts.trim().isNotEmpty;
+
+      if (effectiveMessage.isNotEmpty || hasEffectiveThoughts) {
         final bool isActiveLastHistoryAi = isContinuing &&
             aiChunk.isEmpty &&
             lastUser.isEmpty &&
             i == lastGeminiIdx &&
             i > lastUserIdx;
+        final bool hasAnswerText = effectiveMessage.trim().isNotEmpty;
         final bool isCompletedHistoryAi =
-            !isActiveLastHistoryAi && rawMsg.trim().isNotEmpty;
+            !isActiveLastHistoryAi && (hasAnswerText || hasEffectiveThoughts);
         final bool showReadAloud =
-            effectiveSpeechAvailable && isCompletedHistoryAi;
+            effectiveSpeechAvailable && !isActiveLastHistoryAi && hasAnswerText;
         final handoffContext = isCompletedHistoryAi
             ? _extractTurnContextForHandoff(conversation, i, lastUser)
             : (userPrompt: '', priorTurns: const <Map<String, dynamic>>[]);
@@ -1623,11 +1699,16 @@ class text {
             sender: sender.isNotEmpty ? sender : 'Gemini',
             isUser: false,
             author: effectiveAuthor,
+            message: effectiveMessage,
+            thoughts: effectiveThoughts,
+            isThinkingStreaming: false,
             isLoading: isActiveLastHistoryAi,
             loadingLabel: isActiveLastHistoryAi ? continuingLabel : null,
             clearLoadingLabel: !isActiveLastHistoryAi,
           ),
         );
+        final String actionsAiText =
+            hasAnswerText ? effectiveMessage : (effectiveThoughts ?? '');
         splits.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
@@ -1639,7 +1720,7 @@ class text {
                     dict: effectiveDict,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
-                      aiText: rawMsg,
+                      aiText: actionsAiText,
                       messageIndex: i,
                       dict: effectiveDict,
                       showReadAloud: showReadAloud,

@@ -24,7 +24,9 @@ class PaiosBackgroundService : Service() {
 
         val serverActive = AtomicBoolean(false)
         val downloadActive = AtomicBoolean(false)
+        val inferenceActive = AtomicBoolean(false)
         private val downloadLabel = AtomicReference<String?>(null)
+        private val inferenceLabel = AtomicReference<String?>(null)
 
         @Volatile
         private var activeInstance: PaiosBackgroundService? = null
@@ -40,8 +42,14 @@ class PaiosBackgroundService : Service() {
             syncServiceState(context.applicationContext)
         }
 
+        fun setInferenceActive(context: Context, active: Boolean, label: String? = null) {
+            inferenceActive.set(active)
+            inferenceLabel.set(if (active) label?.takeIf { it.isNotBlank() } else null)
+            syncServiceState(context.applicationContext)
+        }
+
         private fun syncServiceState(appContext: Context) {
-            val shouldRun = serverActive.get() || downloadActive.get()
+            val shouldRun = serverActive.get() || downloadActive.get() || inferenceActive.get()
             if (shouldRun) {
                 val running = activeInstance
                 if (running != null) {
@@ -79,7 +87,7 @@ class PaiosBackgroundService : Service() {
         activeInstance = this
         ensureNotificationChannel()
 
-        val shouldRun = serverActive.get() || downloadActive.get()
+        val shouldRun = serverActive.get() || downloadActive.get() || inferenceActive.get()
         promoteToForeground()
 
         if (!shouldRun) {
@@ -157,18 +165,21 @@ class PaiosBackgroundService : Service() {
     private fun buildNotification(): Notification {
         val isServer = serverActive.get()
         val isDownload = downloadActive.get()
-        val label = downloadLabel.get()
+        val isInference = inferenceActive.get()
+        val dlLabel = downloadLabel.get()
+        val infLabel = inferenceLabel.get()
 
-        val contentText = when {
-            isServer && isDownload ->
-                "Local API server active · Downloading ${label ?: "model"}"
-            isDownload ->
-                "Downloading ${label ?: "model"}…"
-            isServer ->
-                "Local API server running in background"
-            else ->
-                "Background task active"
+        val parts = mutableListOf<String>()
+        if (isInference) {
+            parts.add(infLabel ?: "Generating local AI response…")
         }
+        if (isDownload) {
+            parts.add("Downloading ${dlLabel ?: "model"}…")
+        }
+        if (isServer) {
+            parts.add(if (parts.isEmpty()) "Local API server running in background" else "Local API server active")
+        }
+        val contentText = if (parts.isEmpty()) "Background task active" else parts.joinToString(" · ")
 
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val contentPendingIntent = launchIntent?.let {

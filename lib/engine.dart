@@ -1461,7 +1461,18 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       ...history,
       {'role': 'user', 'content': prompt},
     ];
-    final formattedPrompt = await llamaService.formatChat(messages);
+    String formattedPrompt = await llamaService.formatChat(messages);
+    final bool supportsThink = llamaService.supportsThinking;
+    final bool shouldThink = supportsThink && config.enableThinking;
+    final bool promptEndsWithThink =
+        formattedPrompt.trimRight().endsWith('<think>');
+    if (supportsThink && !shouldThink) {
+      if (promptEndsWithThink) {
+        formattedPrompt = '$formattedPrompt</think>\n';
+      } else {
+        formattedPrompt = '$formattedPrompt<think>\n</think>\n';
+      }
+    }
     final int contextDefaultMaxTok = (llamaContextSize ~/ 2).clamp(1024, 4096);
     final int maxTok = config.maxTokens ??
         (tokens > contextDefaultMaxTok ? tokens : contextDefaultMaxTok);
@@ -1478,6 +1489,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       temperature: temp,
       nKeep: nKeep,
       seqId: 0,
+      parseThinkingTags: true,
+      startsInsideThink: shouldThink && promptEndsWithThink,
     );
   }
 
@@ -2208,8 +2221,17 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     await log("demo", "info", "Reset demo conversations to defaults", sendRemote: false);
     notifyListeners();
   }
+  bool get isLlamaThinkingAvailable =>
+      isLlamaBackend &&
+      llamaService.isModelLoaded &&
+      llamaService.supportsThinking;
+
+  bool get isActiveBackendThinkingAvailable => isLlamaBackend
+      ? isLlamaThinkingAvailable
+      : (isNanoV4Active || isThinkingModeAvailable);
+
   bool get effectiveEnableThinking =>
-      (isNanoV4Active || isThinkingModeAvailable) ? config.enableThinking : false;
+      isActiveBackendThinkingAvailable ? config.enableThinking : false;
 
   String get activeModelName {
     if (isLlamaBackend) {
@@ -5686,9 +5708,20 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     final trimmed = rawTitle.trim();
     if (trimmed.isEmpty) return false;
     final lower = trimmed.toLowerCase();
-    return lower != 'error' &&
-        lower != 'loading...' &&
-        lower != 'still loading';
+    if (lower == 'error' ||
+        lower == 'loading...' ||
+        lower == 'still loading') {
+      return false;
+    }
+    if (lower.contains('<think') ||
+        lower.contains('</think') ||
+        lower.contains('<thought') ||
+        lower.contains('</thought')) {
+      return false;
+    }
+    final withoutTags = trimmed.replaceAll(RegExp(r'<[^>]+>'), '').trim();
+    if (withoutTags.isEmpty) return false;
+    return true;
   }
 
   /// Generates an AI title for [targetChatId] from its conversation history
@@ -5841,11 +5874,39 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     try {
       final raw = await _generateInternalInferenceActive(
         prompt: input,
-        maxTokens: 20,
+        maxTokens: isLlamaBackend ? 128 : 20,
         temperature: 0.7,
       );
       if (raw.trim().isEmpty) return "";
-      String newTitle = raw.split('\n').first;
+      final cleanedRaw = raw
+          .replaceAll(
+            RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+            '',
+          )
+          .replaceAll(
+            RegExp(r'<thought>[\s\S]*?</thought>', caseSensitive: false),
+            '',
+          )
+          .replaceAll(
+            RegExp(r'<think>[\s\S]*$', caseSensitive: false),
+            '',
+          )
+          .replaceAll(
+            RegExp(r'<thought>[\s\S]*$', caseSensitive: false),
+            '',
+          )
+          .replaceAll(
+            RegExp(r'^[\s\S]*?</(?:think|thought)>', caseSensitive: false),
+            '',
+          )
+          .trim();
+      if (cleanedRaw.isEmpty) return "";
+      final nonEmptyLines = cleanedRaw
+          .split('\n')
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty);
+      if (nonEmptyLines.isEmpty) return "";
+      String newTitle = nonEmptyLines.first;
       newTitle = newTitle
           .replaceFirst(RegExp(r'^\s*title\s*:\s*', caseSensitive: false), '')
           .replaceAll(RegExp(r'[*#_`]'), '')
@@ -7079,7 +7140,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
           retryHistoryBudget: canOverflowRetry ? 600 : retryHistoryBudget,
           retrySystemPromptBudget:
               canOverflowRetry ? 400 : retrySystemPromptBudget,
-          enableThinkingOverride: (isNanoV4Active || isThinkingModeAvailable)
+          enableThinkingOverride: isActiveBackendThinkingAvailable
               ? false
               : enableThinkingOverride,
         ),
@@ -7237,7 +7298,40 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                 break;
               }
             }
-            if (responseText.trim().isEmpty) {
+            if (responseText.trim().isEmpty &&
+                isLlamaBackend &&
+                _sanitizeThoughtChunk(currentThoughtChunk).trim().isNotEmpty) {
+              _emptyStreamRetryCount = 0;
+              _lastRawUntrimmedText = responseText;
+              _resetTurnLifecycleFlags();
+              status = "Done";
+              await addToContext();
+              unawaited(_captureVisualMemoryIfNeeded());
+
+              final totalMs = cumulativeGenerationMs +
+                  (response.generationTimeMs?.toInt() ?? 0);
+              final totalTokens = cumulativeTokenCount +
+                  (response.tokenCount?.toInt() ?? 0);
+              final latency = totalMs > 0
+                  ? totalMs
+                  : _generationStopwatch.elapsedMilliseconds;
+
+              await logger.logAiGeneration(
+                success: true,
+                latencyMs: latency,
+                tokensGenerated: totalTokens,
+                finishReason: _mapFinishReason(doneReason),
+                modelVersion: _getModelVersion(),
+                promptId: _getCurrentPromptId(),
+                isMultimodal: _isCurrentSessionMultimodal,
+              );
+
+              try {
+                scrollChatlog(Duration(milliseconds: 250));
+              } catch (e) {
+                if (kDebugMode) print("Can't scroll: $e");
+              }
+            } else if (responseText.trim().isEmpty) {
               if (errorRetry) {
                 if (event.response?.text == null ||
                     _emptyStreamRetryCount >= maxEmptyStreamRetries) {
@@ -7280,7 +7374,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
                       isErrorRetry: hasAttachedImage,
                       enableThinkingOverride:
                           (rawThoughtForPromotion.trim().isNotEmpty ||
-                                  isNanoV4Active)
+                                  isActiveBackendThinkingAvailable)
                               ? false
                               : enableThinkingOverride,
                     ),
@@ -10642,7 +10736,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       prompt: _currentSynthesisPrompt,
       config: GenerationConfig(
         temperature: runTemperature,
-        enableThinking: (isNanoV4Active || isThinkingModeAvailable)
+        enableThinking: isActiveBackendThinkingAvailable
             ? false
             : effectiveEnableThinking,
       ),

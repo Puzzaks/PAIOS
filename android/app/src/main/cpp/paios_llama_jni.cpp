@@ -404,11 +404,12 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     cparams.n_batch = gpuMode ? 128 : 512;
     cparams.n_ubatch = gpuMode ? 128 : 512;
     cparams.n_seq_max = 2;
+    cparams.kv_unified = true;
     cparams.n_threads = nThreads > 0 ? std::min(static_cast<int>(nThreads), hwCores) : autoThreads;
     cparams.n_threads_batch = nThreadsBatch > 0 ? std::min(static_cast<int>(nThreadsBatch), hwCores) : cparams.n_threads;
     cparams.flash_attn_type = npuMode ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
-    LOGI("Context params: n_ctx=%u (train=%u), n_seq_max=%u, threads=%d/%d (hwCores=%d)",
-         cparams.n_ctx, nCtxTrain, cparams.n_seq_max, cparams.n_threads, cparams.n_threads_batch, hwCores);
+    LOGI("Context params: n_ctx=%u (train=%u), n_seq_max=%u, kv_unified=%d, threads=%d/%d (hwCores=%d)",
+         cparams.n_ctx, nCtxTrain, cparams.n_seq_max, cparams.kv_unified ? 1 : 0, cparams.n_threads, cparams.n_threads_batch, hwCores);
     if (kvCacheType == 1) {
         cparams.type_k = GGML_TYPE_Q8_0;
         cparams.type_v = GGML_TYPE_Q8_0;
@@ -519,7 +520,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeFormatChat(
         const std::string arch(archBuf);
         std::ostringstream oss;
 
-        if (arch == "gemma" || arch == "gemma2" || arch == "gemma3") {
+        if (arch == "gemma" || arch == "gemma2" || arch == "gemma3" || arch == "gemma4") {
             std::string systemText;
             for (jsize i = 0; i < count; ++i) {
                 if (roles[i] == "system") {
@@ -648,9 +649,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     }
 
     const int nCtx = static_cast<int>(llama_n_ctx(g_ctx));
-    const int pinnedKeep = (activeSeq == 0) ? std::clamp(static_cast<int>(nKeep), 0, nCtx / 2) : 0;
-    if (nPrompt >= nCtx - 32) {
-        const int targetLen = std::max(pinnedKeep + 16, nCtx - 256);
+    const int rawCtxSeq = static_cast<int>(llama_n_ctx_seq(g_ctx));
+    const int nCtxSeq = (rawCtxSeq > 0) ? rawCtxSeq : nCtx;
+    const int pinnedKeep = (activeSeq == 0) ? std::clamp(static_cast<int>(nKeep), 0, nCtxSeq / 2) : 0;
+    if (nPrompt >= nCtxSeq - 32) {
+        const int targetLen = std::max(pinnedKeep + 16, nCtxSeq - 256);
         if (nPrompt > targetLen) {
             const int dropCount = nPrompt - targetLen;
             const int eraseStart = std::min(pinnedKeep, nPrompt);
@@ -662,10 +665,24 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         }
     }
 
+    auto clearSeq0 = [&]() {
+        g_cached_tokens.clear();
+        if (!llama_memory_seq_rm(mem, 0, -1, -1)) {
+            llama_memory_clear(mem, true);
+        }
+    };
+
     int commonPrefix = 0;
     if (activeSeq == 1) {
-        // Slot 1 (internal/title inference): never touch seq_id = 0 or g_cached_tokens
+        // Slot 1 (internal/title inference): preserve seq_id = 0 unless unified KV pool lacks headroom
         llama_memory_seq_rm(mem, 1, -1, -1);
+        const int estTitleGen = (maxTokens > 0) ? std::min(static_cast<int>(maxTokens), 256) : 256;
+        if (static_cast<int>(g_cached_tokens.size()) + nPrompt + estTitleGen > nCtx) {
+            LOGW("Unified KV headroom tight for seq 1 (cached=%zu + prompt=%d + gen=%d > nCtx=%d); clearing seq 0",
+                 g_cached_tokens.size(), nPrompt, estTitleGen, nCtx);
+            llama_memory_clear(mem, true);
+            g_cached_tokens.clear();
+        }
     } else {
         // Slot 0 (user chat): KV Prefix Caching against g_cached_tokens
         const int maxCommon = std::min(static_cast<int>(g_cached_tokens.size()), nPrompt - 1);
@@ -675,18 +692,22 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         }
 
         if (commonPrefix > 0) {
-            if (!llama_memory_seq_rm(mem, 0, commonPrefix, -1)) {
-                // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm; fall back cleanly
-                llama_memory_clear(mem, true);
-                g_cached_tokens.clear();
-                commonPrefix = 0;
+            if (commonPrefix < static_cast<int>(g_cached_tokens.size())) {
+                if (!llama_memory_seq_rm(mem, 0, commonPrefix, -1)) {
+                    // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm; fall back cleanly
+                    llama_memory_clear(mem, true);
+                    g_cached_tokens.clear();
+                    commonPrefix = 0;
+                } else {
+                    g_cached_tokens.resize(static_cast<size_t>(commonPrefix));
+                    LOGI("KV prefix cache hit: reused %d / %d prompt tokens", commonPrefix, nPrompt);
+                }
             } else {
-                g_cached_tokens.resize(static_cast<size_t>(commonPrefix));
-                LOGI("KV prefix cache hit: reused %d / %d prompt tokens", commonPrefix, nPrompt);
+                // Exact prefix append: skip seq_rm so RWKV recurrent state is preserved intact
+                LOGI("KV prefix cache hit (exact): reused %d / %d prompt tokens", commonPrefix, nPrompt);
             }
         } else {
-            llama_memory_seq_rm(mem, 0, -1, -1);
-            g_cached_tokens.clear();
+            clearSeq0();
         }
     }
 
@@ -712,13 +733,13 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     BatchGuard batchGuard(chunk);
     llama_batch & batch = batchGuard.batch;
 
+    clear_last_llama_error();
     for (int i = commonPrefix; i < nPrompt; i += chunk) {
         if (g_cancel.load()) {
             if (activeSeq == 1) {
                 llama_memory_seq_rm(mem, 1, -1, -1);
             } else {
-                g_cached_tokens.clear();
-                llama_memory_seq_rm(mem, 0, -1, -1);
+                clearSeq0();
             }
             env->CallVoidMethod(callback, onDoneMid, nPrompt, 0, static_cast<jlong>(0), 0.0);
             return;
@@ -732,14 +753,28 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
             batch.seq_id[k][0] = activeSeq;
             batch.logits[k] = (i + k == nPrompt - 1) ? 1 : 0;
         }
-        if (llama_decode(g_ctx, batch) != 0) {
+        const int rc = llama_decode(g_ctx, batch);
+        if (rc != 0) {
+            const std::string detail = get_last_llama_error();
             if (activeSeq == 1) {
                 llama_memory_seq_rm(mem, 1, -1, -1);
             } else {
-                g_cached_tokens.clear();
-                llama_memory_seq_rm(mem, 0, -1, -1);
+                clearSeq0();
             }
-            emitError("llama_decode failed during prompt prefill");
+            LOGE("llama_decode prefill failed: rc=%d pos=%d/%d commonPrefix=%d nCtx=%d nCtxSeq=%d seq=%d detail=%s",
+                 rc, i, nPrompt, commonPrefix, nCtx, nCtxSeq, static_cast<int>(activeSeq), detail.c_str());
+            std::ostringstream errOss;
+            errOss << "llama_decode failed during prompt prefill"
+                   << " (rc=" << rc
+                   << ", pos=" << i << "/" << nPrompt
+                   << ", commonPrefix=" << commonPrefix
+                   << ", nCtx=" << nCtx
+                   << ", nCtxSeq=" << nCtxSeq
+                   << ", seq=" << static_cast<int>(activeSeq) << ")";
+            if (!detail.empty()) {
+                errOss << ": " << detail;
+            }
+            emitError(errOss.str());
             return;
         }
         if (onPrefillMid) {
@@ -876,11 +911,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
 
         ++genCount;
 
-        if (nPast + 1 >= nCtx) {
+        if (nPast + 1 >= nCtxSeq) {
             if (activeSeq == 1) {
                 break;
             }
-            const int keep = std::clamp(static_cast<int>(nKeep), 0, nCtx / 2);
+            const int keep = std::clamp(static_cast<int>(nKeep), 0, nCtxSeq / 2);
             const int nLeft = nPast - keep;
             const int nDiscard = std::max(1, nLeft / 2);
             const bool rmOk = (nLeft > 1) && llama_memory_can_shift(mem) &&
@@ -896,7 +931,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
                 } else {
                     g_cached_tokens.clear();
                 }
-                LOGI("Context shift (seq 0): kept=%d discarded=%d nPast=%d/%d", keep, nDiscard, nPast, nCtx);
+                LOGI("Context shift (seq 0): kept=%d discarded=%d nPast=%d/%d", keep, nDiscard, nPast, nCtxSeq);
             } else {
                 LOGW("Context shift unsupported on this model/memory; clearing KV cache");
                 llama_memory_clear(mem, true);
@@ -929,8 +964,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     if (activeSeq == 1) {
         llama_memory_seq_rm(mem, 1, -1, -1);
     } else if (kvDirty) {
-        g_cached_tokens.clear();
-        llama_memory_seq_rm(mem, 0, -1, -1);
+        clearSeq0();
     }
 
     llama_sampler_free(smpl);
@@ -985,7 +1019,9 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadSessionState(
     if (path.empty()) {
         return env->NewStringUTF("{\"ok\":false,\"error\":\"Empty session state path\"}");
     }
-    const size_t cap = std::max<size_t>(1, static_cast<size_t>(llama_n_ctx(g_ctx)));
+    const int rawCtxSeq = static_cast<int>(llama_n_ctx_seq(g_ctx));
+    const int nCtxSeq = (rawCtxSeq > 0) ? rawCtxSeq : static_cast<int>(llama_n_ctx(g_ctx));
+    const size_t cap = std::max<size_t>(1, static_cast<size_t>(nCtxSeq));
     std::vector<llama_token> buf(cap);
     size_t nRead = 0;
     const size_t bytesRead = llama_state_seq_load_file(

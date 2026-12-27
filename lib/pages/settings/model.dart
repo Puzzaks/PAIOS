@@ -364,7 +364,7 @@ class ModelSettingsState extends State<ModelSettings> {
                 },
                 value: engine.downsampleImages,
               ),
-              if (engine.isNanoV4Active || engine.isThinkingModeAvailable) ...[
+              if (engine.isActiveBackendThinkingAvailable) ...[
                 CardContents.turn(
                   title: engine.dict.value("settings_thinking_mode"),
                   subtitle: engine.dict.value("settings_thinking_mode_desc"),

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
+import 'package:geminilocal/controllers/remote_paios_controller.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
@@ -70,6 +71,242 @@ class ChatsPageState extends State<ChatsPage> {
       return engine.dict.value("aicore_unavailable");
     }
     return engine.dict.value("loading");
+  }
+
+  Future<void> _openRemoteModelSelectorModal(
+    BuildContext context,
+    RemotePaiosController remote,
+  ) async {
+    remote.fetchModels();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (BuildContext sheetContext) {
+        return ListenableBuilder(
+          listenable: remote,
+          builder: (BuildContext ctx, _) {
+            final scheme = Theme.of(ctx).colorScheme;
+            final textTheme = Theme.of(ctx).textTheme;
+            final allModels = remote.availableModels;
+            final concreteModels = allModels
+                .where((m) => (m['id'] ?? '').toString().trim() != 'paios-local')
+                .toList();
+            final models =
+                concreteModels.isNotEmpty ? concreteModels : allModels;
+            final activeVersion =
+                (remote.modelInfo['version'] ?? '').toString().trim().toLowerCase();
+            final activeLlamaName =
+                (remote.llamaModelName ?? '').trim().toLowerCase();
+            final bool busy =
+                remote.isSwitchingModelConfig || remote.isGenerating;
+            final bool showThinkingToggle =
+                remote.thinkingAvailable || activeVersion.isNotEmpty;
+
+            return SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.75,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              remote.dict.value("model_selector_title"),
+                              style: textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (remote.isFetchingModels ||
+                              remote.isSwitchingModelConfig)
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (remote.isGenerating)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            remote.dict.value("model_selector_locked_generating"),
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (remote.isFetchingModels && models.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 28),
+                                child: Center(
+                                  child: CircularProgressIndicator(),
+                                ),
+                              )
+                            else if (models.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 20,
+                                  vertical: 20,
+                                ),
+                                child: Text(
+                                  remote.dict.value(
+                                    "model_selector_none_available",
+                                  ),
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              )
+                            else
+                              for (final model in models)
+                                Builder(
+                                  builder: (context) {
+                                    final id =
+                                        (model['id'] ?? '').toString().trim();
+                                    final ownedBy = (model['owned_by'] ?? '')
+                                        .toString()
+                                        .trim();
+                                    final isGguf =
+                                        ownedBy == 'paios-llama-cpp';
+                                    final idLower = id.toLowerCase();
+                                    final bool isActive = isGguf
+                                        ? (remote.inferenceBackend ==
+                                                'llama_cpp' &&
+                                            (model['loaded'] == true ||
+                                                (activeLlamaName.isNotEmpty &&
+                                                    idLower ==
+                                                        activeLlamaName) ||
+                                                (activeVersion.isNotEmpty &&
+                                                    idLower == activeVersion)))
+                                        : (remote.inferenceBackend !=
+                                                'llama_cpp' &&
+                                            activeVersion.isNotEmpty &&
+                                            idLower == activeVersion);
+                                    return ListTile(
+                                      leading: Icon(
+                                        isGguf
+                                            ? Icons.memory_rounded
+                                            : Icons.auto_awesome_rounded,
+                                        color: isActive
+                                            ? scheme.primary
+                                            : scheme.onSurfaceVariant,
+                                      ),
+                                      title: Text(
+                                        id,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: isActive
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                      subtitle: Text(
+                                        isGguf
+                                            ? remote.dict
+                                                .value("gguf_backend_llama")
+                                            : remote.dict
+                                                .value("gguf_backend_aicore"),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      trailing: isActive
+                                          ? Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 4,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    scheme.primaryContainer,
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                              ),
+                                              child: Text(
+                                                remote.dict.value(
+                                                  "model_selector_active",
+                                                ),
+                                                style: textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: scheme
+                                                      .onPrimaryContainer,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            )
+                                          : null,
+                                      enabled: !busy,
+                                      onTap: busy || isActive
+                                          ? null
+                                          : () => remote.selectRemoteModel(
+                                                id,
+                                                ownedBy: ownedBy,
+                                              ),
+                                    );
+                                  },
+                                ),
+                            if (showThinkingToggle) ...[
+                              const Divider(height: 16),
+                              SwitchListTile(
+                                secondary: Icon(
+                                  Icons.psychology_rounded,
+                                  color: remote.enableThinking
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                                title: Text(
+                                  remote.dict.value("thinking_mode"),
+                                ),
+                                subtitle: Text(
+                                  remote.dict.value("thinking_mode_desc"),
+                                ),
+                                value: remote.enableThinking,
+                                onChanged: busy
+                                    ? null
+                                    : (bool value) =>
+                                        remote.setRemoteEnableThinking(value),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   int _chatMessageCount(dynamic chat) {
@@ -514,51 +751,88 @@ class ChatsPageState extends State<ChatsPage> {
                               side: const BorderSide(color: Colors.transparent),
                             ),
                           )
-                        : Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _isDemoBadgeActive(engine)
-                                  ? scheme.tertiaryContainer
-                                  : scheme.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Text.rich(
-                              TextSpan(
-                                children: [
-                                  if (_isDemoBadgeActive(engine))
-                                    WidgetSpan(
-                                      alignment: PlaceholderAlignment.middle,
-                                      child: Padding(
-                                        padding:
-                                            const EdgeInsets.only(right: 4),
-                                        child: Icon(
-                                          Icons.science_rounded,
-                                          size: 14,
-                                          color: scheme.onTertiaryContainer,
+                        : ActionChip(
+                            tooltip: engine.dict.value("model_selector_title"),
+                            onPressed: (engine is RemotePaiosController &&
+                                    !engine.isSwitchingModelConfig &&
+                                    !engine.isRemoteDisconnected)
+                                ? () {
+                                    _openRemoteModelSelectorModal(
+                                      context,
+                                      engine,
+                                    );
+                                  }
+                                : null,
+                            label: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        if (_isDemoBadgeActive(engine))
+                                          WidgetSpan(
+                                            alignment:
+                                                PlaceholderAlignment.middle,
+                                            child: Padding(
+                                              padding: const EdgeInsets.only(
+                                                right: 4,
+                                              ),
+                                              child: Icon(
+                                                Icons.science_rounded,
+                                                size: 14,
+                                                color:
+                                                    scheme.onTertiaryContainer,
+                                              ),
+                                            ),
+                                          ),
+                                        TextSpan(
+                                          text: _modelVersionChipLabel(engine),
                                         ),
-                                      ),
+                                      ],
                                     ),
-                                  TextSpan(
-                                    text: _modelVersionChipLabel(engine),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: _isDemoBadgeActive(engine)
+                                        ? TextStyle(
+                                            color: scheme.onTertiaryContainer,
+                                            fontWeight: FontWeight.w600,
+                                          )
+                                        : null,
                                   ),
-                                ],
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .labelMedium
-                                  ?.copyWith(
+                                ),
+                                const SizedBox(width: 2),
+                                if (engine.isSwitchingModelConfig)
+                                  const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                else
+                                  Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 16,
                                     color: _isDemoBadgeActive(engine)
                                         ? scheme.onTertiaryContainer
                                         : null,
-                                    fontWeight: _isDemoBadgeActive(engine)
-                                        ? FontWeight.w600
-                                        : null,
                                   ),
+                              ],
+                            ),
+                            labelPadding:
+                                const EdgeInsets.symmetric(horizontal: 5),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: _isDemoBadgeActive(engine)
+                                ? scheme.tertiaryContainer
+                                : scheme.surfaceContainerHigh,
+                            surfaceTintColor: Colors.transparent,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: const BorderSide(color: Colors.transparent),
                             ),
                           ),
                   ),
