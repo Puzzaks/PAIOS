@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,9 @@ class HfModelRepo {
   final String? architecture;
   final int? contextLength;
   final List<String> tags;
+  final String? pipelineTag;
+  final bool hasChatTemplate;
+  final bool hasMmproj;
 
   const HfModelRepo({
     required this.id,
@@ -26,7 +30,22 @@ class HfModelRepo {
     this.architecture,
     this.contextLength,
     this.tags = const <String>[],
+    this.pipelineTag,
+    this.hasChatTemplate = false,
+    this.hasMmproj = false,
   });
+
+  bool get isMultimodal =>
+      hasMmproj ||
+      pipelineTag == 'image-text-to-text' ||
+      pipelineTag == 'any-to-any' ||
+      tags.any((t) {
+        final l = t.toLowerCase();
+        return l == 'image-text-to-text' ||
+            l == 'vision' ||
+            l == 'multimodal' ||
+            l == 'vlm';
+      });
 
   static final RegExp _paramIdRegex = RegExp(
     r'(?<![a-z0-9])(\d+(?:\.\d+)?)([bm])(?![a-z0-9])',
@@ -113,9 +132,17 @@ class HfModelRepo {
     final bool isGated = rawGated != null && rawGated != false;
     final rawModified = json['lastModified']?.toString().trim();
 
+    final rawPipelineTag =
+        json['pipeline_tag']?.toString().trim().toLowerCase();
+    final String? pipelineTag =
+        (rawPipelineTag != null && rawPipelineTag.isNotEmpty)
+            ? rawPipelineTag
+            : null;
+
     int? paramCount;
     String? architecture;
     int? contextLength;
+    bool hasChatTemplate = false;
     final dynamic rawGguf = json['gguf'];
     if (rawGguf is Map) {
       paramCount = _asPositiveIntOrNull(rawGguf['total']);
@@ -124,8 +151,32 @@ class HfModelRepo {
         architecture = rawArch;
       }
       contextLength = _asPositiveIntOrNull(rawGguf['context_length']);
+      final rawChatTemplate = rawGguf['chat_template'];
+      if (rawChatTemplate is String) {
+        hasChatTemplate = rawChatTemplate.trim().isNotEmpty;
+      } else if (rawChatTemplate is bool) {
+        hasChatTemplate = rawChatTemplate;
+      } else if (rawChatTemplate is List) {
+        hasChatTemplate = rawChatTemplate.isNotEmpty;
+      }
     }
     paramCount ??= _parseParamCountFromId(id);
+
+    bool hasMmproj = false;
+    final dynamic rawSiblings = json['siblings'];
+    if (rawSiblings is List) {
+      for (final sibling in rawSiblings) {
+        if (sibling is! Map) continue;
+        final rfilename =
+            sibling['rfilename']?.toString().trim().toLowerCase();
+        if (rfilename != null &&
+            rfilename.endsWith('.gguf') &&
+            rfilename.contains('mmproj')) {
+          hasMmproj = true;
+          break;
+        }
+      }
+    }
 
     final tags = <String>[];
     final dynamic rawTags = json['tags'];
@@ -150,6 +201,9 @@ class HfModelRepo {
       architecture: architecture,
       contextLength: contextLength,
       tags: List<String>.unmodifiable(tags),
+      pipelineTag: pipelineTag,
+      hasChatTemplate: hasChatTemplate,
+      hasMmproj: hasMmproj,
     );
   }
 }
@@ -223,6 +277,89 @@ class HfGgufService {
     '4B-9B',
     '9B+',
   ];
+
+  static const Set<String> _blockedPipelineTags = <String>{
+    'automatic-speech-recognition',
+    'text-to-speech',
+    'text-to-audio',
+    'audio-to-audio',
+    'audio-classification',
+    'feature-extraction',
+    'sentence-similarity',
+    'text-ranking',
+    'text-classification',
+    'token-classification',
+    'fill-mask',
+    'text-to-image',
+    'image-to-image',
+    'text-to-video',
+    'image-classification',
+    'object-detection',
+    'image-segmentation',
+    'depth-estimation',
+    'zero-shot-classification',
+  };
+
+  static const Set<String> _allowedPipelineTags = <String>{
+    'text-generation',
+    'image-text-to-text',
+    'any-to-any',
+    'conversational',
+  };
+
+  static const Set<String> _blockedArchitectures = <String>{
+    'whisper',
+    'parakeet',
+    'audiocpp',
+    'bert',
+    'nomic-bert',
+    'nomic-bert-moe',
+    'jina-bert-v2',
+    'bge',
+    'flux',
+    'sd',
+    'sdxl',
+    'clip',
+    't5encoder',
+  };
+
+  static const List<String> _blockedIdKeywords = <String>[
+    'embed',
+    'rerank',
+    'whisper',
+    'parakeet',
+    '-tts',
+    '_tts',
+    '-asr',
+    '_asr',
+    'flux',
+    'stable-diffusion',
+    'controlnet',
+    'lora',
+    'clip',
+  ];
+
+  static bool isChatCompatible(HfModelRepo repo) {
+    final pipeline = repo.pipelineTag?.trim().toLowerCase();
+    if (pipeline != null && pipeline.isNotEmpty) {
+      if (_blockedPipelineTags.contains(pipeline)) return false;
+      return _allowedPipelineTags.contains(pipeline);
+    }
+
+    final arch = repo.architecture?.trim().toLowerCase();
+    if (arch != null &&
+        arch.isNotEmpty &&
+        _blockedArchitectures.contains(arch)) {
+      return false;
+    }
+
+    final lowerId = repo.id.toLowerCase();
+    for (final keyword in _blockedIdKeywords) {
+      if (lowerId.contains(keyword)) return false;
+    }
+
+    return true;
+  }
 
   static bool matchesParamFilter(HfModelRepo repo, String filter) {
     final normalized = filter.trim().toUpperCase();
@@ -324,9 +461,7 @@ class HfGgufService {
     final normalizedParamFilter = paramSizeFilter.trim().toUpperCase();
     final hasParamFilter =
         normalizedParamFilter.isNotEmpty && normalizedParamFilter != 'ALL';
-    final requestLimit = hasParamFilter
-        ? (effectiveLimit > 50 ? effectiveLimit : 50)
-        : effectiveLimit;
+    final requestLimit = math.max(60, effectiveLimit * 3);
 
     final queryParts = <String>[
       if (trimmedQuery.isNotEmpty)
@@ -342,6 +477,7 @@ class HfGgufService {
       'expand[]=lastModified',
       'expand[]=gated',
       'expand[]=pipeline_tag',
+      'expand[]=siblings',
     ];
 
     final uri = Uri.parse(
@@ -368,6 +504,7 @@ class HfGgufService {
         final repo = HfModelRepo.fromJson(Map<String, dynamic>.from(item));
         if (repo.id.isEmpty) continue;
         if (repo.gated && !includeGated) continue;
+        if (!isChatCompatible(repo)) continue;
         if (hasParamFilter &&
             !matchesParamFilter(repo, normalizedParamFilter)) {
           continue;

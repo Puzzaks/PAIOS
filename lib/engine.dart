@@ -1166,6 +1166,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     config.inferenceBackend = normalized;
     await config.saveLlamaConfig();
     if (normalized == 'llama_cpp') {
+      pendingImageBytes = null;
+      pendingImageName = null;
       await _exitDemoModeForLocalGguf();
       _isInitialAiCoreProbing = false;
       await llamaService.refreshStatus();
@@ -1340,6 +1342,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       if (ok) {
         config.llamaModelPath = path;
         config.inferenceBackend = 'llama_cpp';
+        pendingImageBytes = null;
+        pendingImageName = null;
         await config.saveLlamaConfig();
         await _exitDemoModeForLocalGguf();
         _isInitialAiCoreProbing = false;
@@ -3572,6 +3576,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   }
 
   Future<void> pickImageAttachment() async {
+    if (isLlamaBackend) return;
     try {
       final res = await gemini.pickImage();
       if (res != null && res['bytes'] is Uint8List) {
@@ -6980,7 +6985,13 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     if (myGenId != _streamGenerationId || _disposed) return;
 
     // Capture and persist any attached image before initializing/starting stream
-    final Uint8List? attachedImageBytes = pendingImageBytes;
+    final Uint8List? attachedImageBytes =
+        isLlamaBackend ? null : pendingImageBytes;
+    if (isLlamaBackend &&
+        (pendingImageBytes != null || pendingImageName != null)) {
+      pendingImageBytes = null;
+      pendingImageName = null;
+    }
     String? savedImagePath;
     if (attachedImageBytes != null) {
       savedImagePath = await chatData.saveChatImage(attachedImageBytes);
@@ -6999,7 +7010,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       _turnImageBytesForMemory = null;
       _turnImagePathForMemory = savedImagePath;
       _turnChatIdForMemory = chatData.currentChat;
-    } else if (hasRetryImage) {
+    } else if (!isLlamaBackend && hasRetryImage) {
       savedImagePath = chatData.lastImagePath;
       _turnImageBytesForMemory = null;
       _turnImagePathForMemory = savedImagePath;
@@ -7128,9 +7139,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     double runTemperature = chatData.chats.containsKey(currentChat) && chatData.chats[currentChat].containsKey("chatTemperature") ? chatData.chats[currentChat]["chatTemperature"] : temperature;
 
     final String baseUserTurnPrompt = isLlamaBackend
-        ? (hasAttachedImage
-            ? "[Image attached to this message]\n$effectiveUserPrompt"
-            : effectiveUserPrompt)
+        ? effectiveUserPrompt
         : (hasAttachedImage
             ? "[Image attached to this message]\nUser's request: $effectiveUserPrompt"
             : "User's request: $effectiveUserPrompt");
@@ -7146,8 +7155,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         enableThinking: enableThinkingOverride ?? effectiveEnableThinking,
       ),
       stream: true,
-      imageBytes: hasAttachedImage ? null : attachedImageBytes,
-      imagePath: imagePath,
+      imageBytes:
+          (isLlamaBackend || hasAttachedImage) ? null : attachedImageBytes,
+      imagePath: isLlamaBackend ? null : imagePath,
       downsample: config.downsampleImages,
     );
     lastPrompt = effectiveUserPrompt;
@@ -9581,9 +9591,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
             : "Please answer my previous question.");
     lastPrompt = effectivePrompt;
     final userTurnPrompt = isLlamaBackend
-        ? (hasAttachedImage
-            ? "[Image attached to this message]\n$effectivePrompt"
-            : effectivePrompt)
+        ? effectivePrompt
         : (hasAttachedImage
             ? "[Image attached to this message]\nUser's request: $effectivePrompt"
             : "User's request: $effectivePrompt");
@@ -9599,8 +9607,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         enableThinking: false,
       ),
       stream: true,
-      imageBytes: hasAttachedImage ? null : _turnImageBytesForMemory,
-      imagePath: imagePath,
+      imageBytes: (isLlamaBackend || hasAttachedImage)
+          ? null
+          : _turnImageBytesForMemory,
+      imagePath: isLlamaBackend ? null : imagePath,
       downsample: config.downsampleImages,
     );
 

@@ -83,6 +83,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +99,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -131,6 +133,24 @@ class MeshOverlayActivity : Activity() {
         private const val MAX_EXTERNAL_TOOL_SCHEMA_CHARS = 3500
         private const val MESH_TOOL_QUERY_TIMEOUT_MS = 1500L
         private const val MESH_TOOL_CALL_TIMEOUT_MS = 8000L
+
+        private val GGUF_THINK_TAG_LITERALS = listOf(
+            "<think>",
+            "</think>",
+            "<thought>",
+            "</thought>",
+            "<|channel>thought",
+            "<channel|>"
+        )
+        private const val MAX_GGUF_THINK_TAG_LITERAL_LEN = 17
+        private val GGUF_THINK_TAG_REGEX = Regex(
+            """<(?:(/)?(?:think|thought)>|\|channel>thought[ \t]*\r?\n?|(channel\|)>)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val GGUF_LEAKED_CONTROL_TOKENS_REGEX = Regex(
+            """</?untrusted\s+tool\s+output>|<\|im_end\|>|<end_of_turn>|<\|eot_id\|>|<channel\|>|<\|channel>""",
+            RegexOption.IGNORE_CASE
+        )
 
         private val meshBinderExecutor: ExecutorService = Executors.newCachedThreadPool { runnable ->
             Thread(runnable, "PaiosMeshBinder").apply { isDaemon = true }
@@ -359,6 +379,8 @@ class MeshOverlayActivity : Activity() {
     private var visualSummaryJob: Job? = null
     @Volatile
     private var cachedResolvedClient: PaiosModelHelper.ResolvedModelClient? = null
+    @Volatile
+    private var aicoreUnavailableFallback: Boolean = false
     private val modelClientLock = Any()
     @Volatile
     private var overlayTurnSequence: Long = 0L
@@ -481,6 +503,7 @@ class MeshOverlayActivity : Activity() {
     private var activeVisualNote: String = ""
     private var lastResponseText: String = ""
     private val sessionMessages = mutableListOf<JSONObject>()
+    private val sessionChatTurns = mutableListOf<Pair<String, String>>()
 
     data class ThemePalette(
         val cardBg: Int,
@@ -617,7 +640,87 @@ class MeshOverlayActivity : Activity() {
     private var messagesContainer: LinearLayout? = null
     private var sheetProgressBar: ProgressBar? = null
     private var promptInput: EditText? = null
+    private var galleryButtonView: ImageView? = null
+    private var cameraButtonView: ImageView? = null
+    private var sendButtonView: ImageView? = null
     private var currentScrollMaxHeightPx: Int = 0
+
+    private fun getConfiguredGgufModelPath(): String {
+        return try {
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            (prefs.getString("flutter.llamaModelPath", null)
+                ?: prefs.getString("llamaModelPath", null))?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun hasValidConfiguredGgufModel(): Boolean {
+        if (!PaiosLlamaBridge.isLibraryLoaded) return false
+        val path = getConfiguredGgufModelPath()
+        if (path.isEmpty()) return false
+        val file = File(path)
+        return file.exists() && file.isFile
+    }
+
+    private fun isLocalGgufBackendActive(): Boolean {
+        if (!hasValidConfiguredGgufModel()) return false
+        val backend = try {
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            (prefs.getString("flutter.inferenceBackend", null)
+                ?: prefs.getString("inferenceBackend", null))?.trim()?.lowercase(Locale.ROOT) ?: "aicore"
+        } catch (_: Exception) {
+            "aicore"
+        }
+        return backend == "llama_cpp" || aicoreUnavailableFallback
+    }
+
+    private fun updateVisionControlsVisibility() {
+        val showVision = !isLocalGgufBackendActive()
+        galleryButtonView?.visibility = if (showVision) View.VISIBLE else View.GONE
+        cameraButtonView?.visibility = if (showVision) View.VISIBLE else View.GONE
+    }
+
+    private fun isGenerationActive(): Boolean {
+        return activeStreamJob?.isActive == true || toolSynthesisJob?.isActive == true
+    }
+
+    private fun updateSendButtonUi(isGenerating: Boolean) {
+        val btn = sendButtonView ?: return
+        if (isGenerating) {
+            btn.contentDescription = trWithFallback("stop_generation", "Stop")
+            btn.setImageDrawable(
+                M3VectorDrawable(
+                    M3IconType.STOP,
+                    palette.onAccent,
+                    dp(18)
+                )
+            )
+        } else {
+            btn.contentDescription = trWithFallback("send", "Send")
+            btn.setImageDrawable(
+                M3VectorDrawable(
+                    M3IconType.SEND,
+                    palette.onAccent,
+                    dp(19)
+                )
+            )
+        }
+    }
+
+    private fun stopActiveGeneration() {
+        overlayTurnSequence++
+        activeStreamJob?.cancel()
+        activeStreamJob = null
+        toolSynthesisJob?.cancel()
+        toolSynthesisJob = null
+        PaiosLlamaRuntime.cancelGeneration()
+        if (isOverlaySpeaking) {
+            stopOverlayTts()
+        }
+        sheetProgressBar?.visibility = View.GONE
+        updateSendButtonUi(false)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -900,16 +1003,23 @@ class MeshOverlayActivity : Activity() {
     private fun looksLikeToolCallOrThoughtForTts(text: String): Boolean {
         val trimmed = text.trimStart()
         if (trimmed.isEmpty()) return true
+        val lowerTrimmed = trimmed.lowercase(Locale.ROOT)
         if (trimmed.startsWith("{") ||
-            trimmed.startsWith("```json") ||
-            trimmed.startsWith("<ctrl") ||
-            trimmed.startsWith("<thought") ||
+            lowerTrimmed.startsWith("```json") ||
+            lowerTrimmed.startsWith("<ctrl") ||
+            lowerTrimmed.startsWith("<thought") ||
+            lowerTrimmed.startsWith("<think") ||
+            lowerTrimmed.startsWith("<|channel>thought") ||
             (trimmed.startsWith("`") && trimmed.length < 4) ||
             (trimmed.startsWith("<") && !trimmed.contains(">"))
         ) {
             return true
         }
-        if (text.contains("<thought") && !text.contains("</thought>")) {
+        val lowerText = text.lowercase(Locale.ROOT)
+        if ((lowerText.contains("<thought") && !lowerText.contains("</thought>")) ||
+            (lowerText.contains("<think") && !lowerText.contains("</think>")) ||
+            (lowerText.contains("<|channel>thought") && !lowerText.contains("<channel|>"))
+        ) {
             return true
         }
         return looksLikeIncompleteToolCall(text) ||
@@ -1066,7 +1176,10 @@ class MeshOverlayActivity : Activity() {
         activeStreamJob?.cancel()
         toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
+        PaiosLlamaRuntime.cancelGeneration()
         overlayTurnSequence++
+        aicoreUnavailableFallback = false
+        updateSendButtonUi(false)
 
         // Archive any non-empty interactive session before clearing so repeated launches
         // do not silently wipe conversation history.
@@ -1098,6 +1211,7 @@ class MeshOverlayActivity : Activity() {
         pendingCameraPhotoFile = null
         lastResponseText = ""
         sessionMessages.clear()
+        sessionChatTurns.clear()
 
         val action = launchIntent.action
         val isAssistAction = action == Intent.ACTION_ASSIST || action == Intent.ACTION_VOICE_COMMAND
@@ -1231,6 +1345,7 @@ class MeshOverlayActivity : Activity() {
      */
     fun onSystemAssistScreenshotAvailable(bitmap: Bitmap) {
         if (!isInteractiveMode ||
+            isLocalGgufBackendActive() ||
             !isSystemAssistScreenshotEnabled() ||
             rawCallerPackage.equals(packageName, ignoreCase = true)
         ) {
@@ -1430,10 +1545,13 @@ class MeshOverlayActivity : Activity() {
 
     private fun updateContextBadgeUI() {
         val isSelfCaller = rawCallerPackage.equals(packageName, ignoreCase = true)
+        val isLocalGguf = isLocalGgufBackendActive()
         val hasPending = !isSelfCaller && hasActivePendingScreenContext()
-        val hasImage = userBitmaps.isNotEmpty() ||
-            currentBitmap != null ||
-            (hasPending && isSystemAssistScreenshotEnabled() && pendingScreenBitmap != null)
+        val hasImage = !isLocalGguf && (
+            userBitmaps.isNotEmpty() ||
+                currentBitmap != null ||
+                (hasPending && isSystemAssistScreenshotEnabled() && pendingScreenBitmap != null)
+            )
         val hasContext = hasPending &&
             ((isSystemAssistStructureEnabled() && !pendingScreenAssistText.isNullOrBlank()) ||
                 !pendingScreenMeshText.isNullOrBlank())
@@ -2853,6 +2971,7 @@ class MeshOverlayActivity : Activity() {
                 }
             }
         }
+        galleryButtonView = galleryBtn
         inputRow.addView(galleryBtn)
 
         val cameraBtn = ImageView(this).apply {
@@ -2929,7 +3048,9 @@ class MeshOverlayActivity : Activity() {
                 }
             }
         }
+        cameraButtonView = cameraBtn
         inputRow.addView(cameraBtn)
+        updateVisionControlsVisibility()
 
         val edit = EditText(this).apply {
             hint = tr("assistant_hint")
@@ -3043,6 +3164,7 @@ class MeshOverlayActivity : Activity() {
 
         val sendBtn = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER
+            contentDescription = trWithFallback("send", "Send")
             setImageDrawable(
                 M3VectorDrawable(
                     M3IconType.SEND,
@@ -3057,6 +3179,10 @@ class MeshOverlayActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (isGenerationActive()) {
+                    stopActiveGeneration()
+                    return@setOnClickListener
+                }
                 val userText = edit.text?.toString()?.trim() ?: ""
                 if (userText.isNotEmpty()) {
                     if (isListeningForVoice) {
@@ -3068,6 +3194,7 @@ class MeshOverlayActivity : Activity() {
                 }
             }
         }
+        sendButtonView = sendBtn
         inputRow.addView(sendBtn)
 
         sheetCard.addView(inputRow)
@@ -3144,10 +3271,28 @@ class MeshOverlayActivity : Activity() {
                     }
                 }
                 withContext(Dispatchers.IO) {
-                    val resolved = getOverlayResolvedClient()
-                    if (resolved.statusCode == FeatureStatus.AVAILABLE && !isDismissing) {
-                        runCatching { resolved.model.warmup() }
-                            .onFailure { e -> Log.d(TAG, "Interactive overlay warmup skipped: ${e.message}") }
+                    if (isLocalGgufBackendActive()) {
+                        if (!isDismissing) {
+                            val loaded = PaiosLlamaRuntime.ensureModelLoadedFromPrefs(applicationContext)
+                            Log.d(TAG, "Interactive overlay local GGUF warmup loaded=$loaded")
+                        }
+                    } else {
+                        val resolved = getOverlayResolvedClient()
+                        if (resolved.statusCode == FeatureStatus.AVAILABLE && !isDismissing) {
+                            runCatching { resolved.model.warmup() }
+                                .onFailure { e -> Log.d(TAG, "Interactive overlay warmup skipped: ${e.message}") }
+                        } else if (resolved.statusCode != FeatureStatus.AVAILABLE &&
+                            hasValidConfiguredGgufModel() &&
+                            !isDismissing
+                        ) {
+                            aicoreUnavailableFallback = true
+                            withContext(Dispatchers.Main) {
+                                updateVisionControlsVisibility()
+                                updateContextBadgeUI()
+                            }
+                            val loaded = PaiosLlamaRuntime.ensureModelLoadedFromPrefs(applicationContext)
+                            Log.d(TAG, "Interactive overlay GGUF fallback warmup loaded=$loaded")
+                        }
                     }
                 }
             }
@@ -4262,6 +4407,391 @@ class MeshOverlayActivity : Activity() {
         }
     }
 
+    private data class ParsedGgufThinkResult(
+        val thought: String,
+        val text: String,
+        val isInsideThink: Boolean
+    )
+
+    private fun sanitizeLocalGgufOutput(text: String): String {
+        if (text.isEmpty() || !text.contains('<')) return text
+        return GGUF_LEAKED_CONTROL_TOKENS_REGEX.replace(text, "")
+    }
+
+    private fun splitLocalGgufThinkTags(
+        raw: String,
+        isFinal: Boolean,
+        startsInsideThink: Boolean = false
+    ): ParsedGgufThinkResult {
+        if (raw.isEmpty()) {
+            return ParsedGgufThinkResult("", "", startsInsideThink)
+        }
+        var working = raw
+        if (!isFinal) {
+            val lastLt = working.lastIndexOf('<')
+            if (lastLt >= 0 && (working.length - lastLt) < MAX_GGUF_THINK_TAG_LITERAL_LEN) {
+                val tail = working.substring(lastLt).lowercase(Locale.ROOT)
+                val isPartialTag = GGUF_THINK_TAG_LITERALS.any { tag ->
+                    tail.length < tag.length && tag.startsWith(tail)
+                }
+                if (isPartialTag) {
+                    working = working.substring(0, lastLt)
+                }
+            }
+        }
+
+        val matches = GGUF_THINK_TAG_REGEX.findAll(working).toList()
+        if (matches.isEmpty()) {
+            return if (startsInsideThink) {
+                ParsedGgufThinkResult(
+                    thought = sanitizeLocalGgufOutput(working).trim(),
+                    text = "",
+                    isInsideThink = true
+                )
+            } else {
+                ParsedGgufThinkResult(
+                    thought = "",
+                    text = sanitizeLocalGgufOutput(working),
+                    isInsideThink = false
+                )
+            }
+        }
+
+        val thoughtBuf = StringBuilder()
+        val textBuf = StringBuilder()
+        var inThink = startsInsideThink
+        var hadCloseTag = false
+        var cursor = 0
+
+        fun appendThought(segment: String) {
+            if (segment.isEmpty()) return
+            if (thoughtBuf.isNotEmpty()) {
+                val endsNewline = thoughtBuf[thoughtBuf.length - 1] == '\n'
+                if (!endsNewline && !segment.startsWith('\n')) {
+                    thoughtBuf.append("\n\n")
+                }
+            }
+            thoughtBuf.append(segment)
+        }
+
+        for (m in matches) {
+            val segment = working.substring(cursor, m.range.first)
+            if (inThink) {
+                appendThought(segment)
+            } else {
+                textBuf.append(segment)
+            }
+            val isClosing = m.groupValues[1] == "/" || m.groupValues[2].isNotEmpty()
+            if (isClosing) {
+                hadCloseTag = true
+                if (!inThink && textBuf.isNotEmpty()) {
+                    appendThought(textBuf.toString())
+                    textBuf.setLength(0)
+                }
+                inThink = false
+            } else {
+                inThink = true
+            }
+            cursor = m.range.last + 1
+        }
+
+        if (cursor < working.length) {
+            val tail = working.substring(cursor)
+            if (inThink) {
+                appendThought(tail)
+            } else {
+                textBuf.append(tail)
+            }
+        }
+
+        val thought = sanitizeLocalGgufOutput(thoughtBuf.toString()).trim()
+        var text = sanitizeLocalGgufOutput(textBuf.toString())
+        if (hadCloseTag || startsInsideThink) {
+            text = text.trimStart()
+        }
+        return ParsedGgufThinkResult(thought = thought, text = text, isInsideThink = inThink)
+    }
+
+    private fun recentLocalGgufHistoryTurns(
+        maxTurns: Int = 10,
+        maxChars: Int = 3600
+    ): List<Pair<String, String>> {
+        if (sessionChatTurns.isEmpty()) return emptyList()
+        val selected = mutableListOf<Pair<String, String>>()
+        var usedChars = 0
+        for (i in sessionChatTurns.indices.reversed()) {
+            if (selected.size >= maxTurns) break
+            val turn = sessionChatTurns[i]
+            val turnLen = turn.second.length
+            if (selected.isNotEmpty() && usedChars + turnLen > maxChars) break
+            selected.add(turn)
+            usedChars += turnLen
+        }
+        return selected.asReversed()
+    }
+
+    private fun buildLocalGgufChatPrompt(
+        systemBlock: String,
+        historyTurns: List<Pair<String, String>>,
+        userPrompt: String,
+        enableThinking: Boolean
+    ): Pair<String, Boolean> {
+        val roles = mutableListOf<String>()
+        val contents = mutableListOf<String>()
+        if (systemBlock.isNotBlank()) {
+            roles.add("system")
+            contents.add(systemBlock)
+        }
+        for ((role, content) in historyTurns) {
+            if (content.isNotBlank()) {
+                roles.add(role)
+                contents.add(content)
+            }
+        }
+        roles.add("user")
+        contents.add(userPrompt)
+
+        var formatted = PaiosLlamaRuntime.formatChat(roles.toTypedArray(), contents.toTypedArray())
+        val supportsThinking = PaiosLlamaRuntime.loadedSupportsThinking
+        val trimmedRight = formatted.trimEnd()
+        val startsInsideThink: Boolean
+        if (supportsThinking && !enableThinking) {
+            formatted = when {
+                trimmedRight.endsWith("<think>") -> "$formatted</think>\n"
+                trimmedRight.endsWith("<|channel>thought") -> "$formatted<channel|>\n"
+                else -> "$formatted<think>\n</think>\n"
+            }
+            startsInsideThink = false
+        } else if (enableThinking) {
+            startsInsideThink = trimmedRight.endsWith("<think>") ||
+                trimmedRight.endsWith("<|channel>thought")
+        } else {
+            startsInsideThink = false
+        }
+        return Pair(formatted, startsInsideThink)
+    }
+
+    private suspend fun executeLocalGgufStreamAttempt(
+        systemBlock: String,
+        historyTurns: List<Pair<String, String>>,
+        userPrompt: String,
+        temperatureValue: Float,
+        turnId: Long,
+        aiBubbleView: TextView,
+        bubbleViews: AiBubbleViews,
+        maxTokens: Int = 1024,
+        enableThinking: Boolean = PaiosModelHelper.getEnableThinking(this, defaultValue = false),
+        allowToolDetection: Boolean = true,
+        seqId: Int = 0
+    ): StreamAttemptResult {
+        val loaded = PaiosLlamaRuntime.ensureModelLoadedFromPrefs(applicationContext)
+        if (!loaded) {
+            return StreamAttemptResult.Failed(
+                IllegalStateException("Could not load the configured local GGUF model."),
+                ""
+            )
+        }
+        val (formattedPrompt, startsInsideThink) = try {
+            buildLocalGgufChatPrompt(
+                systemBlock = systemBlock,
+                historyTurns = historyTurns,
+                userPrompt = userPrompt,
+                enableThinking = enableThinking
+            )
+        } catch (t: Throwable) {
+            return StreamAttemptResult.Failed(t, "")
+        }
+
+        val streamLock = Any()
+        val rawBuffer = StringBuilder()
+        var handledToolCall = false
+
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                PaiosLlamaRuntime.cancelGeneration()
+            }
+            val callback = object : PaiosLlamaBridge.StreamCallback {
+                override fun onToken(token: String) {
+                    if (token.isEmpty()) return
+                    val rawSnapshot = synchronized(streamLock) {
+                        rawBuffer.append(token)
+                        rawBuffer.toString()
+                    }
+                    val parsed = splitLocalGgufThinkTags(
+                        raw = rawSnapshot,
+                        isFinal = false,
+                        startsInsideThink = startsInsideThink
+                    )
+                    activityScope.launch(Dispatchers.Main) {
+                        if (overlayTurnSequence != turnId || isDismissing) return@launch
+                        val cleanAnswer = PaiosModelHelper.stripControlToolTags(
+                            PaiosModelHelper.stripLeadingAssistantLabel(parsed.text)
+                        )
+                        if (allowToolDetection) {
+                            val toolCall = PaiosModelHelper.extractToolCallJson(
+                                parsed.text,
+                                allowTruncatedRepair = false
+                            )?.toJsonObject()
+                            val isToolPending = looksLikeIncompleteToolCall(parsed.text)
+                            if (toolCall != null || isToolPending) {
+                                handledToolCall = true
+                                bubbleViews.hideThought()
+                                val desc = formatToolChipLabel(toolCall, parsed.text)
+                                applyToolChipStyle(aiBubbleView, desc)
+                                outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
+                                return@launch
+                            }
+                        }
+                        if (!handledToolCall) {
+                            if (parsed.thought.isNotBlank()) {
+                                bubbleViews.updateThought(
+                                    parsed.thought,
+                                    isStillThinking = parsed.isInsideThink || cleanAnswer.isBlank()
+                                )
+                            }
+                            if (cleanAnswer.isNotBlank()) {
+                                bubbleViews.collapseThoughtIfAuto()
+                                aiBubbleView.text = formatMarkdownToSpannable(cleanAnswer)
+                                feedOverlayStreamingTts(turnId, bubbleViews, cleanAnswer)
+                            }
+                        }
+                        outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
+                    }
+                }
+
+                override fun onDone(promptTokens: Int, genTokens: Int, ttftMs: Long, tps: Double) {
+                    val rawSnapshot = synchronized(streamLock) { rawBuffer.toString() }
+                    val parsed = splitLocalGgufThinkTags(
+                        raw = rawSnapshot,
+                        isFinal = true,
+                        startsInsideThink = startsInsideThink
+                    )
+                    val promotedToolCall = if (allowToolDetection &&
+                        parsed.text.isBlank() &&
+                        parsed.thought.isNotBlank()
+                    ) {
+                        PaiosModelHelper.extractToolCallJson(parsed.thought)
+                    } else {
+                        null
+                    }
+                    val finalText = when {
+                        promotedToolCall != null -> {
+                            handledToolCall = true
+                            promotedToolCall.toJsonObject().toString()
+                        }
+                        allowToolDetection && PaiosModelHelper.extractToolCallJson(
+                            parsed.text,
+                            allowTruncatedRepair = false
+                        ) != null -> {
+                            handledToolCall = true
+                            parsed.text
+                        }
+                        else -> PaiosModelHelper.stripLeadingAssistantLabel(parsed.text)
+                    }
+                    activityScope.launch(Dispatchers.Main) {
+                        if (overlayTurnSequence == turnId && !isDismissing) {
+                            if (handledToolCall) {
+                                bubbleViews.hideThought()
+                                val desc = formatToolChipLabel(
+                                    promotedToolCall?.toJsonObject() ?: extractToolCallJson(finalText),
+                                    finalText
+                                )
+                                applyToolChipStyle(aiBubbleView, desc)
+                            } else if (parsed.thought.isNotBlank()) {
+                                bubbleViews.updateThought(parsed.thought, isStillThinking = false)
+                                if (finalText.isNotBlank()) {
+                                    bubbleViews.collapseThoughtIfAuto()
+                                }
+                            } else {
+                                bubbleViews.hideThought()
+                            }
+                        }
+                    }
+                    if (cont.isActive) {
+                        cont.resume(StreamAttemptResult.Completed(finalText, handledToolCall, "stop"))
+                    }
+                }
+
+                override fun onError(error: String) {
+                    val rawSnapshot = synchronized(streamLock) { rawBuffer.toString() }
+                    val parsed = splitLocalGgufThinkTags(
+                        raw = rawSnapshot,
+                        isFinal = true,
+                        startsInsideThink = startsInsideThink
+                    )
+                    if (cont.isActive) {
+                        cont.resume(StreamAttemptResult.Failed(RuntimeException(error), parsed.text))
+                    }
+                }
+            }
+
+            PaiosLlamaRuntime.streamGenerate(
+                context = applicationContext,
+                prompt = formattedPrompt,
+                maxTokens = maxTokens,
+                temperature = temperatureValue,
+                seqId = seqId,
+                callback = callback
+            )
+        }
+    }
+
+    private suspend fun runLocalGgufOneShot(
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int = 256,
+        temperatureValue: Float = 0.2f
+    ): String {
+        val loaded = PaiosLlamaRuntime.ensureModelLoadedFromPrefs(applicationContext)
+        if (!loaded) return ""
+        val (formattedPrompt, startsInsideThink) = try {
+            buildLocalGgufChatPrompt(
+                systemBlock = systemPrompt,
+                historyTurns = emptyList(),
+                userPrompt = userPrompt,
+                enableThinking = false
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "runLocalGgufOneShot formatChat failed: ${t.message}")
+            return ""
+        }
+        val rawBuffer = StringBuilder()
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                PaiosLlamaRuntime.cancelGeneration()
+            }
+            PaiosLlamaRuntime.streamGenerate(
+                context = applicationContext,
+                prompt = formattedPrompt,
+                maxTokens = maxTokens,
+                temperature = temperatureValue,
+                seqId = 1,
+                callback = object : PaiosLlamaBridge.StreamCallback {
+                    override fun onToken(token: String) {
+                        rawBuffer.append(token)
+                    }
+
+                    override fun onDone(promptTokens: Int, genTokens: Int, ttftMs: Long, tps: Double) {
+                        val parsed = splitLocalGgufThinkTags(
+                            raw = rawBuffer.toString(),
+                            isFinal = true,
+                            startsInsideThink = startsInsideThink
+                        )
+                        if (cont.isActive) {
+                            cont.resume(parsed.text.trim())
+                        }
+                    }
+
+                    override fun onError(error: String) {
+                        if (cont.isActive) {
+                            cont.resume("")
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     private fun startInteractiveStreaming(userPrompt: String, submittedViaVoice: Boolean = false) {
         if (isOverlaySpeaking) {
             stopOverlayTts()
@@ -4269,6 +4799,7 @@ class MeshOverlayActivity : Activity() {
         activeStreamJob?.cancel()
         toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
+        PaiosLlamaRuntime.cancelGeneration()
         if (activeTurnIdPendingTtlConsume > 0L) {
             // Cancelled mid-turn for a retry; don't prematurely burn screen TTL.
             activeTurnIdPendingTtlConsume = -1L
@@ -4303,6 +4834,7 @@ class MeshOverlayActivity : Activity() {
             enabled = submittedViaVoice && isSpeechAvailable
         )
         sheetProgressBar?.visibility = View.VISIBLE
+        updateSendButtonUi(true)
 
         val visualMemorySnapshot = if (hasUserPhotos || isPureGreeting || activeSessionBitmaps.isEmpty()) {
             ""
@@ -4310,6 +4842,7 @@ class MeshOverlayActivity : Activity() {
             activeVisualNote.ifBlank { visualContextMemory }
         }
         val historySnapshot = conversationHistoryPrompt
+        val ggufHistoryTurnsSnapshot = recentLocalGgufHistoryTurns()
 
         activeStreamJob = activityScope.launch(Dispatchers.IO) {
             val personaSystemPrompt = resolveActivePersonaContent()
@@ -4329,7 +4862,84 @@ class MeshOverlayActivity : Activity() {
             }
 
             try {
-                val resolved = getOverlayResolvedClient()
+                var useLocalGguf = isLocalGgufBackendActive()
+                var resolvedOrNull: PaiosModelHelper.ResolvedModelClient? = null
+                if (!useLocalGguf) {
+                    val candidateResolved = getOverlayResolvedClient()
+                    if (candidateResolved.statusCode != FeatureStatus.AVAILABLE && hasValidConfiguredGgufModel()) {
+                        aicoreUnavailableFallback = true
+                        useLocalGguf = true
+                        withContext(Dispatchers.Main) {
+                            updateVisionControlsVisibility()
+                            updateContextBadgeUI()
+                        }
+                    } else {
+                        resolvedOrNull = candidateResolved
+                    }
+                }
+
+                if (useLocalGguf) {
+                    val ggufSystemBlock = buildInteractiveSystemBlock(
+                        personaSystemPrompt = personaSystemPrompt,
+                        addTime = addTime,
+                        shareLocale = shareLocale,
+                        appLang = appLang,
+                        hasAnySessionImage = false,
+                        visualMemorySnapshot = "",
+                        historySnapshot = "",
+                        meshToolsPrompt = meshToolsPrompt,
+                        includeVisualMemoryBlock = false,
+                        includeTools = true,
+                        isCompactBudget = false
+                    )
+                    val ggufResult = executeLocalGgufStreamAttempt(
+                        systemBlock = ggufSystemBlock,
+                        historyTurns = ggufHistoryTurnsSnapshot,
+                        userPrompt = userPrompt,
+                        temperatureValue = temperatureValue,
+                        turnId = turnId,
+                        aiBubbleView = aiBubbleView,
+                        bubbleViews = bubbleViews,
+                        enableThinking = PaiosModelHelper.getEnableThinking(this@MeshOverlayActivity, defaultValue = false),
+                        allowToolDetection = true
+                    )
+                    when (ggufResult) {
+                        is StreamAttemptResult.Completed -> {
+                            handleCompletedInteractiveTurn(
+                                streamedText = ggufResult.text,
+                                handledToolCall = ggufResult.handledToolCall,
+                                userPrompt = userPrompt,
+                                personaSystemPrompt = personaSystemPrompt,
+                                historySnapshot = historySnapshot,
+                                userBitmapsSnapshot = emptyList(),
+                                effectiveBitmaps = emptyList(),
+                                aiBubbleView = aiBubbleView,
+                                bubbleViews = bubbleViews,
+                                temperatureValue = temperatureValue,
+                                turnId = turnId,
+                                submittedViaVoice = submittedViaVoice
+                            )
+                        }
+                        is StreamAttemptResult.Failed -> {
+                            val err = ggufResult.error
+                            val partial = ggufResult.partialText
+                            Log.e(TAG, "[GGUF STREAM ERROR] ${err.message}", err)
+                            withContext(Dispatchers.Main) {
+                                sheetProgressBar?.visibility = View.GONE
+                                bubbleViews.hideThought()
+                                val errMsg = err.message?.takeIf { it.isNotBlank() } ?: resolveEmptyResponseFallback()
+                                val errText = if (partial.isBlank()) errMsg else "$partial\n\n*$errMsg*"
+                                aiBubbleView.text = formatMarkdownToSpannable(errText)
+                                if (activeTurnIdPendingTtlConsume == turnId) {
+                                    activeTurnIdPendingTtlConsume = -1L
+                                }
+                            }
+                        }
+                    }
+                    return@launch
+                }
+
+                val resolved = resolvedOrNull ?: getOverlayResolvedClient()
                 val isCompactBudget = !resolved.capabilities.isNanoV4 && !resolved.capabilities.isThinkingModeAvailable
                 val fullSystemBlock = buildInteractiveSystemBlock(
                     personaSystemPrompt = personaSystemPrompt,
@@ -4637,6 +5247,12 @@ class MeshOverlayActivity : Activity() {
                         activeTurnIdPendingTtlConsume = -1L
                     }
                 }
+            } finally {
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    if (toolSynthesisJob?.isActive != true) {
+                        updateSendButtonUi(false)
+                    }
+                }
             }
         }
     }
@@ -4644,6 +5260,9 @@ class MeshOverlayActivity : Activity() {
     private fun resolveOverlayAuthorLabel(
         resolved: PaiosModelHelper.ResolvedModelClient? = null
     ): String {
+        if (isLocalGgufBackendActive()) {
+            return PaiosLlamaRuntime.activeModelDisplayName(applicationContext)
+        }
         val client = resolved ?: synchronized(modelClientLock) { cachedResolvedClient }
         return if (client != null) {
             PaiosModelHelper.formatNanoAuthor(
@@ -4792,6 +5411,8 @@ class MeshOverlayActivity : Activity() {
                 aiBubbleView.text = formatMarkdownToSpannable(cleanStreamedText)
             }
             conversationHistoryPrompt += "\nUser: $userPrompt\nAssistant: $cleanStreamedText\n"
+            sessionChatTurns.add("user" to userPrompt)
+            sessionChatTurns.add("assistant" to cleanStreamedText)
             lastResponseText = cleanStreamedText
             if (effectiveBitmaps.isNotEmpty() || activeSessionBitmaps.isNotEmpty()) {
                 visualContextMemory = cleanStreamedText.take(1200)
@@ -4917,69 +5538,41 @@ class MeshOverlayActivity : Activity() {
         var retryError: Throwable? = null
         var lastFinishReason: String? = null
         try {
-            val resolved = getOverlayResolvedClient()
-            val retryBitmaps = if (hasUserPhotos) userBitmapsSnapshot else emptyList()
-            val retryRequest = PaiosModelHelper.buildRequest(
-                prompt = retryPrompt,
-                instructions = retryInstructions,
-                bitmaps = retryBitmaps,
-                maxTokens = null,
-                temperature = temperatureValue,
-                enableThinking = false,
-                useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
-                useThinkingCapability = false,
-                candidateCount = 1
-            )
-            PaiosModelHelper.inferenceMutex.withLock {
-                resolved.model.generateContentStream(retryRequest)
-                .onEach { chunk ->
-                    val candidate = chunk.candidates.firstOrNull()
-                    val piece = candidate?.text ?: ""
-                    val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
-                    if (chunkReason != null) {
-                        lastFinishReason = chunkReason
-                    }
-                    retryText += piece
-                    val cleanPreview = PaiosModelHelper.stripControlToolTags(
-                        PaiosModelHelper.stripLeadingAssistantLabel(retryText)
-                    )
-                    if (cleanPreview.isNotBlank()) {
-                        val formatted = formatMarkdownToSpannable(cleanPreview)
-                        withContext(Dispatchers.Main) {
-                            aiBubbleView.text = formatted
-                            feedOverlayStreamingTts(turnId, bubbleViews, cleanPreview)
-                            outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
-                        }
+            if (isLocalGgufBackendActive()) {
+                val ggufFallback = executeLocalGgufStreamAttempt(
+                    systemBlock = retryInstructions.orEmpty(),
+                    historyTurns = emptyList(),
+                    userPrompt = userPrompt,
+                    temperatureValue = temperatureValue,
+                    turnId = turnId,
+                    aiBubbleView = aiBubbleView,
+                    bubbleViews = bubbleViews,
+                    enableThinking = false,
+                    allowToolDetection = false
+                )
+                when (ggufFallback) {
+                    is StreamAttemptResult.Completed -> retryText = ggufFallback.text
+                    is StreamAttemptResult.Failed -> {
+                        retryText = ggufFallback.partialText
+                        retryError = ggufFallback.error
                     }
                 }
-                .catch { e ->
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    retryError = e
-                }
-                .collect {}
-            }
-
-            if (retryError != null &&
-                retryText.isBlank() &&
-                PaiosModelHelper.isPolicyCheckException(retryError!!) &&
-                retryInstructions != null
-            ) {
-                Log.w(TAG, "[POLICY FALLBACK RETRY] Tool-free fallback hit policy check; retrying bare prompt")
-                retryError = null
-                lastFinishReason = null
-                val bareRequest = PaiosModelHelper.buildRequest(
+            } else {
+                val resolved = getOverlayResolvedClient()
+                val retryBitmaps = if (hasUserPhotos) userBitmapsSnapshot else emptyList()
+                val retryRequest = PaiosModelHelper.buildRequest(
                     prompt = retryPrompt,
-                    instructions = null,
+                    instructions = retryInstructions,
                     bitmaps = retryBitmaps,
                     maxTokens = null,
                     temperature = temperatureValue,
                     enableThinking = false,
-                    useNativeSystemInstruction = false,
+                    useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
                     useThinkingCapability = false,
                     candidateCount = 1
                 )
                 PaiosModelHelper.inferenceMutex.withLock {
-                    resolved.model.generateContentStream(bareRequest)
+                    resolved.model.generateContentStream(retryRequest)
                     .onEach { chunk ->
                         val candidate = chunk.candidates.firstOrNull()
                         val piece = candidate?.text ?: ""
@@ -5006,121 +5599,170 @@ class MeshOverlayActivity : Activity() {
                     }
                     .collect {}
                 }
-            }
 
-            retryText = PaiosModelHelper.stripControlToolTags(
-                PaiosModelHelper.stripLeadingAssistantLabel(retryText)
-            )
-
-            // Auto-continue truncated tool-free fallback responses (e.g. MAX_TOKENS or mid-clause STOP)
-            var fallbackContinuationCount = 0
-            var fallbackNullReasonRetries = 0
-            var fallbackStopCutoffRetries = 0
-            var fallbackLastAddedNonWs = retryText.count { !it.isWhitespace() }
-            val fallbackLang = if (isShareLocaleEnabled()) tr("current_language") else null
-            while (retryError == null &&
-                overlayTurnSequence == turnId &&
-                !isDismissing &&
-                PaiosModelHelper.shouldContinuePartialResponse(
-                    finishReason = lastFinishReason,
-                    partialText = retryText,
-                    continuationCount = fallbackContinuationCount,
-                    lastRoundAddedChars = fallbackLastAddedNonWs,
-                    isNanoV4 = resolved.capabilities.isNanoV4,
-                    nullReasonRetryCount = fallbackNullReasonRetries,
-                    stopCutoffRetryCount = fallbackStopCutoffRetries
-                )
-            ) {
-                val normReason = PaiosModelHelper.normalizeFinishReason(lastFinishReason)
-                    ?.uppercase(Locale.ROOT)
-                if (normReason == null) {
-                    fallbackNullReasonRetries++
-                } else if (normReason == "0" || normReason == "STOP") {
-                    fallbackStopCutoffRetries++
-                }
-                fallbackContinuationCount++
-                Log.i(
-                    TAG,
-                    "[TOOL-FREE FALLBACK AUTO-CONTINUE #$fallbackContinuationCount] reason=$lastFinishReason chars=${retryText.length}"
-                )
-                withContext(Dispatchers.Main) {
-                    if (overlayTurnSequence == turnId && !isDismissing) {
-                        sheetProgressBar?.visibility = View.VISIBLE
-                    }
-                }
-                val contSpec = PaiosModelHelper.buildOverlayContinuationPrompt(
-                    originalQuestion = userPrompt,
-                    partialText = retryText,
-                    personaAnchor = personaSystemPrompt,
-                    languageCode = fallbackLang
-                )
-                val contRequest = PaiosModelHelper.buildRequest(
-                    prompt = contSpec.userPrompt,
-                    instructions = contSpec.instructions,
-                    image = null,
-                    maxTokens = null,
-                    temperature = temperatureValue,
-                    enableThinking = false,
-                    useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
-                    useThinkingCapability = false,
-                    candidateCount = 1
-                )
-                var roundText = ""
-                var roundReason: String? = null
-                var roundError: Throwable? = null
-                PaiosModelHelper.inferenceMutex.withLock {
-                    resolved.model.generateContentStream(contRequest)
-                            .onEach { chunk ->
-                        val candidate = chunk.candidates.firstOrNull()
-                        val piece = candidate?.text ?: ""
-                        val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
-                        if (chunkReason != null) {
-                            roundReason = chunkReason
-                        }
-                        roundText += piece
-                        val stitchedPreview = PaiosModelHelper.stripControlToolTags(
-                            PaiosModelHelper.stripLeadingAssistantLabel(
-                                PaiosModelHelper.stitchOverlayContinuation(retryText, roundText)
+                if (retryError != null &&
+                    retryText.isBlank() &&
+                    PaiosModelHelper.isPolicyCheckException(retryError!!) &&
+                    retryInstructions != null
+                ) {
+                    Log.w(TAG, "[POLICY FALLBACK RETRY] Tool-free fallback hit policy check; retrying bare prompt")
+                    retryError = null
+                    lastFinishReason = null
+                    val bareRequest = PaiosModelHelper.buildRequest(
+                        prompt = retryPrompt,
+                        instructions = null,
+                        bitmaps = retryBitmaps,
+                        maxTokens = null,
+                        temperature = temperatureValue,
+                        enableThinking = false,
+                        useNativeSystemInstruction = false,
+                        useThinkingCapability = false,
+                        candidateCount = 1
+                    )
+                    PaiosModelHelper.inferenceMutex.withLock {
+                        resolved.model.generateContentStream(bareRequest)
+                        .onEach { chunk ->
+                            val candidate = chunk.candidates.firstOrNull()
+                            val piece = candidate?.text ?: ""
+                            val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
+                            if (chunkReason != null) {
+                                lastFinishReason = chunkReason
+                            }
+                            retryText += piece
+                            val cleanPreview = PaiosModelHelper.stripControlToolTags(
+                                PaiosModelHelper.stripLeadingAssistantLabel(retryText)
                             )
-                        )
-                        if (stitchedPreview.isNotBlank()) {
-                            val formatted = formatMarkdownToSpannable(stitchedPreview)
-                            withContext(Dispatchers.Main) {
-                                if (overlayTurnSequence == turnId && !isDismissing) {
+                            if (cleanPreview.isNotBlank()) {
+                                val formatted = formatMarkdownToSpannable(cleanPreview)
+                                withContext(Dispatchers.Main) {
                                     aiBubbleView.text = formatted
-                                    feedOverlayStreamingTts(turnId, bubbleViews, stitchedPreview)
+                                    feedOverlayStreamingTts(turnId, bubbleViews, cleanPreview)
                                     outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                                 }
                             }
                         }
-                    }
-                    .catch { e ->
-                        if (e is kotlinx.coroutines.CancellationException) throw e
-                        roundError = e
-                    }
+                        .catch { e ->
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            retryError = e
+                        }
                         .collect {}
+                    }
                 }
 
-                if (roundError != null) {
-                    Log.w(TAG, "[TOOL-FREE FALLBACK AUTO-CONTINUE #$fallbackContinuationCount] failed: ${roundError?.message}")
-                    if (roundText.isNotBlank()) {
-                        retryText = PaiosModelHelper.stripControlToolTags(
-                            PaiosModelHelper.stripLeadingAssistantLabel(
-                                PaiosModelHelper.stitchOverlayContinuation(retryText, roundText)
-                            )
-                        )
-                    }
-                    break
-                }
-                val prevNonWs = retryText.count { !it.isWhitespace() }
-                val stitched = PaiosModelHelper.stripControlToolTags(
-                    PaiosModelHelper.stripLeadingAssistantLabel(
-                        PaiosModelHelper.stitchOverlayContinuation(retryText, roundText)
-                    )
+                retryText = PaiosModelHelper.stripControlToolTags(
+                    PaiosModelHelper.stripLeadingAssistantLabel(retryText)
                 )
-                fallbackLastAddedNonWs = stitched.count { !it.isWhitespace() } - prevNonWs
-                retryText = stitched
-                lastFinishReason = roundReason
+
+                // Auto-continue truncated tool-free fallback responses (e.g. MAX_TOKENS or mid-clause STOP)
+                var fallbackContinuationCount = 0
+                var fallbackNullReasonRetries = 0
+                var fallbackStopCutoffRetries = 0
+                var fallbackLastAddedNonWs = retryText.count { !it.isWhitespace() }
+                val fallbackLang = if (isShareLocaleEnabled()) tr("current_language") else null
+                while (retryError == null &&
+                    overlayTurnSequence == turnId &&
+                    !isDismissing &&
+                    PaiosModelHelper.shouldContinuePartialResponse(
+                        finishReason = lastFinishReason,
+                        partialText = retryText,
+                        continuationCount = fallbackContinuationCount,
+                        lastRoundAddedChars = fallbackLastAddedNonWs,
+                        isNanoV4 = resolved.capabilities.isNanoV4,
+                        nullReasonRetryCount = fallbackNullReasonRetries,
+                        stopCutoffRetryCount = fallbackStopCutoffRetries
+                    )
+                ) {
+                    val normReason = PaiosModelHelper.normalizeFinishReason(lastFinishReason)
+                        ?.uppercase(Locale.ROOT)
+                    if (normReason == null) {
+                        fallbackNullReasonRetries++
+                    } else if (normReason == "0" || normReason == "STOP") {
+                        fallbackStopCutoffRetries++
+                    }
+                    fallbackContinuationCount++
+                    Log.i(
+                        TAG,
+                        "[TOOL-FREE FALLBACK AUTO-CONTINUE #$fallbackContinuationCount] reason=$lastFinishReason chars=${retryText.length}"
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (overlayTurnSequence == turnId && !isDismissing) {
+                            sheetProgressBar?.visibility = View.VISIBLE
+                        }
+                    }
+                    val contSpec = PaiosModelHelper.buildOverlayContinuationPrompt(
+                        originalQuestion = userPrompt,
+                        partialText = retryText,
+                        personaAnchor = personaSystemPrompt,
+                        languageCode = fallbackLang
+                    )
+                    val contRequest = PaiosModelHelper.buildRequest(
+                        prompt = contSpec.userPrompt,
+                        instructions = contSpec.instructions,
+                        image = null,
+                        maxTokens = null,
+                        temperature = temperatureValue,
+                        enableThinking = false,
+                        useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
+                        useThinkingCapability = false,
+                        candidateCount = 1
+                    )
+                    var roundText = ""
+                    var roundReason: String? = null
+                    var roundError: Throwable? = null
+                    PaiosModelHelper.inferenceMutex.withLock {
+                        resolved.model.generateContentStream(contRequest)
+                                .onEach { chunk ->
+                            val candidate = chunk.candidates.firstOrNull()
+                            val piece = candidate?.text ?: ""
+                            val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
+                            if (chunkReason != null) {
+                                roundReason = chunkReason
+                            }
+                            roundText += piece
+                            val stitchedPreview = PaiosModelHelper.stripControlToolTags(
+                                PaiosModelHelper.stripLeadingAssistantLabel(
+                                    PaiosModelHelper.stitchOverlayContinuation(retryText, roundText)
+                                )
+                            )
+                            if (stitchedPreview.isNotBlank()) {
+                                val formatted = formatMarkdownToSpannable(stitchedPreview)
+                                withContext(Dispatchers.Main) {
+                                    if (overlayTurnSequence == turnId && !isDismissing) {
+                                        aiBubbleView.text = formatted
+                                        feedOverlayStreamingTts(turnId, bubbleViews, stitchedPreview)
+                                        outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
+                                    }
+                                }
+                            }
+                        }
+                        .catch { e ->
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            roundError = e
+                        }
+                            .collect {}
+                    }
+
+                    if (roundError != null) {
+                        Log.w(TAG, "[TOOL-FREE FALLBACK AUTO-CONTINUE #$fallbackContinuationCount] failed: ${roundError?.message}")
+                        if (roundText.isNotBlank()) {
+                            retryText = PaiosModelHelper.stripControlToolTags(
+                                PaiosModelHelper.stripLeadingAssistantLabel(
+                                    PaiosModelHelper.stitchOverlayContinuation(retryText, roundText)
+                                )
+                            )
+                        }
+                        break
+                    }
+                    val prevNonWs = retryText.count { !it.isWhitespace() }
+                    val stitched = PaiosModelHelper.stripControlToolTags(
+                        PaiosModelHelper.stripLeadingAssistantLabel(
+                            PaiosModelHelper.stitchOverlayContinuation(retryText, roundText)
+                        )
+                    )
+                    fallbackLastAddedNonWs = stitched.count { !it.isWhitespace() } - prevNonWs
+                    retryText = stitched
+                    lastFinishReason = roundReason
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -5162,6 +5804,8 @@ class MeshOverlayActivity : Activity() {
             if (cleanRetryText.isNotBlank()) {
                 aiBubbleView.text = formatMarkdownToSpannable(cleanRetryText)
                 conversationHistoryPrompt += "\nUser: $userPrompt\nAssistant: $cleanRetryText\n"
+                sessionChatTurns.add("user" to userPrompt)
+                sessionChatTurns.add("assistant" to cleanRetryText)
                 lastResponseText = cleanRetryText
                 if (hasUserPhotos) {
                     visualContextMemory = cleanRetryText.take(1200)
@@ -5237,6 +5881,7 @@ class MeshOverlayActivity : Activity() {
                 if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                 applyToolChipStyle(toolBubble, description)
                 sheetProgressBar?.visibility = View.VISIBLE
+                updateSendButtonUi(true)
             }
             if (overlayTurnSequence != synthTurnId || isDismissing) return@launch
 
@@ -5314,72 +5959,45 @@ class MeshOverlayActivity : Activity() {
             var synthText = ""
             var synthError: Throwable? = null
             var lastSynthFinishReason: String? = null
+            var resolvedForAuthor: PaiosModelHelper.ResolvedModelClient? = null
             try {
-                val resolved = getOverlayResolvedClient()
                 val temperatureValue = resolveTemperatureSetting()
                 val boundedPersona = PaiosModelHelper.trimSystemInstructionToWordLimit(personaSystemPrompt)
-                val request = PaiosModelHelper.buildRequest(
-                    prompt = synthesisUserBlock,
-                    instructions = boundedPersona,
-                    image = null,
-                    maxTokens = null,
-                    temperature = temperatureValue,
-                    enableThinking = false,
-                    useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
-                    useThinkingCapability = false,
-                    candidateCount = 1
-                )
-                PaiosModelHelper.inferenceMutex.withLock {
-                    resolved.model.generateContentStream(request)
-                        .onEach { chunk ->
-                        val candidate = chunk.candidates.firstOrNull()
-                        val piece = candidate?.text ?: ""
-                        val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
-                        if (chunkReason != null) {
-                            lastSynthFinishReason = chunkReason
-                        }
-                        synthText += piece
-                        val cleanPreview = PaiosModelHelper.stripControlToolTags(
-                            PaiosModelHelper.stripLeadingAssistantLabel(synthText)
-                        )
-                        if (cleanPreview.isNotBlank()) {
-                            val formatted = formatMarkdownToSpannable(cleanPreview)
-                            withContext(Dispatchers.Main) {
-                                if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
-                                synthesisBubble.text = formatted
-                                feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, cleanPreview)
-                                outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
-                            }
+                if (isLocalGgufBackendActive()) {
+                    val ggufSynth = executeLocalGgufStreamAttempt(
+                        systemBlock = boundedPersona.orEmpty(),
+                        historyTurns = emptyList(),
+                        userPrompt = synthesisUserBlock,
+                        temperatureValue = temperatureValue,
+                        turnId = synthTurnId,
+                        aiBubbleView = synthesisBubble,
+                        bubbleViews = synthesisBubbleViews,
+                        enableThinking = false,
+                        allowToolDetection = false
+                    )
+                    when (ggufSynth) {
+                        is StreamAttemptResult.Completed -> synthText = ggufSynth.text
+                        is StreamAttemptResult.Failed -> {
+                            synthText = ggufSynth.partialText
+                            synthError = ggufSynth.error
                         }
                     }
-                    .catch { e ->
-                        if (e is kotlinx.coroutines.CancellationException) throw e
-                        synthError = e
-                    }
-                        .collect {}
-                }
-
-                if (synthError != null &&
-                    synthText.isBlank() &&
-                    PaiosModelHelper.isPolicyCheckException(synthError!!) &&
-                    boundedPersona != null
-                ) {
-                    Log.w(TAG, "[POLICY FALLBACK RETRY] Tool synthesis retrying without persona instructions")
-                    synthError = null
-                    lastSynthFinishReason = null
-                    val fallbackRequest = PaiosModelHelper.buildRequest(
+                } else {
+                    val resolved = getOverlayResolvedClient()
+                    resolvedForAuthor = resolved
+                    val request = PaiosModelHelper.buildRequest(
                         prompt = synthesisUserBlock,
-                        instructions = null,
+                        instructions = boundedPersona,
                         image = null,
                         maxTokens = null,
                         temperature = temperatureValue,
                         enableThinking = false,
-                        useNativeSystemInstruction = false,
+                        useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
                         useThinkingCapability = false,
                         candidateCount = 1
                     )
                     PaiosModelHelper.inferenceMutex.withLock {
-                        resolved.model.generateContentStream(fallbackRequest)
+                        resolved.model.generateContentStream(request)
                             .onEach { chunk ->
                             val candidate = chunk.candidates.firstOrNull()
                             val piece = candidate?.text ?: ""
@@ -5388,13 +6006,15 @@ class MeshOverlayActivity : Activity() {
                                 lastSynthFinishReason = chunkReason
                             }
                             synthText += piece
-                            if (synthText.isNotBlank()) {
-                                val snapshotSynth = synthText
-                                val formatted = formatMarkdownToSpannable(snapshotSynth)
+                            val cleanPreview = PaiosModelHelper.stripControlToolTags(
+                                PaiosModelHelper.stripLeadingAssistantLabel(synthText)
+                            )
+                            if (cleanPreview.isNotBlank()) {
+                                val formatted = formatMarkdownToSpannable(cleanPreview)
                                 withContext(Dispatchers.Main) {
                                     if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                                     synthesisBubble.text = formatted
-                                    feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, snapshotSynth)
+                                    feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, cleanPreview)
                                     outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                                 }
                             }
@@ -5405,106 +6025,154 @@ class MeshOverlayActivity : Activity() {
                         }
                             .collect {}
                     }
-                }
 
-                // Auto-continue tool synthesis on v3 / truncated outputs
-                var synthContinuationCount = 0
-                var synthNullReasonRetries = 0
-                var synthStopCutoffRetries = 0
-                var synthLastAddedNonWs = synthText.count { !it.isWhitespace() }
-                while (synthError == null &&
-                    overlayTurnSequence == synthTurnId &&
-                    !isDismissing &&
-                    PaiosModelHelper.shouldContinuePartialResponse(
-                        finishReason = lastSynthFinishReason,
-                        partialText = synthText,
-                        continuationCount = synthContinuationCount,
-                        lastRoundAddedChars = synthLastAddedNonWs,
-                        isNanoV4 = resolved.capabilities.isNanoV4,
-                        nullReasonRetryCount = synthNullReasonRetries,
-                        stopCutoffRetryCount = synthStopCutoffRetries
-                    )
-                ) {
-                    val normSynthReason = PaiosModelHelper.normalizeFinishReason(lastSynthFinishReason)
-                        ?.uppercase(Locale.ROOT)
-                    if (normSynthReason == null) {
-                        synthNullReasonRetries++
-                    } else if (normSynthReason == "0" || normSynthReason == "STOP") {
-                        synthStopCutoffRetries++
-                    }
-                    synthContinuationCount++
-                    Log.i(
-                        TAG,
-                        "[OVERLAY SYNTHESIS AUTO-CONTINUE #$synthContinuationCount] reason=$lastSynthFinishReason chars=${synthText.length}"
-                    )
-                    withContext(Dispatchers.Main) {
-                        if (overlayTurnSequence == synthTurnId && !isDismissing) {
-                            sheetProgressBar?.visibility = View.VISIBLE
-                        }
-                    }
-                    val contSpec = PaiosModelHelper.buildOverlayContinuationPrompt(
-                        originalQuestion = synthesisUserBlock,
-                        partialText = synthText,
-                        personaAnchor = personaSystemPrompt,
-                        languageCode = if (isShareLocale) activeDict.optString("current_language", "en") else null,
-                        maxQuestionChars = 1200
-                    )
-                    val contRequest = PaiosModelHelper.buildRequest(
-                        prompt = contSpec.userPrompt,
-                        instructions = contSpec.instructions,
-                        image = null,
-                        maxTokens = null,
-                        temperature = temperatureValue,
-                        enableThinking = false,
-                        useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
-                        useThinkingCapability = false,
-                        candidateCount = 1
-                    )
-                    var roundText = ""
-                    var roundReason: String? = null
-                    var roundError: Throwable? = null
-                    PaiosModelHelper.inferenceMutex.withLock {
-                        resolved.model.generateContentStream(contRequest)
-                        .onEach { chunk ->
-                            val candidate = chunk.candidates.firstOrNull()
-                            val piece = candidate?.text ?: ""
-                            val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
-                            if (chunkReason != null) {
-                                roundReason = chunkReason
-                            }
-                            roundText += piece
-                            val stitchedPreview = PaiosModelHelper.stitchOverlayContinuation(synthText, roundText)
-                            if (stitchedPreview.isNotBlank()) {
-                                val formatted = formatMarkdownToSpannable(stitchedPreview)
-                                withContext(Dispatchers.Main) {
-                                    if (overlayTurnSequence == synthTurnId && !isDismissing) {
+                    if (synthError != null &&
+                        synthText.isBlank() &&
+                        PaiosModelHelper.isPolicyCheckException(synthError!!) &&
+                        boundedPersona != null
+                    ) {
+                        Log.w(TAG, "[POLICY FALLBACK RETRY] Tool synthesis retrying without persona instructions")
+                        synthError = null
+                        lastSynthFinishReason = null
+                        val fallbackRequest = PaiosModelHelper.buildRequest(
+                            prompt = synthesisUserBlock,
+                            instructions = null,
+                            image = null,
+                            maxTokens = null,
+                            temperature = temperatureValue,
+                            enableThinking = false,
+                            useNativeSystemInstruction = false,
+                            useThinkingCapability = false,
+                            candidateCount = 1
+                        )
+                        PaiosModelHelper.inferenceMutex.withLock {
+                            resolved.model.generateContentStream(fallbackRequest)
+                                .onEach { chunk ->
+                                val candidate = chunk.candidates.firstOrNull()
+                                val piece = candidate?.text ?: ""
+                                val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
+                                if (chunkReason != null) {
+                                    lastSynthFinishReason = chunkReason
+                                }
+                                synthText += piece
+                                if (synthText.isNotBlank()) {
+                                    val snapshotSynth = synthText
+                                    val formatted = formatMarkdownToSpannable(snapshotSynth)
+                                    withContext(Dispatchers.Main) {
+                                        if (overlayTurnSequence != synthTurnId || isDismissing) return@withContext
                                         synthesisBubble.text = formatted
-                                        feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, stitchedPreview)
+                                        feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, snapshotSynth)
                                         outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
                                     }
                                 }
                             }
+                            .catch { e ->
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                synthError = e
+                            }
+                                .collect {}
                         }
-                        .catch { e ->
-                            if (e is kotlinx.coroutines.CancellationException) throw e
-                            roundError = e
-                        }
-                            .collect {}
                     }
 
-                    val activeRoundError = roundError
-                    if (activeRoundError != null) {
-                        Log.w(TAG, "[OVERLAY SYNTHESIS AUTO-CONTINUE #$synthContinuationCount] failed: ${activeRoundError.message}")
-                        if (roundText.isNotBlank()) {
-                            synthText = PaiosModelHelper.stitchOverlayContinuation(synthText, roundText)
+                    // Auto-continue tool synthesis on v3 / truncated outputs
+                    var synthContinuationCount = 0
+                    var synthNullReasonRetries = 0
+                    var synthStopCutoffRetries = 0
+                    var synthLastAddedNonWs = synthText.count { !it.isWhitespace() }
+                    while (synthError == null &&
+                        overlayTurnSequence == synthTurnId &&
+                        !isDismissing &&
+                        PaiosModelHelper.shouldContinuePartialResponse(
+                            finishReason = lastSynthFinishReason,
+                            partialText = synthText,
+                            continuationCount = synthContinuationCount,
+                            lastRoundAddedChars = synthLastAddedNonWs,
+                            isNanoV4 = resolved.capabilities.isNanoV4,
+                            nullReasonRetryCount = synthNullReasonRetries,
+                            stopCutoffRetryCount = synthStopCutoffRetries
+                        )
+                    ) {
+                        val normSynthReason = PaiosModelHelper.normalizeFinishReason(lastSynthFinishReason)
+                            ?.uppercase(Locale.ROOT)
+                        if (normSynthReason == null) {
+                            synthNullReasonRetries++
+                        } else if (normSynthReason == "0" || normSynthReason == "STOP") {
+                            synthStopCutoffRetries++
                         }
-                        break
+                        synthContinuationCount++
+                        Log.i(
+                            TAG,
+                            "[OVERLAY SYNTHESIS AUTO-CONTINUE #$synthContinuationCount] reason=$lastSynthFinishReason chars=${synthText.length}"
+                        )
+                        withContext(Dispatchers.Main) {
+                            if (overlayTurnSequence == synthTurnId && !isDismissing) {
+                                sheetProgressBar?.visibility = View.VISIBLE
+                            }
+                        }
+                        val contSpec = PaiosModelHelper.buildOverlayContinuationPrompt(
+                            originalQuestion = synthesisUserBlock,
+                            partialText = synthText,
+                            personaAnchor = personaSystemPrompt,
+                            languageCode = if (isShareLocale) activeDict.optString("current_language", "en") else null,
+                            maxQuestionChars = 1200
+                        )
+                        val contRequest = PaiosModelHelper.buildRequest(
+                            prompt = contSpec.userPrompt,
+                            instructions = contSpec.instructions,
+                            image = null,
+                            maxTokens = null,
+                            temperature = temperatureValue,
+                            enableThinking = false,
+                            useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
+                            useThinkingCapability = false,
+                            candidateCount = 1
+                        )
+                        var roundText = ""
+                        var roundReason: String? = null
+                        var roundError: Throwable? = null
+                        PaiosModelHelper.inferenceMutex.withLock {
+                            resolved.model.generateContentStream(contRequest)
+                            .onEach { chunk ->
+                                val candidate = chunk.candidates.firstOrNull()
+                                val piece = candidate?.text ?: ""
+                                val chunkReason = PaiosModelHelper.normalizeFinishReason(candidate?.finishReason)
+                                if (chunkReason != null) {
+                                    roundReason = chunkReason
+                                }
+                                roundText += piece
+                                val stitchedPreview = PaiosModelHelper.stitchOverlayContinuation(synthText, roundText)
+                                if (stitchedPreview.isNotBlank()) {
+                                    val formatted = formatMarkdownToSpannable(stitchedPreview)
+                                    withContext(Dispatchers.Main) {
+                                        if (overlayTurnSequence == synthTurnId && !isDismissing) {
+                                            synthesisBubble.text = formatted
+                                            feedOverlayStreamingTts(synthTurnId, synthesisBubbleViews, stitchedPreview)
+                                            outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
+                                        }
+                                    }
+                                }
+                            }
+                            .catch { e ->
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                roundError = e
+                            }
+                                .collect {}
+                        }
+
+                        val activeRoundError = roundError
+                        if (activeRoundError != null) {
+                            Log.w(TAG, "[OVERLAY SYNTHESIS AUTO-CONTINUE #$synthContinuationCount] failed: ${activeRoundError.message}")
+                            if (roundText.isNotBlank()) {
+                                synthText = PaiosModelHelper.stitchOverlayContinuation(synthText, roundText)
+                            }
+                            break
+                        }
+                        val prevNonWs = synthText.count { !it.isWhitespace() }
+                        val stitched = PaiosModelHelper.stitchOverlayContinuation(synthText, roundText)
+                        synthLastAddedNonWs = stitched.count { !it.isWhitespace() } - prevNonWs
+                        synthText = stitched
+                        lastSynthFinishReason = roundReason
                     }
-                    val prevNonWs = synthText.count { !it.isWhitespace() }
-                    val stitched = PaiosModelHelper.stitchOverlayContinuation(synthText, roundText)
-                    synthLastAddedNonWs = stitched.count { !it.isWhitespace() } - prevNonWs
-                    synthText = stitched
-                    lastSynthFinishReason = roundReason
                 }
 
                 val finalSynthErr = synthError
@@ -5535,10 +6203,12 @@ class MeshOverlayActivity : Activity() {
                                 synthesisBubble.text = formatMarkdownToSpannable(cleanSynthText)
                             }
                             conversationHistoryPrompt += "\nUser: $userPrompt\nAssistant: $cleanSynthText\n"
+                            sessionChatTurns.add("user" to userPrompt)
+                            sessionChatTurns.add("assistant" to cleanSynthText)
                             lastResponseText = cleanSynthText
                             val aiMsg = JSONObject().apply {
                                 put("user", "Gemini")
-                                put("author", resolveOverlayAuthorLabel(resolved))
+                                put("author", resolveOverlayAuthorLabel(resolvedForAuthor))
                                 put("message", cleanSynthText)
                                 put("time", System.currentTimeMillis().toString())
                             }
@@ -5579,6 +6249,7 @@ class MeshOverlayActivity : Activity() {
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     consumePendingScreenTurnIfNeeded(turnId)
+                    updateSendButtonUi(false)
                 }
             }
         }
@@ -6145,6 +6816,14 @@ class MeshOverlayActivity : Activity() {
         temperatureValue: Float = 0.2f,
         shouldYield: (() -> Boolean)? = null,
     ): String = withContext(Dispatchers.IO) {
+        if (bitmap == null && isLocalGgufBackendActive()) {
+            return@withContext runLocalGgufOneShot(
+                systemPrompt = promptPrefixText,
+                userPrompt = userText,
+                maxTokens = maxTokens.coerceIn(1, 512),
+                temperatureValue = temperatureValue
+            )
+        }
         val resolved = getOverlayResolvedClient()
         val cleanPrefix = PaiosModelHelper.trimSystemInstructionToWordLimit(promptPrefixText)
         val clampedTokens = maxTokens.coerceIn(1, 256)
@@ -6269,7 +6948,7 @@ class MeshOverlayActivity : Activity() {
         val meshTelemetry = snapshot.meshText?.trim()?.take(1200)?.takeIf { it.isNotEmpty() }
 
         var visualSummary = ""
-        if (snapshot.bitmap != null) {
+        if (snapshot.bitmap != null && !isLocalGgufBackendActive()) {
             try {
                 if (question.isBlank() && !snapshot.cachedSummary.isNullOrBlank()) {
                     visualSummary = snapshot.cachedSummary
@@ -6314,6 +6993,13 @@ class MeshOverlayActivity : Activity() {
                     if (snapshot.bitmap !== pendingScreenBitmap) {
                         recycleBitmapSafely(snapshot.bitmap)
                     }
+                }
+            }
+        } else if (snapshot.bitmap != null) {
+            withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                activeInspectScreenBitmap = null
+                if (snapshot.bitmap !== pendingScreenBitmap) {
+                    recycleBitmapSafely(snapshot.bitmap)
                 }
             }
         }
@@ -6500,7 +7186,9 @@ class MeshOverlayActivity : Activity() {
         activeStreamJob?.cancel()
         toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
+        PaiosLlamaRuntime.cancelGeneration()
         overlayTurnSequence++
+        updateSendButtonUi(false)
         closeCachedClient()
         latestAssistBitmap = null
         latestAssistScreenText = null
@@ -6520,6 +7208,7 @@ class MeshOverlayActivity : Activity() {
         activeVisualNote = ""
         contextData = ""
         sessionMessages.clear()
+        sessionChatTurns.clear()
 
         val resultObj = JSONObject().apply {
             put("status", "success")
@@ -6681,7 +7370,9 @@ class MeshOverlayActivity : Activity() {
         activeStreamJob?.cancel()
         toolSynthesisJob?.cancel()
         visualSummaryJob?.cancel()
+        PaiosLlamaRuntime.cancelGeneration()
         overlayTurnSequence++
+        sessionChatTurns.clear()
         PaiosModelHelper.overlayActiveFlag = false
         activityScope.cancel()
         closeCachedClient()

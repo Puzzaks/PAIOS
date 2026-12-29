@@ -20,19 +20,14 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
-import java.io.BufferedInputStream
-import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
@@ -73,12 +68,6 @@ class PaiosLlamaPlugin :
         private const val MAX_REDIRECTS = 8
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
         private const val MAX_SESSION_STATE_FILES = 3
-        private const val INFERENCE_WAKELOCK_TIMEOUT_MS = 15L * 60L * 1000L
-        private val GGUF_MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46) // "GGUF"
-        private val THINKING_MODEL_REGEX = Regex(
-            "(rwkv7-g1|qwen3|qwq|deepseek-r1|\\br1\\b|thinking|reasoning|openthinker|smollm3|phi-4-reasoning|exaone-deep|magistral|cogito|sky-t1|gemma-4|gemma4)",
-            RegexOption.IGNORE_CASE
-        )
     }
 
     private lateinit var methodChannel: MethodChannel
@@ -92,39 +81,11 @@ class PaiosLlamaPlugin :
     private lateinit var stateCacheDir: File
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var nativeExecutor: ExecutorService = newNativeExecutor()
     private var pluginScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private var activity: Activity? = null
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingPickResult: MethodChannel.Result? = null
-
-    @Volatile
-    private var backendInitialized: Boolean = false
-
-    @Volatile
-    private var loadedModelPath: String? = null
-
-    @Volatile
-    private var loadedModelDesc: String? = null
-
-    @Volatile
-    private var loadedNCtxTrain: Int = 0
-
-    @Volatile
-    private var loadedSupportsThinking: Boolean = false
-
-    @Volatile
-    private var npuActive: Boolean = false
-
-    @Volatile
-    private var gpuActive: Boolean = false
-
-    @Volatile
-    private var vulkanAvailable: Boolean = false
-
-    @Volatile
-    private var backends: String = ""
 
     @Volatile
     private var currentStreamCancelled: AtomicBoolean? = null
@@ -142,14 +103,6 @@ class PaiosLlamaPlugin :
     private val activeDownloadCancelDeletePartial = AtomicBoolean(false)
     private val activeDownloadConnections = CopyOnWriteArrayList<HttpURLConnection>()
     private val downloadMetaLock = Any()
-    private val inferenceKeepAliveLock = Any()
-    private var inferenceKeepAliveCount: Int = 0
-    private var inferenceWakeLock: PowerManager.WakeLock? = null
-
-    private fun newNativeExecutor(): ExecutorService =
-        Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "paios-llama-native").apply { isDaemon = true }
-        }
 
     // ── FlutterPlugin ─────────────────────────────────────────────────────────
 
@@ -160,9 +113,6 @@ class PaiosLlamaPlugin :
         packCacheDir = File(appContext.cacheDir, "g6npu")
         stateCacheDir = File(appContext.cacheDir, "llama_state")
 
-        if (nativeExecutor.isShutdown) {
-            nativeExecutor = newNativeExecutor()
-        }
         pluginScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
         methodChannel = MethodChannel(binding.binaryMessenger, METHOD_CHANNEL)
@@ -195,12 +145,9 @@ class PaiosLlamaPlugin :
         activeDownloadId = null
         PaiosBackgroundService.setDownloadActive(appContext, false, null)
         PaiosBackgroundService.setServerActive(appContext, false)
-        releaseInferenceKeepAlive(force = true)
-        if (PaiosLlamaBridge.isLibraryLoaded) {
-            PaiosLlamaBridge.nativeCancel()
-        }
+        PaiosLlamaRuntime.releaseInferenceKeepAlive(appContext, force = true)
+        PaiosLlamaRuntime.cancelGeneration()
         pluginScope.cancel()
-        nativeExecutor.shutdown()
     }
 
     // ── ActivityAware ─────────────────────────────────────────────────────────
@@ -286,9 +233,7 @@ class PaiosLlamaPlugin :
             "unloadModel" -> handleUnloadModel(result)
 
             "cancel" -> {
-                if (PaiosLlamaBridge.isLibraryLoaded) {
-                    PaiosLlamaBridge.nativeCancel()
-                }
+                PaiosLlamaRuntime.cancelGeneration()
                 result.success(true)
             }
 
@@ -411,128 +356,108 @@ class PaiosLlamaPlugin :
             return
         }
 
-        nativeExecutor.execute {
-            val startTimeMs = SystemClock.elapsedRealtime()
-            val sb = StringBuilder()
-            var streamedTokenCount = 0
+        val startTimeMs = SystemClock.elapsedRealtime()
+        val sb = StringBuilder()
+        var streamedTokenCount = 0
 
-            val callback = object : PaiosLlamaBridge.StreamCallback {
-                override fun onPrefillProgress(processed: Int, total: Int) {
-                    mainHandler.post {
-                        if (!cancelled.get()) {
-                            events.success(
-                                mapOf(
-                                    "status" to "Loading",
-                                    "prefillProcessed" to processed,
-                                    "prefillTotal" to total
-                                )
-                            )
-                        }
-                    }
-                }
-
-                override fun onToken(token: String) {
-                    streamedTokenCount += 1
-                    val currentTokenCount = streamedTokenCount
-                    val elapsedMs = maxOf(1L, SystemClock.elapsedRealtime() - startTimeMs)
-                    sb.append(token)
-                    val fullText = sb.toString()
-                    mainHandler.post {
-                        if (!cancelled.get()) {
-                            events.success(
-                                mapOf(
-                                    "status" to "Streaming",
-                                    "response" to mapOf(
-                                        "chunk" to token,
-                                        "text" to fullText,
-                                        "tokenCount" to currentTokenCount,
-                                        "generationTimeMs" to elapsedMs
-                                    )
-                                )
-                            )
-                        }
-                    }
-                }
-
-                override fun onDone(promptTokens: Int, genTokens: Int, ttftMs: Long, tps: Double) {
-                    val finalTokenCount = if (genTokens > 0) genTokens else streamedTokenCount
-                    val elapsedMs = maxOf(1L, SystemClock.elapsedRealtime() - startTimeMs)
-                    val fullText = sb.toString()
-                    mainHandler.post {
-                        if (!cancelled.get()) {
-                            events.success(
-                                mapOf(
-                                    "status" to "Done",
-                                    "response" to mapOf(
-                                        "text" to fullText,
-                                        "tokenCount" to finalTokenCount,
-                                        "generationTimeMs" to elapsedMs,
-                                        "promptTokens" to promptTokens,
-                                        "ttftMs" to ttftMs,
-                                        "tps" to tps,
-                                        "reason" to "stop"
-                                    )
-                                )
-                            )
-                            events.endOfStream()
-                        }
-                    }
-                }
-
-                override fun onError(error: String) {
-                    mainHandler.post {
-                        if (!cancelled.get()) {
-                            events.success(
-                                mapOf(
-                                    "status" to "Error",
-                                    "error" to error
-                                )
-                            )
-                            events.endOfStream()
-                        }
-                    }
-                }
-            }
-
-            val keepAliveLabel = if (seqId == 1) "Preparing chat title…" else "Generating local AI response…"
-            acquireInferenceKeepAlive(keepAliveLabel)
-            try {
-                PaiosLlamaBridge.nativeGenerateStream(
-                    prompt = prompt,
-                    maxTokens = maxTokens,
-                    temperature = temperature,
-                    topK = topK,
-                    seed = seed,
-                    callback = callback,
-                    nKeep = nKeep,
-                    seqId = seqId,
-                    grammar = grammar
-                )
-            } catch (t: Throwable) {
-                Log.e(TAG, "Error during nativeGenerateStream", t)
+        val callback = object : PaiosLlamaBridge.StreamCallback {
+            override fun onPrefillProgress(processed: Int, total: Int) {
                 mainHandler.post {
                     if (!cancelled.get()) {
                         events.success(
                             mapOf(
-                                "status" to "Error",
-                                "error" to (t.message ?: t.javaClass.simpleName)
+                                "status" to "Loading",
+                                "prefillProcessed" to processed,
+                                "prefillTotal" to total
+                            )
+                        )
+                    }
+                }
+            }
+
+            override fun onToken(token: String) {
+                streamedTokenCount += 1
+                val currentTokenCount = streamedTokenCount
+                val elapsedMs = maxOf(1L, SystemClock.elapsedRealtime() - startTimeMs)
+                sb.append(token)
+                val fullText = sb.toString()
+                mainHandler.post {
+                    if (!cancelled.get()) {
+                        events.success(
+                            mapOf(
+                                "status" to "Streaming",
+                                "response" to mapOf(
+                                    "chunk" to token,
+                                    "text" to fullText,
+                                    "tokenCount" to currentTokenCount,
+                                    "generationTimeMs" to elapsedMs
+                                )
+                            )
+                        )
+                    }
+                }
+            }
+
+            override fun onDone(promptTokens: Int, genTokens: Int, ttftMs: Long, tps: Double) {
+                val finalTokenCount = if (genTokens > 0) genTokens else streamedTokenCount
+                val elapsedMs = maxOf(1L, SystemClock.elapsedRealtime() - startTimeMs)
+                val fullText = sb.toString()
+                mainHandler.post {
+                    if (!cancelled.get()) {
+                        events.success(
+                            mapOf(
+                                "status" to "Done",
+                                "response" to mapOf(
+                                    "text" to fullText,
+                                    "tokenCount" to finalTokenCount,
+                                    "generationTimeMs" to elapsedMs,
+                                    "promptTokens" to promptTokens,
+                                    "ttftMs" to ttftMs,
+                                    "tps" to tps,
+                                    "reason" to "stop"
+                                )
                             )
                         )
                         events.endOfStream()
                     }
                 }
-            } finally {
-                releaseInferenceKeepAlive()
+            }
+
+            override fun onError(error: String) {
+                mainHandler.post {
+                    if (!cancelled.get()) {
+                        events.success(
+                            mapOf(
+                                "status" to "Error",
+                                "error" to error
+                            )
+                        )
+                        events.endOfStream()
+                    }
+                }
             }
         }
+
+        val keepAliveLabel = if (seqId == 1) "Preparing chat title…" else "Generating local AI response…"
+        PaiosLlamaRuntime.streamGenerate(
+            context = appContext,
+            prompt = prompt,
+            maxTokens = maxTokens,
+            temperature = temperature,
+            topK = topK,
+            seed = seed,
+            nKeep = nKeep,
+            seqId = seqId,
+            grammar = grammar,
+            keepAliveLabel = keepAliveLabel,
+            callback = callback
+        )
     }
 
     override fun onCancel(arguments: Any?) {
         currentStreamCancelled?.set(true)
         currentStreamCancelled = null
-        if (PaiosLlamaBridge.isLibraryLoaded) {
-            PaiosLlamaBridge.nativeCancel()
-        }
+        PaiosLlamaRuntime.cancelGeneration()
     }
 
     // ── Device / SoC Detection ────────────────────────────────────────────────
@@ -616,16 +541,16 @@ class PaiosLlamaPlugin :
             "kernelsInstalled" to kernelsInstalled,
             "libraryLoaded" to PaiosLlamaBridge.isLibraryLoaded,
             "loadError" to PaiosLlamaBridge.loadError,
-            "loadedModelPath" to loadedModelPath,
-            "loadedModelDesc" to loadedModelDesc,
-            "nCtxTrain" to loadedNCtxTrain,
-            "supportsThinking" to loadedSupportsThinking,
+            "loadedModelPath" to PaiosLlamaRuntime.loadedModelPath,
+            "loadedModelDesc" to PaiosLlamaRuntime.loadedModelDesc,
+            "nCtxTrain" to PaiosLlamaRuntime.loadedNCtxTrain,
+            "supportsThinking" to PaiosLlamaRuntime.loadedSupportsThinking,
             "cpuCores" to Runtime.getRuntime().availableProcessors(),
-            "npuActive" to npuActive,
-            "gpuActive" to gpuActive,
-            "vulkanAvailable" to vulkanAvailable,
+            "npuActive" to PaiosLlamaRuntime.npuActive,
+            "gpuActive" to PaiosLlamaRuntime.gpuActive,
+            "vulkanAvailable" to PaiosLlamaRuntime.vulkanAvailable,
             "thermalStatus" to thermalStatus,
-            "backends" to backends,
+            "backends" to PaiosLlamaRuntime.backends,
             "totalRamBytes" to totalRamBytes,
             "availRamBytes" to availRamBytes,
             "lowMemory" to lowMemory,
@@ -647,25 +572,9 @@ class PaiosLlamaPlugin :
             return
         }
 
-        nativeExecutor.execute {
+        PaiosLlamaRuntime.nativeExecutor.execute {
             try {
-                kernelsDir.mkdirs()
-                packCacheDir.mkdirs()
-                val raw = PaiosLlamaBridge.nativeInitBackend(
-                    kernelsDir.absolutePath,
-                    packCacheDir.absolutePath,
-                    enableG6Npu
-                )
-                val json = JSONObject(raw)
-                if (json.optBoolean("ok", false)) {
-                    backendInitialized = true
-                    npuActive = json.optBoolean("npu_active", false)
-                    gpuActive = json.optBoolean("gpu_active", gpuActive)
-                    if (json.has("vulkan_available")) {
-                        vulkanAvailable = json.optBoolean("vulkan_available", false)
-                    }
-                    backends = json.optString("backends", backends)
-                }
+                val json = PaiosLlamaRuntime.initBackendSync(appContext, enableG6Npu)
                 val map = LinkedHashMap(jsonObjectToMap(json))
                 if (json.has("vulkan_available")) {
                     map["vulkanAvailable"] = json.optBoolean("vulkan_available", false)
@@ -701,69 +610,21 @@ class PaiosLlamaPlugin :
             return
         }
 
-        if (PaiosLlamaBridge.isLibraryLoaded) {
-            PaiosLlamaBridge.nativeCancel()
-        }
+        PaiosLlamaRuntime.cancelGeneration()
 
-        nativeExecutor.execute {
-            acquireInferenceKeepAlive("Loading local AI model…")
+        PaiosLlamaRuntime.nativeExecutor.execute {
             try {
-                kernelsDir.mkdirs()
-                packCacheDir.mkdirs()
-                if (!backendInitialized) {
-                    val initRaw = PaiosLlamaBridge.nativeInitBackend(
-                        kernelsDir.absolutePath,
-                        packCacheDir.absolutePath,
-                        useNpu
-                    )
-                    val initJson = JSONObject(initRaw)
-                    if (initJson.optBoolean("ok", false)) {
-                        backendInitialized = true
-                        if (initJson.has("vulkan_available")) {
-                            vulkanAvailable = initJson.optBoolean("vulkan_available", false)
-                        }
-                        backends = initJson.optString("backends", backends)
-                    }
-                }
-
-                // Clear cached model state before C++ calls unload_locked() so Dart never sees stale state on failure
-                loadedModelPath = null
-                loadedModelDesc = null
-                loadedNCtxTrain = 0
-                loadedSupportsThinking = false
-                npuActive = false
-                gpuActive = false
-
-                val raw = PaiosLlamaBridge.nativeLoadModel(
-                    modelPath,
-                    nCtx,
-                    nThreads,
-                    nThreadsBatch,
-                    useNpu,
-                    useGpu,
-                    kvCacheType,
-                    gpuLayerPercent
+                val json = PaiosLlamaRuntime.loadModelSync(
+                    context = appContext,
+                    modelPath = modelPath,
+                    nCtx = nCtx,
+                    nThreads = nThreads,
+                    nThreadsBatch = nThreadsBatch,
+                    useNpu = useNpu,
+                    useGpu = useGpu,
+                    kvCacheType = kvCacheType,
+                    gpuLayerPercent = gpuLayerPercent
                 )
-                val json = JSONObject(raw)
-                if (json.optBoolean("ok", false)) {
-                    loadedModelPath = modelPath
-                    loadedModelDesc = json.optString("model_desc", "")
-                    loadedNCtxTrain = json.optInt("n_ctx_train", 0)
-                    loadedSupportsThinking = detectGgufSupportsThinking(modelPath, loadedModelDesc)
-                    npuActive = json.optBoolean("npu_active", false)
-                    gpuActive = json.optBoolean("gpu_active", false)
-                    if (json.has("vulkan_available")) {
-                        vulkanAvailable = json.optBoolean("vulkan_available", false)
-                    }
-                    backends = json.optString("backends", backends)
-                } else {
-                    loadedModelPath = null
-                    loadedModelDesc = null
-                    loadedNCtxTrain = 0
-                    loadedSupportsThinking = false
-                    npuActive = false
-                    gpuActive = false
-                }
                 val map = LinkedHashMap(jsonObjectToMap(json))
                 if (json.has("vulkan_available")) {
                     map["vulkanAvailable"] = json.optBoolean("vulkan_available", false)
@@ -771,40 +632,22 @@ class PaiosLlamaPlugin :
                 if (json.has("n_ctx_train")) {
                     map["nCtxTrain"] = json.optInt("n_ctx_train", 0)
                 }
-                map["supportsThinking"] = loadedSupportsThinking
+                map["supportsThinking"] = PaiosLlamaRuntime.loadedSupportsThinking
                 mainHandler.post { result.success(map) }
             } catch (t: Throwable) {
-                loadedModelPath = null
-                loadedModelDesc = null
-                loadedNCtxTrain = 0
-                loadedSupportsThinking = false
-                npuActive = false
-                gpuActive = false
                 Log.e(TAG, "loadModel failed", t)
                 mainHandler.post {
                     result.error("LOAD_MODEL_ERROR", t.message ?: t.javaClass.simpleName, null)
                 }
-            } finally {
-                releaseInferenceKeepAlive()
             }
         }
     }
 
     private fun handleUnloadModel(result: MethodChannel.Result) {
-        if (PaiosLlamaBridge.isLibraryLoaded) {
-            PaiosLlamaBridge.nativeCancel()
-        }
-        nativeExecutor.execute {
+        PaiosLlamaRuntime.cancelGeneration()
+        PaiosLlamaRuntime.nativeExecutor.execute {
             try {
-                if (PaiosLlamaBridge.isLibraryLoaded) {
-                    PaiosLlamaBridge.nativeUnloadModel()
-                }
-                loadedModelPath = null
-                loadedModelDesc = null
-                loadedNCtxTrain = 0
-                loadedSupportsThinking = false
-                npuActive = false
-                gpuActive = false
+                PaiosLlamaRuntime.unloadModelSync()
                 mainHandler.post { result.success(true) }
             } catch (t: Throwable) {
                 Log.e(TAG, "unloadModel failed", t)
@@ -829,7 +672,7 @@ class PaiosLlamaPlugin :
             return
         }
 
-        nativeExecutor.execute {
+        PaiosLlamaRuntime.nativeExecutor.execute {
             try {
                 val formatted = PaiosLlamaBridge.nativeFormatChat(
                     roles.toTypedArray(),
@@ -891,22 +734,13 @@ class PaiosLlamaPlugin :
                     return@launch
                 }
 
-                val currentlyLoaded = loadedModelPath?.let {
+                val currentlyLoaded = PaiosLlamaRuntime.loadedModelPath?.let {
                     runCatching { File(it).canonicalPath }.getOrNull()
                 }
                 if (currentlyLoaded != null && currentlyLoaded == targetFile.path) {
-                    if (PaiosLlamaBridge.isLibraryLoaded) {
-                        PaiosLlamaBridge.nativeCancel()
-                    }
-                    val unloadFuture = nativeExecutor.submit {
-                        if (PaiosLlamaBridge.isLibraryLoaded) {
-                            PaiosLlamaBridge.nativeUnloadModel()
-                        }
-                        loadedModelPath = null
-                        loadedModelDesc = null
-                        loadedNCtxTrain = 0
-                        npuActive = false
-                        gpuActive = false
+                    PaiosLlamaRuntime.cancelGeneration()
+                    val unloadFuture = PaiosLlamaRuntime.nativeExecutor.submit {
+                        PaiosLlamaRuntime.unloadModelSync()
                     }
                     unloadFuture.get()
                 }
@@ -1145,7 +979,7 @@ class PaiosLlamaPlugin :
             return
         }
 
-        nativeExecutor.execute {
+        PaiosLlamaRuntime.nativeExecutor.execute {
             try {
                 stateCacheDir.mkdirs()
                 val targetFile = resolveSessionStateFile(sessionId)
@@ -1180,7 +1014,7 @@ class PaiosLlamaPlugin :
             return
         }
 
-        nativeExecutor.execute {
+        PaiosLlamaRuntime.nativeExecutor.execute {
             try {
                 val targetFile = resolveSessionStateFile(sessionId)
                 if (!targetFile.exists() || !targetFile.isFile) {
@@ -1275,7 +1109,7 @@ class PaiosLlamaPlugin :
                         if (n <= 0) break
                         headerRead += n
                     }
-                    if (headerRead == 4 && header.contentEquals(GGUF_MAGIC)) {
+                    if (headerRead == 4 && header.contentEquals(PaiosLlamaRuntime.GGUF_MAGIC)) {
                         isValidGguf = true
                         FileOutputStream(tempFile).use { output ->
                             output.write(header, 0, 4)
@@ -1997,242 +1831,6 @@ class PaiosLlamaPlugin :
         }
     }
 
-    private fun acquireInferenceKeepAlive(label: String) {
-        synchronized(inferenceKeepAliveLock) {
-            inferenceKeepAliveCount += 1
-            runCatching {
-                val wl = inferenceWakeLock ?: run {
-                    val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "paios:llama_inference")?.apply {
-                        setReferenceCounted(false)
-                    }?.also { inferenceWakeLock = it }
-                }
-                wl?.acquire(INFERENCE_WAKELOCK_TIMEOUT_MS)
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to acquire inference WakeLock: ${err.message}")
-            }
-            PaiosBackgroundService.setInferenceActive(appContext, true, label)
-        }
-    }
-
-    private fun releaseInferenceKeepAlive(force: Boolean = false) {
-        synchronized(inferenceKeepAliveLock) {
-            if (force) {
-                inferenceKeepAliveCount = 0
-            } else if (inferenceKeepAliveCount > 0) {
-                inferenceKeepAliveCount -= 1
-            }
-            if (inferenceKeepAliveCount <= 0) {
-                inferenceKeepAliveCount = 0
-                runCatching {
-                    inferenceWakeLock?.let { wl ->
-                        if (wl.isHeld) {
-                            wl.release()
-                        }
-                    }
-                }.onFailure { err ->
-                    Log.w(TAG, "Failed to release inference WakeLock: ${err.message}")
-                }
-                PaiosBackgroundService.setInferenceActive(appContext, false, null)
-            }
-        }
-    }
-
-    private fun detectGgufSupportsThinking(modelPath: String, modelDesc: String?): Boolean {
-        val fromMetadata = runCatching {
-            val file = File(modelPath)
-            if (!file.exists() || !file.isFile || file.length() < 24L) {
-                return@runCatching false
-            }
-            BufferedInputStream(FileInputStream(file), 64 * 1024).use { input ->
-                val magic = ByteArray(4)
-                readFully(input, magic, 4)
-                if (!magic.contentEquals(GGUF_MAGIC)) {
-                    return@runCatching false
-                }
-                val version = readLeUInt32(input)
-                if (version != 2L && version != 3L) {
-                    return@runCatching false
-                }
-                // tensor_count (uint64)
-                readLeUInt64(input)
-                val kvCount = readLeUInt64(input)
-                if (kvCount <= 0L || kvCount > 65536L) {
-                    return@runCatching false
-                }
-
-                val maxKv = minOf(kvCount, 4096L)
-                for (i in 0L until maxKv) {
-                    val key = readGgufString(input, maxBytes = 1024) ?: return@runCatching false
-                    val valueType = readLeUInt32(input).toInt()
-                    if ((key == "tokenizer.chat_template" || key.startsWith("tokenizer.chat_template.")) &&
-                        valueType == 8
-                    ) {
-                        val template = readGgufString(input, maxBytes = 512 * 1024)
-                        if (template != null) {
-                            val lower = template.lowercase()
-                            if (lower.contains("<think>") ||
-                                lower.contains("</think>") ||
-                                lower.contains("enable_thinking") ||
-                                lower.contains("<|thought|>") ||
-                                lower.contains("<thought>") ||
-                                lower.contains("<|channel>thought") ||
-                                lower.contains("<channel|>")
-                            ) {
-                                return@runCatching true
-                            }
-                        }
-                    } else if (key == "tokenizer.ggml.tokens" && valueType == 9) {
-                        val elemType = readLeUInt32(input).toInt()
-                        val arrLen = readLeUInt64(input)
-                        if (elemType == 8 && arrLen in 1L..500_000L) {
-                            for (tIdx in 0L until arrLen) {
-                                val strLen = readLeUInt64(input)
-                                if (strLen < 0L || strLen > 1024L * 1024L) {
-                                    return@runCatching false
-                                }
-                                if (strLen == 7L || strLen == 8L || strLen == 10L || strLen == 17L) {
-                                    val buf = ByteArray(strLen.toInt())
-                                    readFully(input, buf, buf.size)
-                                    val tok = String(buf, Charsets.UTF_8)
-                                    if (tok == "<think>" ||
-                                        tok == "</think>" ||
-                                        tok == "<|channel>thought" ||
-                                        tok == "<channel|>"
-                                    ) {
-                                        return@runCatching true
-                                    }
-                                } else {
-                                    skipFully(input, strLen)
-                                }
-                            }
-                        } else {
-                            if (!skipGgufArrayBody(input, elemType, arrLen)) {
-                                return@runCatching false
-                            }
-                        }
-                    } else {
-                        if (!skipGgufValue(input, valueType)) {
-                            return@runCatching false
-                        }
-                    }
-                }
-                false
-            }
-        }.getOrDefault(false)
-
-        if (fromMetadata) return true
-
-        val fileName = File(modelPath).name
-        if (THINKING_MODEL_REGEX.containsMatchIn(fileName)) return true
-        if (!modelDesc.isNullOrBlank() && THINKING_MODEL_REGEX.containsMatchIn(modelDesc)) return true
-        return false
-    }
-
-    private fun readFully(input: InputStream, buf: ByteArray, len: Int) {
-        var offset = 0
-        while (offset < len) {
-            val n = input.read(buf, offset, len - offset)
-            if (n < 0) throw EOFException("Unexpected EOF reading GGUF metadata")
-            offset += n
-        }
-    }
-
-    private fun skipFully(input: InputStream, bytes: Long) {
-        var remaining = bytes
-        val scratch = ByteArray(4096)
-        while (remaining > 0L) {
-            val skipped = input.skip(remaining)
-            if (skipped > 0L) {
-                remaining -= skipped
-            } else {
-                val toRead = minOf(remaining, scratch.size.toLong()).toInt()
-                val n = input.read(scratch, 0, toRead)
-                if (n < 0) throw EOFException("Unexpected EOF skipping GGUF metadata")
-                remaining -= n.toLong()
-            }
-        }
-    }
-
-    private fun readLeUInt32(input: InputStream): Long {
-        val b = ByteArray(4)
-        readFully(input, b, 4)
-        return (b[0].toLong() and 0xFFL) or
-            ((b[1].toLong() and 0xFFL) shl 8) or
-            ((b[2].toLong() and 0xFFL) shl 16) or
-            ((b[3].toLong() and 0xFFL) shl 24)
-    }
-
-    private fun readLeUInt64(input: InputStream): Long {
-        val b = ByteArray(8)
-        readFully(input, b, 8)
-        return (b[0].toLong() and 0xFFL) or
-            ((b[1].toLong() and 0xFFL) shl 8) or
-            ((b[2].toLong() and 0xFFL) shl 16) or
-            ((b[3].toLong() and 0xFFL) shl 24) or
-            ((b[4].toLong() and 0xFFL) shl 32) or
-            ((b[5].toLong() and 0xFFL) shl 40) or
-            ((b[6].toLong() and 0xFFL) shl 48) or
-            ((b[7].toLong() and 0xFFL) shl 56)
-    }
-
-    private fun readGgufString(input: InputStream, maxBytes: Int): String? {
-        val len = readLeUInt64(input)
-        if (len < 0L || len > 16L * 1024L * 1024L) return null
-        if (len > maxBytes.toLong()) {
-            skipFully(input, len)
-            return null
-        }
-        val buf = ByteArray(len.toInt())
-        if (buf.isNotEmpty()) {
-            readFully(input, buf, buf.size)
-        }
-        return String(buf, Charsets.UTF_8)
-    }
-
-    private fun ggufScalarSize(type: Int): Long = when (type) {
-        0, 1, 7 -> 1L // UINT8, INT8, BOOL
-        2, 3 -> 2L    // UINT16, INT16
-        4, 5, 6 -> 4L // UINT32, INT32, FLOAT32
-        10, 11, 12 -> 8L // UINT64, INT64, FLOAT64
-        else -> -1L
-    }
-
-    private fun skipGgufValue(input: InputStream, type: Int): Boolean {
-        val scalar = ggufScalarSize(type)
-        if (scalar > 0L) {
-            skipFully(input, scalar)
-            return true
-        }
-        return when (type) {
-            8 -> { // STRING
-                val len = readLeUInt64(input)
-                if (len < 0L || len > 64L * 1024L * 1024L) return false
-                skipFully(input, len)
-                true
-            }
-            9 -> { // ARRAY
-                val elemType = readLeUInt32(input).toInt()
-                val arrLen = readLeUInt64(input)
-                skipGgufArrayBody(input, elemType, arrLen)
-            }
-            else -> false
-        }
-    }
-
-    private fun skipGgufArrayBody(input: InputStream, elemType: Int, arrLen: Long): Boolean {
-        if (arrLen < 0L || arrLen > 10_000_000L) return false
-        val scalar = ggufScalarSize(elemType)
-        if (scalar > 0L) {
-            skipFully(input, scalar * arrLen)
-            return true
-        }
-        for (i in 0L until arrLen) {
-            if (!skipGgufValue(input, elemType)) return false
-        }
-        return true
-    }
-
     private fun verifyGgufHeader(file: File): Boolean = runCatching {
         if (!file.exists() || file.length() < 4L) return@runCatching false
         val header = ByteArray(4)
@@ -2243,7 +1841,7 @@ class PaiosLlamaPlugin :
                 if (n <= 0) break
                 readTotal += n
             }
-            readTotal == 4 && header.contentEquals(GGUF_MAGIC)
+            readTotal == 4 && header.contentEquals(PaiosLlamaRuntime.GGUF_MAGIC)
         }
     }.getOrDefault(false)
 

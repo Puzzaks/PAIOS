@@ -71,6 +71,15 @@ class ChatPageState extends State<ChatPage> {
       defaultTargetPlatform == TargetPlatform.macOS ||
       defaultTargetPlatform == TargetPlatform.linux;
 
+  bool _isLlamaBackend(PaiosChatController engine) {
+    try {
+      final dynamic dyn = engine;
+      return dyn.isLlamaBackend == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -82,14 +91,29 @@ class ChatPageState extends State<ChatPage> {
           final engine = readChatController(context);
           final bool unavailable =
               !engine.isAiCoreAvailable && !engine.isDemoMode;
-          if (unavailable || engine.isLoading || engine.isContinuing) {
+          if (unavailable ||
+              engine.isLoading ||
+              engine.isContinuing ||
+              _isLlamaBackend(engine)) {
             return;
           }
           engine.pendingImageBytes = image.bytes;
           engine.pendingImageName = image.name;
         },
         onDragStateChanged: (bool isDragging) {
-          if (!mounted || _isDraggingImage == isDragging) return;
+          if (!mounted) return;
+          if (isDragging) {
+            final engine = readChatController(context);
+            if (_isLlamaBackend(engine)) {
+              if (_isDraggingImage) {
+                setState(() {
+                  _isDraggingImage = false;
+                });
+              }
+              return;
+            }
+          }
+          if (_isDraggingImage == isDragging) return;
           setState(() {
             _isDraggingImage = isDragging;
           });
@@ -123,7 +147,7 @@ class ChatPageState extends State<ChatPage> {
       return KeyEventResult.handled;
     }
     if (engine.prompt.text.trim().isNotEmpty ||
-        engine.pendingImageBytes != null) {
+        (!_isLlamaBackend(engine) && engine.pendingImageBytes != null)) {
       HapticFeedback.lightImpact();
       engine.generateStream();
     }
@@ -577,11 +601,12 @@ class ChatPageState extends State<ChatPage> {
                 availableVal?.toString().toLowerCase() == "false" ||
                 statusCodeVal == 0 ||
                 statusCodeVal?.toString() == "0");
+        final bool isLlamaBackend = _isLlamaBackend(engine);
         final bool isLlamaActive = () {
           if (kIsWeb) return false;
           try {
             final dynamic dyn = engine;
-            if (dyn.isLlamaBackend == true) {
+            if (isLlamaBackend) {
               final dynamic llama = dyn.llamaService;
               return llama.isModelLoaded == true ||
                   llama.isLoadingModel == true;
@@ -938,7 +963,8 @@ class ChatPageState extends State<ChatPage> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (engine.pendingImageBytes != null)
+                            if (!isLlamaBackend &&
+                                engine.pendingImageBytes != null)
                               Padding(
                                 padding:
                                     const EdgeInsets.fromLTRB(20, 6, 20, 0),
@@ -1404,22 +1430,27 @@ class ChatPageState extends State<ChatPage> {
                                 readOnly: !isCurrentRoute || aiCoreUnavailable,
                                 decoration: InputDecoration(
                                   isDense: true,
-                                  prefixIcon: IconButton(
-                                    icon: const Icon(
-                                      Icons.add_photo_alternate_outlined,
-                                      size: 24,
-                                    ),
-                                    tooltip:
-                                        engine.dict.value("attach_image"),
-                                    onPressed: (aiCoreUnavailable ||
-                                            engine.isLoading ||
-                                            engine.isContinuing)
-                                        ? null
-                                        : () {
-                                            HapticFeedback.lightImpact();
-                                            engine.pickImageAttachment();
-                                          },
-                                  ),
+                                  contentPadding: isLlamaBackend
+                                      ? const EdgeInsets.fromLTRB(16, 12, 8, 12)
+                                      : null,
+                                  prefixIcon: isLlamaBackend
+                                      ? null
+                                      : IconButton(
+                                          icon: const Icon(
+                                            Icons.add_photo_alternate_outlined,
+                                            size: 24,
+                                          ),
+                                          tooltip:
+                                              engine.dict.value("attach_image"),
+                                          onPressed: (aiCoreUnavailable ||
+                                                  engine.isLoading ||
+                                                  engine.isContinuing)
+                                              ? null
+                                              : () {
+                                                  HapticFeedback.lightImpact();
+                                                  engine.pickImageAttachment();
+                                                },
+                                        ),
                                   suffixIcon: (engine.isLoading ||
                                           engine.isContinuing)
                                       ? IconButton(
@@ -1530,7 +1561,7 @@ class ChatPageState extends State<ChatPage> {
                     ],
                   ),
                 ),
-                    if (kIsWeb && _isDraggingImage)
+                    if (kIsWeb && _isDraggingImage && !isLlamaBackend)
                       Positioned.fill(
                         child: IgnorePointer(
                           child: Padding(
