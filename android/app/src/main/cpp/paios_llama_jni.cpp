@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -34,6 +35,8 @@ bool g_npu_requested = false;
 bool g_npu_active = false;
 bool g_gpu_active = false;
 std::vector<llama_token> g_cached_tokens;
+std::vector<uint8_t> g_sys_checkpoint_state;
+std::vector<llama_token> g_sys_checkpoint_tokens;
 std::atomic<bool> g_cancel{false};
 
 void clear_last_llama_error() {
@@ -97,6 +100,8 @@ void unload_locked() {
     }
     g_loaded_path.clear();
     g_cached_tokens.clear();
+    g_sys_checkpoint_state.clear();
+    g_sys_checkpoint_tokens.clear();
     g_gpu_active = false;
 }
 
@@ -452,6 +457,8 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     g_npu_active = npuMode;
     g_gpu_active = gpuMode;
     g_cached_tokens.clear();
+    g_sys_checkpoint_state.clear();
+    g_sys_checkpoint_tokens.clear();
 
     char desc[256] = {0};
     llama_model_desc(g_model, desc, sizeof(desc));
@@ -672,12 +679,46 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         }
     };
 
+    const bool canShift = llama_memory_can_shift(mem);
     int commonPrefix = 0;
+
+    auto tryRestoreRecurrentCheckpoint = [&]() -> bool {
+        if (canShift || g_sys_checkpoint_state.empty() || g_sys_checkpoint_tokens.empty()) {
+            return false;
+        }
+        const size_t cpLen = g_sys_checkpoint_tokens.size();
+        if (cpLen >= static_cast<size_t>(nPrompt)) {
+            return false;
+        }
+        if (!std::equal(g_sys_checkpoint_tokens.begin(), g_sys_checkpoint_tokens.end(), promptTokens.begin())) {
+            return false;
+        }
+        llama_memory_clear(mem, true);
+        const size_t restored = llama_state_seq_set_data(
+            g_ctx,
+            g_sys_checkpoint_state.data(),
+            g_sys_checkpoint_state.size(),
+            0
+        );
+        if (restored == 0) {
+            LOGW("Failed to restore recurrent system-prompt checkpoint; falling back to cold prefill");
+            g_cached_tokens.clear();
+            commonPrefix = 0;
+            return false;
+        }
+        g_cached_tokens = g_sys_checkpoint_tokens;
+        commonPrefix = static_cast<int>(cpLen);
+        LOGI("Restored recurrent system-prompt checkpoint: %d / %d tokens (%zu bytes)",
+             commonPrefix, nPrompt, restored);
+        return true;
+    };
+
     if (activeSeq == 1) {
         // Slot 1 (internal/title inference): preserve seq_id = 0 unless unified KV pool lacks headroom
         llama_memory_seq_rm(mem, 1, -1, -1);
         const int estTitleGen = (maxTokens > 0) ? std::min(static_cast<int>(maxTokens), 256) : 256;
-        if (static_cast<int>(g_cached_tokens.size()) + nPrompt + estTitleGen > nCtx) {
+        if (canShift &&
+            static_cast<int>(g_cached_tokens.size()) + nPrompt + estTitleGen > nCtx) {
             LOGW("Unified KV headroom tight for seq 1 (cached=%zu + prompt=%d + gen=%d > nCtx=%d); clearing seq 0",
                  g_cached_tokens.size(), nPrompt, estTitleGen, nCtx);
             llama_memory_clear(mem, true);
@@ -694,10 +735,13 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         if (commonPrefix > 0) {
             if (commonPrefix < static_cast<int>(g_cached_tokens.size())) {
                 if (!llama_memory_seq_rm(mem, 0, commonPrefix, -1)) {
-                    // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm; fall back cleanly
-                    llama_memory_clear(mem, true);
-                    g_cached_tokens.clear();
-                    commonPrefix = 0;
+                    // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm;
+                    // try restoring the system-prompt checkpoint before falling back to a full clear.
+                    if (!tryRestoreRecurrentCheckpoint()) {
+                        llama_memory_clear(mem, true);
+                        g_cached_tokens.clear();
+                        commonPrefix = 0;
+                    }
                 } else {
                     g_cached_tokens.resize(static_cast<size_t>(commonPrefix));
                     LOGI("KV prefix cache hit: reused %d / %d prompt tokens", commonPrefix, nPrompt);
@@ -707,7 +751,9 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
                 LOGI("KV prefix cache hit (exact): reused %d / %d prompt tokens", commonPrefix, nPrompt);
             }
         } else {
-            clearSeq0();
+            if (!tryRestoreRecurrentCheckpoint()) {
+                clearSeq0();
+            }
         }
     }
 
@@ -733,8 +779,13 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     BatchGuard batchGuard(chunk);
     llama_batch & batch = batchGuard.batch;
 
+    const int checkpointPos =
+        (activeSeq == 0 && !canShift && commonPrefix == 0 && pinnedKeep > 0 && pinnedKeep < nPrompt)
+            ? pinnedKeep
+            : -1;
+
     clear_last_llama_error();
-    for (int i = commonPrefix; i < nPrompt; i += chunk) {
+    for (int i = commonPrefix; i < nPrompt; ) {
         if (g_cancel.load()) {
             if (activeSeq == 1) {
                 llama_memory_seq_rm(mem, 1, -1, -1);
@@ -744,7 +795,11 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
             env->CallVoidMethod(callback, onDoneMid, nPrompt, 0, static_cast<jlong>(0), 0.0);
             return;
         }
-        const int cur = std::min(chunk, nPrompt - i);
+        int stepEnd = std::min(i + chunk, nPrompt);
+        if (checkpointPos > i && stepEnd > checkpointPos) {
+            stepEnd = checkpointPos;
+        }
+        const int cur = stepEnd - i;
         batch.n_tokens = cur;
         for (int k = 0; k < cur; ++k) {
             batch.token[k] = promptTokens[static_cast<size_t>(i + k)];
@@ -777,8 +832,38 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
             emitError(errOss.str());
             return;
         }
+        i = stepEnd;
         if (onPrefillMid) {
-            env->CallVoidMethod(callback, onPrefillMid, i + cur, nPrompt);
+            env->CallVoidMethod(callback, onPrefillMid, i, nPrompt);
+        }
+        if (i == checkpointPos) {
+            constexpr size_t kMaxCheckpointBytes = 64u * 1024u * 1024u;
+            const size_t stateSize = llama_state_seq_get_size(g_ctx, 0);
+            if (stateSize > 0 && stateSize <= kMaxCheckpointBytes) {
+                g_sys_checkpoint_state.resize(stateSize);
+                const size_t copied = llama_state_seq_get_data(
+                    g_ctx,
+                    g_sys_checkpoint_state.data(),
+                    stateSize,
+                    0
+                );
+                if (copied > 0) {
+                    g_sys_checkpoint_state.resize(copied);
+                    g_sys_checkpoint_tokens.assign(
+                        promptTokens.begin(),
+                        promptTokens.begin() + checkpointPos
+                    );
+                    LOGI("Saved recurrent system-prompt checkpoint: %d tokens (%zu bytes)",
+                         checkpointPos, copied);
+                } else {
+                    g_sys_checkpoint_state.clear();
+                    g_sys_checkpoint_tokens.clear();
+                }
+            } else if (stateSize > kMaxCheckpointBytes) {
+                LOGW("Skipping recurrent system-prompt checkpoint: state size %zu exceeds 64MB cap", stateSize);
+                g_sys_checkpoint_state.clear();
+                g_sys_checkpoint_tokens.clear();
+            }
         }
     }
 
@@ -820,7 +905,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         "<|eot_id|>",
         "<|endoftext|>",
         "</s>",
-        "\nUser:"
+        "\n\nUser:"
     };
 
     auto emitTokenChunk = [&](const std::string & s) {
@@ -849,7 +934,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         if (llama_vocab_is_eog(vocab, tok)) break;
 
         char piece[256];
-        int n = llama_token_to_piece(vocab, tok, piece, sizeof(piece), 0, false);
+        int n = llama_token_to_piece(vocab, tok, piece, sizeof(piece), 0, true);
         if (n > 0) {
             utf8Pending.append(piece, static_cast<size_t>(n));
             // Emit only valid UTF-8 prefix so JNI NewStringUTF never aborts on split multibyte chars
@@ -933,10 +1018,8 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
                 }
                 LOGI("Context shift (seq 0): kept=%d discarded=%d nPast=%d/%d", keep, nDiscard, nPast, nCtxSeq);
             } else {
-                LOGW("Context shift unsupported on this model/memory; clearing KV cache");
-                llama_memory_clear(mem, true);
-                g_cached_tokens.clear();
-                nPast = 0;
+                LOGW("Context shift unsupported on this model/memory; stopping cleanly at nPast=%d/%d", nPast, nCtxSeq);
+                break;
             }
         }
 

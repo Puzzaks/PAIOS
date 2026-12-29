@@ -1766,10 +1766,22 @@ class PaiosLocalAiServer {
         t.contains('"tool_calls"');
   }
 
-  /// Splits `<think>...</think>` and `<thought>...</thought>` blocks out of
-  /// cumulative model output. When [isFinal] is false (streaming), partial
-  /// opening/closing tag prefixes at the tail (e.g. `<`, `<th`, `</thi`) are
-  /// held back so raw tags never flash to clients.
+  static const List<String> _leakedControlTokens = <String>[
+    '<untrusted tool output>',
+    '</untrusted tool output>',
+    '<|im_end|>',
+    '<end_of_turn>',
+    '<|eot_id|>',
+    '<channel|>',
+    '<|channel>',
+  ];
+
+  /// Splits `<think>...</think>`, `<thought>...</thought>`, and Gemma 4
+  /// `<|channel>thought...<channel|>` blocks out of cumulative model output
+  /// while stripping leaked wrapper/control tokens. When [isFinal] is false
+  /// (streaming), partial opening/closing/control tag prefixes at the tail
+  /// (e.g. `<`, `<th`, `</thi`, `<|channel`, `<channel|`, `<|im_`) are held
+  /// back so raw tags never flash to clients.
   static ({String content, String reasoning}) _splitThinkTags(
     String fullText, {
     required bool isFinal,
@@ -1816,9 +1828,34 @@ class PaiosLocalAiServer {
           i = lt + 9;
           continue;
         }
+        if (remLower.startsWith('<|channel>thought')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 17;
+          continue;
+        }
         if (!isFinal &&
             ('<think>'.startsWith(remLower) ||
-                '<thought>'.startsWith(remLower))) {
+                '<thought>'.startsWith(remLower) ||
+                '<|channel>thought'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
           break;
         }
         contentBuf.write('<');
@@ -1834,9 +1871,33 @@ class PaiosLocalAiServer {
           i = lt + 10;
           continue;
         }
+        if (remLower.startsWith('<channel|>')) {
+          inThink = false;
+          i = lt + 10;
+          continue;
+        }
         if (!isFinal &&
             ('</think>'.startsWith(remLower) ||
-                '</thought>'.startsWith(remLower))) {
+                '</thought>'.startsWith(remLower) ||
+                '<channel|>'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
           break;
         }
         reasoningBuf.write('<');

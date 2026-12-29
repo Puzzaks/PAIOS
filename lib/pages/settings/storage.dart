@@ -416,6 +416,48 @@ class _StorageSettingsState extends State<StorageSettings> {
                                         color: colorScheme.onSurfaceVariant,
                                       ),
                                     ),
+                                    if (model.isSplit)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: model.isComplete
+                                              ? colorScheme.secondaryContainer
+                                              : colorScheme.errorContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (!model.isComplete) ...[
+                                              Icon(
+                                                Icons.warning_amber_rounded,
+                                                size: 12,
+                                                color: colorScheme
+                                                    .onErrorContainer,
+                                              ),
+                                              const SizedBox(width: 3),
+                                            ],
+                                            Text(
+                                              model.isComplete
+                                                  ? '${model.shardCount} parts'
+                                                  : '${model.shardCount}/${model.expectedShardCount} parts · Incomplete',
+                                              style: textTheme.labelSmall
+                                                  ?.copyWith(
+                                                color: model.isComplete
+                                                    ? colorScheme
+                                                        .onSecondaryContainer
+                                                    : colorScheme
+                                                        .onErrorContainer,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     if (llama.isModelLoaded &&
                                         llama.loadedModelPath == model.path)
                                       Container(

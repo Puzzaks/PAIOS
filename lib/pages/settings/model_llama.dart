@@ -168,6 +168,124 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
     );
   }
 
+  Widget _buildQueuedDownloadsSection(
+    BuildContext context,
+    AIEngine engine,
+    LlamaLocalService llama,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final List<QueuedGgufDownload> queued = llama.queuedDownloads;
+    if (queued.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.queue_rounded,
+                size: 16,
+                color: colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Queued Downloads (${queued.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              if (queued.length > 1)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    llama.clearDownloadQueue();
+                  },
+                  child: Text(engine.dict.value('hf_token_clear')),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final QueuedGgufDownload item in queued)
+            Builder(
+              builder: (BuildContext context) {
+                final String rawDisplay = item.displayName;
+                final String title =
+                    rawDisplay.isNotEmpty ? rawDisplay : item.filename;
+                final int shardTotal = item.shardTotal;
+                final int shardIndex = item.shardIndex;
+                final int expectedBytes = item.expectedBytes;
+                final List<String> meta = <String>[
+                  if (shardTotal > 1)
+                    'part $shardIndex/$shardTotal',
+                  if (expectedBytes > 0)
+                    engine.convertSize(expectedBytes, false),
+                ];
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w500,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                            if (meta.isNotEmpty)
+                              Text(
+                                meta.join(' • '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: engine.dict.value('gguf_cancel_download'),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          llama.cancelQueuedDownload(item.id);
+                        },
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 18,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
   String _kvCacheLabel(AIEngine engine, String kvType) {
     switch (kvType) {
       case 'f16':
@@ -858,7 +976,11 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                 cards.cardGroup([
                   if (isDownloadingOtherCustom)
                     _buildGgufDownloadCardSection(context, engine, llama),
-                  if (llama.localModels.isEmpty && !isDownloadingOtherCustom)
+                  if (llama.queuedDownloads.isNotEmpty)
+                    _buildQueuedDownloadsSection(context, engine, llama),
+                  if (llama.localModels.isEmpty &&
+                      !isDownloadingOtherCustom &&
+                      llama.queuedDownloads.isEmpty)
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 20,
@@ -893,7 +1015,11 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                     ),
                                   ),
                                   const SizedBox(height: 2),
-                                  Row(
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
                                     children: [
                                       Text(
                                         engine.convertSize(
@@ -904,10 +1030,50 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                           color: colorScheme.onSurfaceVariant,
                                         ),
                                       ),
+                                      if (model.isSplit)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: model.isComplete
+                                                ? colorScheme.secondaryContainer
+                                                : colorScheme.errorContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (!model.isComplete) ...[
+                                                Icon(
+                                                  Icons.warning_amber_rounded,
+                                                  size: 12,
+                                                  color: colorScheme
+                                                      .onErrorContainer,
+                                                ),
+                                                const SizedBox(width: 3),
+                                              ],
+                                              Text(
+                                                model.isComplete
+                                                    ? '${model.shardCount} parts'
+                                                    : '${model.shardCount}/${model.expectedShardCount} parts · Incomplete',
+                                                style: textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: model.isComplete
+                                                      ? colorScheme
+                                                          .onSecondaryContainer
+                                                      : colorScheme
+                                                          .onErrorContainer,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
                                       if (llama.isModelLoaded &&
-                                          llama.loadedModelPath ==
-                                              model.path) ...[
-                                        const SizedBox(width: 8),
+                                          llama.loadedModelPath == model.path)
                                         Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 8,
@@ -928,7 +1094,6 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                             ),
                                           ),
                                         ),
-                                      ],
                                     ],
                                   ),
                                 ],

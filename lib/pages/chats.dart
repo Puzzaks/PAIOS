@@ -325,6 +325,139 @@ class ChatsPageState extends State<ChatsPage> {
     return 0;
   }
 
+  bool _shouldShowLocalGgufSetupBanner(PaiosChatController engine) {
+    if (!supportsNativeSettingsPages) return false;
+    bool isLlamaModelLoaded = false;
+    bool isLlamaLoading = false;
+    bool isRealAiCoreReady = false;
+    try {
+      final dynamic dynEngine = engine;
+      isLlamaModelLoaded = dynEngine.llamaService?.isModelLoaded == true;
+      isLlamaLoading = dynEngine.llamaService?.isLoadingModel == true;
+      if (isLlamaModelLoaded || isLlamaLoading) {
+        return false;
+      }
+      if (engine.isDemoMode) {
+        // In Demo Mode `isAvailable` is forced true for the simulator, so real
+        // AICore is not ready and the user should still be offered Local GGUF.
+        return true;
+      }
+      if (dynEngine.isInitialized == false && dynEngine.isInitializing == true) {
+        return false;
+      }
+      final bool isAvailable = dynEngine.isAvailable is bool
+          ? dynEngine.isAvailable as bool
+          : engine.isAiCoreAvailable;
+      isRealAiCoreReady = isAvailable && engine.isAiCoreAvailable;
+    } catch (_) {
+      return false;
+    }
+    return !isRealAiCoreReady;
+  }
+
+  Widget _buildLocalGgufSetupBanner(
+    BuildContext context,
+    PaiosChatController engine,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(15, 10, 15, 6),
+      child: Card(
+        key: const ValueKey<String>('chats_local_gguf_setup_banner'),
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        color: scheme.secondaryContainer,
+        clipBehavior: Clip.hardEdge,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.5),
+          ),
+        ),
+        child: InkWell(
+          onTap: () {
+            openLlamaModelSettingsPage(context);
+          },
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.memory_rounded,
+                    color: scheme.primary,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        engine.dict.value("intro_gguf_fallback_title"),
+                        style: textTheme.titleSmall?.copyWith(
+                          color: scheme.onSecondaryContainer,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        engine.dict.value("intro_gguf_fallback_desc"),
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSecondaryContainer
+                              .withValues(alpha: 0.85),
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.tune_rounded,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              engine.dict.value("intro_gguf_fallback_cta"),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelLarge?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildDisconnectedBanner(
     BuildContext context,
     PaiosChatController engine,
@@ -868,6 +1001,8 @@ class ChatsPageState extends State<ChatsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (_shouldShowLocalGgufSetupBanner(engine))
+                      _buildLocalGgufSetupBanner(context, engine),
                     if (engine.isLoading && engine.currentChat == "0")
                       Category.settings(
                         title: engine.dict.value("new_chat"),

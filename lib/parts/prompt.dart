@@ -286,20 +286,22 @@ class Prompt{
     String activeModelLabel,
   ) {
     final label = activeModelLabel.trim();
-    if (label.isEmpty) return text;
-    final identity = '$label (running locally on-device via llama.cpp)';
+    if (label.isEmpty || text.trim().isEmpty) return text;
+    if (_isDefaultPaiosSelfIntroPersona(text)) {
+      return 'You are PAIOS, running locally on $label. Only mention your name or model if the user asks.';
+    }
     return text
         .replaceAll(
           RegExp(r"Google'?s?\s+Gemini\s+Nano", caseSensitive: false),
-          identity,
+          label,
         )
         .replaceAll(
           RegExp(r"Google'?s?\s+AI\s*Core(?:\s+service)?", caseSensitive: false),
-          identity,
+          label,
         )
         .replaceAll(
           RegExp(r'\bGemini\s+Nano\b(?!\s+docs\b)', caseSensitive: false),
-          identity,
+          label,
         );
   }
 
@@ -322,12 +324,18 @@ class Prompt{
     required bool addTime,
     required bool shareLocale,
     required String currentLocale,
+    bool isLocalGguf = false,
   }) {
     if (!addTime && !shareLocale) return "";
     String contextData = "\n\n### [CONTEXTUAL DATA]";
     if (addTime) {
-      contextData +=
-          "\n - Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}";
+      if (isLocalGguf) {
+        contextData +=
+            "\n - Current Date: ${DateFormat('yyyy-MM-dd').format(DateTime.now())}";
+      } else {
+        contextData +=
+            "\n - Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}";
+      }
     }
     if (shareLocale) {
       contextData += "\n - Language: $currentLocale";
@@ -446,6 +454,7 @@ class Prompt{
         addTime: addTime,
         shareLocale: shareLocale,
         currentLocale: currentLocale,
+        isLocalGguf: isLocalGguf,
       ).trimLeft();
       if (contextualData.isNotEmpty) {
         sections.add(contextualData);
@@ -493,6 +502,7 @@ class Prompt{
       addTime: addTime,
       shareLocale: shareLocale,
       currentLocale: currentLocale,
+      isLocalGguf: isLocalGguf,
     );
 
     // ── 3. Positive guidelines ───────────────────────────────────────────────
@@ -520,7 +530,9 @@ class Prompt{
     }
     if (addTime) {
       guidelines.add(
-        "Use Current Time from [CONTEXTUAL DATA] when the user asks about the current date or time.",
+        isLocalGguf
+            ? "Use Current Date from [CONTEXTUAL DATA] when the user asks about today's date."
+            : "Use Current Time from [CONTEXTUAL DATA] when the user asks about the current date or time.",
       );
     }
     output += "\n\n## [GUIDELINES]";
@@ -600,7 +612,8 @@ class Prompt{
             normalized.contains('you are %appname%')) &&
         (normalized.contains('assistant') ||
             normalized.contains('puzzak') ||
-            normalized.contains('on-device'));
+            normalized.contains('on-device') ||
+            normalized.contains('running locally on'));
   }
 
   /// Builds a compact app-grouped summary of [tools] for continuation prompts so
@@ -709,7 +722,9 @@ class Prompt{
     }
     if (addTime) {
       buffer.writeln(
-        "Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}",
+        isLocalGguf
+            ? "Current Date: ${DateFormat('yyyy-MM-dd').format(DateTime.now())}"
+            : "Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}",
       );
     }
     if (!isJsonDraft && boundedToolsSummary.isNotEmpty) {

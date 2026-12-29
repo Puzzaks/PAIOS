@@ -8,6 +8,7 @@ import 'package:geminilocal/pages/archived_chats.dart';
 import 'package:geminilocal/pages/settings.dart';
 import 'package:geminilocal/pages/settings/chat.dart';
 import 'package:geminilocal/pages/settings/logs.dart';
+import 'package:geminilocal/pages/settings/model_llama.dart';
 import 'package:geminilocal/pages/support/model_selector_dialog.dart';
 
 bool get supportsNativeSettingsPages => true;
@@ -81,6 +82,16 @@ void openSettingsPage(BuildContext context) {
     MaterialPageRoute<void>(
       builder: (BuildContext _) => const SettingsPage(),
       settings: const RouteSettings(name: 'SettingsPage'),
+    ),
+  );
+}
+
+void openLlamaModelSettingsPage(BuildContext context) {
+  Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (BuildContext _) => const LlamaModelSettingsPage(),
+      settings: const RouteSettings(name: 'LlamaModelSettingsPage'),
     ),
   );
 }

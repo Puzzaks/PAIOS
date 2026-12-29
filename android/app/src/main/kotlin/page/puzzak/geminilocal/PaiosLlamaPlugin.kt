@@ -76,7 +76,7 @@ class PaiosLlamaPlugin :
         private const val INFERENCE_WAKELOCK_TIMEOUT_MS = 15L * 60L * 1000L
         private val GGUF_MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46) // "GGUF"
         private val THINKING_MODEL_REGEX = Regex(
-            "(rwkv7-g1|qwen3|qwq|deepseek-r1|\\br1\\b|thinking|reasoning|openthinker|smollm3|phi-4-reasoning|exaone-deep|magistral|cogito|sky-t1)",
+            "(rwkv7-g1|qwen3|qwq|deepseek-r1|\\br1\\b|thinking|reasoning|openthinker|smollm3|phi-4-reasoning|exaone-deep|magistral|cogito|sky-t1|gemma-4|gemma4)",
             RegexOption.IGNORE_CASE
         )
     }
@@ -2075,7 +2075,9 @@ class PaiosLlamaPlugin :
                                 lower.contains("</think>") ||
                                 lower.contains("enable_thinking") ||
                                 lower.contains("<|thought|>") ||
-                                lower.contains("<thought>")
+                                lower.contains("<thought>") ||
+                                lower.contains("<|channel>thought") ||
+                                lower.contains("<channel|>")
                             ) {
                                 return@runCatching true
                             }
@@ -2089,11 +2091,15 @@ class PaiosLlamaPlugin :
                                 if (strLen < 0L || strLen > 1024L * 1024L) {
                                     return@runCatching false
                                 }
-                                if (strLen == 7L || strLen == 8L) {
+                                if (strLen == 7L || strLen == 8L || strLen == 10L || strLen == 17L) {
                                     val buf = ByteArray(strLen.toInt())
                                     readFully(input, buf, buf.size)
                                     val tok = String(buf, Charsets.UTF_8)
-                                    if (tok == "<think>" || tok == "</think>") {
+                                    if (tok == "<think>" ||
+                                        tok == "</think>" ||
+                                        tok == "<|channel>thought" ||
+                                        tok == "<channel|>"
+                                    ) {
                                         return@runCatching true
                                     }
                                 } else {

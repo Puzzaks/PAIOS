@@ -408,6 +408,145 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     );
   }
 
+  Widget _buildDownloadQueueBanner(
+    BuildContext context,
+    AIEngine engine,
+    LlamaLocalService llama,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final List<QueuedGgufDownload> queued = llama.queuedDownloads;
+    if (queued.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.queue_rounded,
+                size: 15,
+                color: colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Download Queue (${queued.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              if (queued.length > 1)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    llama.clearDownloadQueue();
+                  },
+                  child: Text(engine.dict.value('hf_token_clear')),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 132),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final QueuedGgufDownload item in queued)
+                    Builder(
+                      builder: (BuildContext context) {
+                        final String rawDisplay = item.displayName;
+                        final String title = rawDisplay.isNotEmpty
+                            ? rawDisplay
+                            : item.filename;
+                        final int shardTotal = item.shardTotal;
+                        final int shardIndex = item.shardIndex;
+                        final int expectedBytes = item.expectedBytes;
+                        final List<String> meta = <String>[
+                          if (shardTotal > 1)
+                            'part $shardIndex/$shardTotal',
+                          if (expectedBytes > 0)
+                            engine.convertSize(expectedBytes, false),
+                        ];
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.labelSmall?.copyWith(
+                                        fontWeight: FontWeight.w500,
+                                        color: colorScheme.onSurface,
+                                      ),
+                                    ),
+                                    if (meta.isNotEmpty)
+                                      Text(
+                                        meta.join(' • '),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.labelSmall?.copyWith(
+                                          fontSize: 11,
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.close_rounded, size: 16),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 28,
+                                  minHeight: 28,
+                                ),
+                                tooltip:
+                                    engine.dict.value('gguf_cancel_download'),
+                                onPressed: () {
+                                  HapticFeedback.lightImpact();
+                                  llama.cancelQueuedDownload(item.id);
+                                },
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildFileRow(
     BuildContext context,
     AIEngine engine,
@@ -422,15 +561,30 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     for (final m in llama.localModels) {
       if (m.name == file.filename ||
           m.path.endsWith('/${file.filename}') ||
-          m.path.endsWith('\\${file.filename}')) {
+          m.path.endsWith('\\${file.filename}') ||
+          (file.shardFilenames.isNotEmpty &&
+              (m.path.endsWith('/${file.shardFilenames.first}') ||
+                  m.path.endsWith('\\${file.shardFilenames.first}')))) {
         installed = m;
         break;
       }
     }
 
     final String downloadId = '${repo.id}/${file.filename}';
-    final bool isDownloadingThis =
-        llama.isDownloading && llama.activeDownloadId == downloadId;
+    final bool isDownloadingThis = llama.isDownloading &&
+        (llama.activeDownloadId == downloadId ||
+            file.shardFilenames.any(
+              (String s) => llama.activeDownloadId == '${repo.id}/$s',
+            ));
+    final List<QueuedGgufDownload> queuedForFile = llama.queuedDownloads
+        .where(
+          (QueuedGgufDownload q) =>
+              q.repoId == repo.id &&
+              (q.filename == file.filename ||
+                  file.shardFilenames.contains(q.filename)),
+        )
+        .toList();
+    final bool isQueuedThis = queuedForFile.isNotEmpty;
     final bool isLoadedThis = installed != null &&
         llama.isModelLoaded &&
         llama.loadedModelPath == installed.path;
@@ -481,12 +635,59 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                           ),
                         ),
                       ),
+                    if (file.isSplit)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.tertiaryContainer,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '${file.shardCount} parts',
+                          style: textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: colorScheme.onTertiaryContainer,
+                          ),
+                        ),
+                      ),
                     if (file.sizeBytes > 0)
                       Text(
                         engine.convertSize(file.sizeBytes, false),
                         style: textTheme.labelSmall?.copyWith(
                           color: colorScheme.primary,
                           fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    if (isQueuedThis && !isDownloadingThis)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.schedule_rounded,
+                              size: 11,
+                              color: colorScheme.onPrimaryContainer,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Queued',
+                              style: textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     _buildRamFitBadge(context, engine, ramFit),
@@ -542,36 +743,52 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
               },
               child: Text(engine.dict.value('gguf_cancel_download')),
             )
+          else if (isQueuedThis)
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                for (final QueuedGgufDownload q in queuedForFile) {
+                  llama.cancelQueuedDownload(q.id);
+                }
+              },
+              child: Text(engine.dict.value('gguf_cancel_download')),
+            )
           else
             FilledButton.tonal(
               style: FilledButton.styleFrom(
                 visualDensity: VisualDensity.compact,
               ),
-              onPressed: llama.isDownloading
-                  ? null
-                  : () async {
-                      HapticFeedback.lightImpact();
-                      final String? path = await llama.downloadCustomGguf(
-                        id: downloadId,
-                        name: file.filename,
-                        filename: file.filename,
-                        url: file.downloadUrl,
-                        expectedBytes: file.sizeBytes,
-                        hfToken: _hfToken,
-                      );
-                      if (path == null &&
-                          context.mounted &&
-                          llama.lastError != null &&
-                          llama.lastError!.isNotEmpty) {
-                        final String errText =
-                            llama.lastError == 'insufficient_storage'
-                                ? engine.dict.value('gguf_insufficient_storage')
-                                : engine.dict.value('gguf_download_failed');
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(errText)),
-                        );
-                      }
-                    },
+              onPressed: () async {
+                HapticFeedback.lightImpact();
+                final bool wasBusy =
+                    llama.isDownloading || llama.queuedDownloads.isNotEmpty;
+                final String? result = await llama.enqueueDownload(
+                  repoId: repo.id,
+                  filename: file.filename,
+                  displayName: file.filename,
+                  expectedBytes: file.sizeBytes > 0 ? file.sizeBytes : null,
+                  shardFilenames: file.shardFilenames,
+                );
+                if (!context.mounted) return;
+                if (result == null &&
+                    llama.lastError != null &&
+                    llama.lastError!.isNotEmpty) {
+                  final String errText =
+                      llama.lastError == 'insufficient_storage'
+                          ? engine.dict.value('gguf_insufficient_storage')
+                          : engine.dict.value('gguf_download_failed');
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(errText)),
+                  );
+                } else if (wasBusy) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Queued: ${file.filename}')),
+                  );
+                }
+              },
               child: Text(engine.dict.value('gguf_download')),
             ),
         ],
@@ -833,6 +1050,8 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
             children: [
               if (llama.isDownloading)
                 _buildPinnedDownloadBanner(context, engine, llama),
+              if (llama.queuedDownloads.isNotEmpty)
+                _buildDownloadQueueBanner(context, engine, llama),
               Expanded(
                 child: CustomScrollView(
                   slivers: [

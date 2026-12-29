@@ -197,12 +197,21 @@ class LocalGgufModel {
   final String name;
   final String path;
   final int sizeBytes;
+  final List<String> shardPaths;
+  final int shardCount;
+  final int expectedShardCount;
 
   const LocalGgufModel({
     required this.name,
     required this.path,
     required this.sizeBytes,
+    this.shardPaths = const <String>[],
+    this.shardCount = 1,
+    this.expectedShardCount = 1,
   });
+
+  bool get isSplit => expectedShardCount > 1;
+  bool get isComplete => shardCount >= expectedShardCount;
 
   factory LocalGgufModel.fromMap(Map<dynamic, dynamic> map) {
     final rawSize = map['sizeBytes'];
@@ -211,12 +220,41 @@ class LocalGgufModel {
         : (rawSize is num
             ? rawSize.toInt()
             : int.tryParse(rawSize?.toString() ?? '') ?? 0);
+    final path = (map['path'] ?? '').toString();
     return LocalGgufModel(
       name: (map['name'] ?? '').toString(),
-      path: (map['path'] ?? '').toString(),
+      path: path,
       sizeBytes: parsedSize,
+      shardPaths: path.isNotEmpty ? <String>[path] : const <String>[],
     );
   }
+}
+
+class QueuedGgufDownload {
+  final String id;
+  final String repoId;
+  final String filename;
+  final String displayName;
+  final int expectedBytes;
+  final int shardIndex;
+  final int shardTotal;
+  final String url;
+  final String? hfToken;
+
+  const QueuedGgufDownload({
+    required this.id,
+    required this.repoId,
+    required this.filename,
+    required this.displayName,
+    this.expectedBytes = 0,
+    this.shardIndex = 1,
+    this.shardTotal = 1,
+    required this.url,
+    this.hfToken,
+  });
+
+  bool get isSplitShard => shardTotal > 1;
+  String get shardLabel => isSplitShard ? '$shardIndex/$shardTotal' : '';
 }
 
 class CuratedGgufPreset {
@@ -280,6 +318,123 @@ class LlamaLocalService extends ChangeNotifier {
     ),
   ];
 
+  static final RegExp splitShardRegex = RegExp(
+    r'^(.*)-(\d{5})-of-(\d{5})\.gguf$',
+    caseSensitive: false,
+  );
+
+  static String _basename(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    return normalized.split('/').last.trim();
+  }
+
+  static String _dirname(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    final idx = normalized.lastIndexOf('/');
+    return idx >= 0 ? normalized.substring(0, idx) : '';
+  }
+
+  static String _cleanModelDisplayName(String filename) {
+    final base = _basename(filename);
+    final shardMatch = splitShardRegex.firstMatch(base);
+    if (shardMatch != null) {
+      final clean = shardMatch.group(1)?.trim() ?? '';
+      if (clean.isNotEmpty) return clean;
+    }
+    if (base.toLowerCase().endsWith('.gguf')) {
+      final stripped = base.substring(0, base.length - 5).trim();
+      if (stripped.isNotEmpty) return stripped;
+    }
+    return base;
+  }
+
+  static List<LocalGgufModel> groupLocalModels(List<LocalGgufModel> rawModels) {
+    if (rawModels.isEmpty) return const <LocalGgufModel>[];
+    final List<LocalGgufModel> singles = <LocalGgufModel>[];
+    final Map<
+            String,
+            ({
+              String baseName,
+              int expectedCount,
+              List<({int index, LocalGgufModel model})> shards,
+            })>
+        splitGroups = {};
+
+    for (final model in rawModels) {
+      final filename = _basename(model.path.isNotEmpty ? model.path : model.name);
+      final match = splitShardRegex.firstMatch(filename);
+      if (match == null) {
+        singles.add(
+          LocalGgufModel(
+            name: model.name,
+            path: model.path,
+            sizeBytes: model.sizeBytes,
+            shardPaths: model.shardPaths.isNotEmpty
+                ? model.shardPaths
+                : (model.path.isNotEmpty ? <String>[model.path] : const <String>[]),
+            shardCount: 1,
+            expectedShardCount: 1,
+          ),
+        );
+        continue;
+      }
+
+      final baseName = match.group(1)!.trim();
+      final shardIndex = int.tryParse(match.group(2)!) ?? 1;
+      final expectedCount = int.tryParse(match.group(3)!) ?? 1;
+      if (expectedCount <= 1) {
+        singles.add(
+          LocalGgufModel(
+            name: model.name,
+            path: model.path,
+            sizeBytes: model.sizeBytes,
+            shardPaths: model.path.isNotEmpty ? <String>[model.path] : const <String>[],
+            shardCount: 1,
+            expectedShardCount: 1,
+          ),
+        );
+        continue;
+      }
+
+      final dirKey = _dirname(model.path).toLowerCase();
+      final groupKey = '$dirKey|${baseName.toLowerCase()}|$expectedCount';
+      final group = splitGroups.putIfAbsent(
+        groupKey,
+        () => (
+          baseName: baseName,
+          expectedCount: expectedCount,
+          shards: <({int index, LocalGgufModel model})>[],
+        ),
+      );
+      group.shards.add((index: shardIndex, model: model));
+    }
+
+    final List<LocalGgufModel> grouped = <LocalGgufModel>[...singles];
+    for (final group in splitGroups.values) {
+      group.shards.sort((a, b) => a.index.compareTo(b.index));
+      final primary = group.shards.first.model;
+      final totalBytes = group.shards.fold<int>(
+        0,
+        (sum, entry) => sum + entry.model.sizeBytes,
+      );
+      final paths = List<String>.unmodifiable(
+        group.shards.map((entry) => entry.model.path),
+      );
+      grouped.add(
+        LocalGgufModel(
+          name: group.baseName.isNotEmpty ? group.baseName : primary.name,
+          path: primary.path,
+          sizeBytes: totalBytes,
+          shardPaths: paths,
+          shardCount: paths.length,
+          expectedShardCount: group.expectedCount,
+        ),
+      );
+    }
+
+    return List<LocalGgufModel>.unmodifiable(grouped);
+  }
+
   LlamaDeviceInfo? _deviceInfo;
   List<LocalGgufModel> _localModels = const [];
   bool _isLoadingModel = false;
@@ -288,6 +443,9 @@ class LlamaLocalService extends ChangeNotifier {
   bool _isDownloading = false;
   String? _activeDownloadId;
   String? _activeDownloadName;
+  String? _activeDownloadFilename;
+  int _downloadSessionSeq = 0;
+  final List<QueuedGgufDownload> _downloadQueue = <QueuedGgufDownload>[];
   double _downloadProgress = 0.0;
   String _downloadStatusText = '';
   static const double _emaSpeedAlpha = 0.25;
@@ -339,20 +497,16 @@ class LlamaLocalService extends ChangeNotifier {
   String? get loadedModelName {
     final path = loadedModelPath;
     if (path == null || path.trim().isEmpty) return null;
-    final normalized = path.replaceAll('\\', '/');
-    final base = normalized.split('/').last;
-    if (base.isEmpty) return null;
-    if (base.toLowerCase().endsWith('.gguf')) {
-      final stripped = base.substring(0, base.length - 5);
-      return stripped.isNotEmpty ? stripped : base;
-    }
-    return base;
+    final clean = _cleanModelDisplayName(path);
+    return clean.isNotEmpty ? clean : null;
   }
 
   String? get lastError => _lastError;
   bool get isDownloading => _isDownloading;
   String? get activeDownloadId => _activeDownloadId;
   String? get activeDownloadName => _activeDownloadName;
+  List<QueuedGgufDownload> get queuedDownloads =>
+      List<QueuedGgufDownload>.unmodifiable(_downloadQueue);
   double get downloadProgress => _downloadProgress;
   String get downloadStatusText => _downloadStatusText;
   int get downloadReceivedBytes => _downloadReceivedBytes;
@@ -605,11 +759,12 @@ class LlamaLocalService extends ChangeNotifier {
     try {
       final rawModels = await _methodChannel.invokeMethod<dynamic>('listLocalModels');
       if (rawModels is List) {
-        _localModels = rawModels
+        final parsed = rawModels
             .whereType<Map>()
             .map((m) => LocalGgufModel.fromMap(m))
             .where((m) => m.path.isNotEmpty)
             .toList(growable: false);
+        _localModels = groupLocalModels(parsed);
       }
     } on MissingPluginException {
       // Ignore on unsupported / test environments without channel mock.
@@ -848,12 +1003,26 @@ class LlamaLocalService extends ChangeNotifier {
     '</think>',
     '<thought>',
     '</thought>',
+    '<|channel>thought',
+    '<channel|>',
   ];
 
+  static const int _maxThinkTagLiteralLen = 17; // '<|channel>thought'.length
+
   static final RegExp _thinkTagRegex = RegExp(
-    r'<(/?)(?:think|thought)>',
+    r'<(?:(/)?(?:think|thought)>|\|channel>thought[ \t]*\r?\n?|(channel\|)>)',
     caseSensitive: false,
   );
+
+  static final RegExp _leakedControlTokensRegex = RegExp(
+    r'</?untrusted\s+tool\s+output>|<\|im_end\|>|<end_of_turn>|<\|eot_id\|>|<channel\|>|<\|channel>',
+    caseSensitive: false,
+  );
+
+  static String sanitizeModelOutput(String text) {
+    if (text.isEmpty || !text.contains('<')) return text;
+    return text.replaceAll(_leakedControlTokensRegex, '');
+  }
 
   static ParsedThinkResult splitThinkTags(
     String raw, {
@@ -871,7 +1040,7 @@ class LlamaLocalService extends ChangeNotifier {
     String working = raw;
     if (!isFinal) {
       final int lastLt = working.lastIndexOf('<');
-      if (lastLt >= 0 && (working.length - lastLt) < 10) {
+      if (lastLt >= 0 && (working.length - lastLt) < _maxThinkTagLiteralLen) {
         final String tail = working.substring(lastLt).toLowerCase();
         final bool isPartialTag = _thinkTagLiterals.any(
           (tag) => tail.length < tag.length && tag.startsWith(tail),
@@ -886,14 +1055,14 @@ class LlamaLocalService extends ChangeNotifier {
     if (matches.isEmpty) {
       if (startsInsideThink) {
         return ParsedThinkResult(
-          thought: working.trim(),
+          thought: sanitizeModelOutput(working).trim(),
           text: '',
           isInsideThink: true,
         );
       }
       return ParsedThinkResult(
         thought: '',
-        text: working,
+        text: sanitizeModelOutput(working),
         isInsideThink: false,
       );
     }
@@ -923,7 +1092,7 @@ class LlamaLocalService extends ChangeNotifier {
         textBuf.write(segment);
       }
 
-      final bool isClosing = m.group(1) == '/';
+      final bool isClosing = m.group(1) == '/' || m.group(2) != null;
       if (isClosing) {
         hadCloseTag = true;
         if (!inThink && textBuf.isNotEmpty) {
@@ -946,8 +1115,8 @@ class LlamaLocalService extends ChangeNotifier {
       }
     }
 
-    final String thought = thoughtBuf.toString().trim();
-    String text = textBuf.toString();
+    final String thought = sanitizeModelOutput(thoughtBuf.toString()).trim();
+    String text = sanitizeModelOutput(textBuf.toString());
     if (hadCloseTag || startsInsideThink) {
       text = text.trimLeft();
     }
@@ -960,13 +1129,17 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   static String _stripResidualThinkTags(String raw) {
-    return raw
+    final stripped = raw
         .replaceAll(
           RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
           '',
         )
         .replaceAll(
           RegExp(r'<thought>[\s\S]*?</thought>', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'<\|channel>thought[\s\S]*?<channel\|>', caseSensitive: false),
           '',
         )
         .replaceAll(
@@ -978,10 +1151,15 @@ class LlamaLocalService extends ChangeNotifier {
           '',
         )
         .replaceAll(
-          RegExp(r'^[\s\S]*?</(?:think|thought)>', caseSensitive: false),
+          RegExp(r'<\|channel>thought[\s\S]*$', caseSensitive: false),
           '',
         )
-        .trim();
+        .replaceAll(
+          RegExp(r'^[\s\S]*?(?:</(?:think|thought)>|<channel\|>)',
+              caseSensitive: false),
+          '',
+        );
+    return sanitizeModelOutput(stripped).trim();
   }
 
   Stream<AiEvent> generateTextEvents({
@@ -1131,8 +1309,11 @@ class LlamaLocalService extends ChangeNotifier {
     ];
     String formattedPrompt = await formatChat(messages);
     if (supportsThinking) {
-      if (formattedPrompt.trimRight().endsWith('<think>')) {
+      final trimmedRight = formattedPrompt.trimRight();
+      if (trimmedRight.endsWith('<think>')) {
         formattedPrompt = '$formattedPrompt</think>\n';
+      } else if (trimmedRight.endsWith('<|channel>thought')) {
+        formattedPrompt = '$formattedPrompt<channel|>\n';
       } else {
         formattedPrompt = '$formattedPrompt<think>\n</think>\n';
       }
@@ -1214,6 +1395,194 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  bool _isDuplicateDownload(String id, String filename) {
+    final lowerName = _basename(filename).toLowerCase();
+    if (_isDownloading) {
+      if (_activeDownloadId == id) return true;
+      if (_activeDownloadFilename != null &&
+          _activeDownloadFilename!.toLowerCase() == lowerName) {
+        return true;
+      }
+    }
+    for (final q in _downloadQueue) {
+      if (q.id == id) return true;
+      if (_basename(q.filename).toLowerCase() == lowerName) return true;
+    }
+    return false;
+  }
+
+  void cancelQueuedDownload(String id) {
+    final before = _downloadQueue.length;
+    _downloadQueue.removeWhere((q) => q.id == id);
+    if (_downloadQueue.length != before) {
+      _safeNotifyListeners();
+    }
+  }
+
+  void clearDownloadQueue() {
+    if (_downloadQueue.isEmpty) return;
+    _downloadQueue.clear();
+    _safeNotifyListeners();
+  }
+
+  void _pumpDownloadQueue() {
+    if (_disposed || _isDownloading || _downloadQueue.isEmpty) return;
+    final next = _downloadQueue.removeAt(0);
+    _safeNotifyListeners();
+    unawaited(
+      _runSingleGgufDownload(
+        id: next.id,
+        name: next.displayName,
+        filename: next.filename,
+        url: next.url,
+        expectedBytes: next.expectedBytes,
+        hfToken: next.hfToken,
+      ),
+    );
+  }
+
+  Future<String?> enqueueDownload({
+    required String repoId,
+    required String filename,
+    String? displayName,
+    int? expectedBytes,
+    List<String>? shardFilenames,
+    List<int?>? shardSizes,
+    String? url,
+    String? hfToken,
+  }) async {
+    final trimmedRepo = repoId.trim();
+    final List<QueuedGgufDownload> candidates = <QueuedGgufDownload>[];
+
+    if (shardFilenames != null && shardFilenames.length > 1) {
+      final int total = shardFilenames.length;
+      final String baseDisplay =
+          (displayName != null && displayName.trim().isNotEmpty)
+              ? displayName.trim()
+              : _cleanModelDisplayName(filename);
+      for (int i = 0; i < total; i++) {
+        final rawShardPath = shardFilenames[i].trim();
+        if (rawShardPath.isEmpty) continue;
+        final safeShardName = _basename(rawShardPath);
+        if (safeShardName.isEmpty) continue;
+        final int shardBytes = (shardSizes != null &&
+                i < shardSizes.length &&
+                (shardSizes[i] ?? 0) > 0)
+            ? shardSizes[i]!
+            : 0;
+        final String shardUrl = trimmedRepo.isNotEmpty
+            ? 'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(rawShardPath)}'
+            : rawShardPath;
+        final String shardId =
+            trimmedRepo.isNotEmpty ? '$trimmedRepo:$safeShardName' : safeShardName;
+        candidates.add(
+          QueuedGgufDownload(
+            id: shardId,
+            repoId: trimmedRepo,
+            filename: safeShardName,
+            displayName: '$baseDisplay (${i + 1}/$total)',
+            expectedBytes: shardBytes,
+            shardIndex: i + 1,
+            shardTotal: total,
+            url: shardUrl,
+            hfToken: hfToken,
+          ),
+        );
+      }
+    } else {
+      final rawPath = filename.trim();
+      final safeName = _basename(rawPath);
+      if (safeName.isEmpty) {
+        _lastError = 'Invalid model filename.';
+        _safeNotifyListeners();
+        return null;
+      }
+      final String resolvedUrl = (url != null && url.trim().isNotEmpty)
+          ? url.trim()
+          : 'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(rawPath)}';
+      final String itemId =
+          trimmedRepo.isNotEmpty ? '$trimmedRepo:$safeName' : safeName;
+      final String itemDisplay =
+          (displayName != null && displayName.trim().isNotEmpty)
+              ? displayName.trim()
+              : _cleanModelDisplayName(safeName);
+      candidates.add(
+        QueuedGgufDownload(
+          id: itemId,
+          repoId: trimmedRepo,
+          filename: safeName,
+          displayName: itemDisplay,
+          expectedBytes:
+              (expectedBytes != null && expectedBytes > 0) ? expectedBytes : 0,
+          shardIndex: 1,
+          shardTotal: 1,
+          url: resolvedUrl,
+          hfToken: hfToken,
+        ),
+      );
+    }
+
+    if (candidates.isEmpty) return null;
+
+    final List<QueuedGgufDownload> toAdd = <QueuedGgufDownload>[];
+    for (final item in candidates) {
+      if (_isDuplicateDownload(item.id, item.filename)) continue;
+      final lowerName = item.filename.toLowerCase();
+      if (toAdd.any(
+        (e) => e.id == item.id || e.filename.toLowerCase() == lowerName,
+      )) {
+        continue;
+      }
+      toAdd.add(item);
+    }
+
+    if (toAdd.isEmpty) return null;
+
+    if (_isDownloading) {
+      _downloadQueue.addAll(toAdd);
+      _log(
+        'info',
+        'GGUF: Queued ${toAdd.length} download(s) (${toAdd.first.displayName}); queue size=${_downloadQueue.length}',
+      );
+      _safeNotifyListeners();
+      return null;
+    }
+
+    final first = toAdd.first;
+    if (toAdd.length > 1) {
+      _downloadQueue.addAll(toAdd.skip(1));
+      _safeNotifyListeners();
+    }
+    return _runSingleGgufDownload(
+      id: first.id,
+      name: first.displayName,
+      filename: first.filename,
+      url: first.url,
+      expectedBytes: first.expectedBytes,
+      hfToken: first.hfToken,
+    );
+  }
+
+  Future<String?> downloadFromHuggingFace({
+    required String repoId,
+    required String filename,
+    String? displayName,
+    int? expectedBytes,
+    List<String>? shardFilenames,
+    List<int?>? shardSizes,
+    String? hfToken,
+  }) {
+    return enqueueDownload(
+      repoId: repoId,
+      filename: filename,
+      displayName: displayName,
+      expectedBytes: expectedBytes,
+      shardFilenames: shardFilenames,
+      shardSizes: shardSizes,
+      hfToken: hfToken,
+    );
+  }
+
   Future<String?> downloadPreset(CuratedGgufPreset preset) {
     return downloadCustomGguf(
       id: preset.id,
@@ -1232,6 +1601,55 @@ class LlamaLocalService extends ChangeNotifier {
     int expectedBytes = 0,
     String? hfToken,
   }) async {
+    final safeFilename = _basename(filename);
+    if (safeFilename.isEmpty) {
+      _lastError = 'Invalid model filename.';
+      _safeNotifyListeners();
+      return null;
+    }
+
+    if (_isDownloading) {
+      if (!_isDuplicateDownload(id, safeFilename)) {
+        _downloadQueue.add(
+          QueuedGgufDownload(
+            id: id,
+            repoId: '',
+            filename: safeFilename,
+            displayName: name,
+            expectedBytes: expectedBytes > 0 ? expectedBytes : 0,
+            shardIndex: 1,
+            shardTotal: 1,
+            url: url,
+            hfToken: hfToken,
+          ),
+        );
+        _log(
+          'info',
+          'GGUF: Queued $name; queue size=${_downloadQueue.length}',
+        );
+        _safeNotifyListeners();
+      }
+      return null;
+    }
+
+    return _runSingleGgufDownload(
+      id: id,
+      name: name,
+      filename: safeFilename,
+      url: url,
+      expectedBytes: expectedBytes,
+      hfToken: hfToken,
+    );
+  }
+
+  Future<String?> _runSingleGgufDownload({
+    required String id,
+    required String name,
+    required String filename,
+    required String url,
+    int expectedBytes = 0,
+    String? hfToken,
+  }) async {
     if (_isDownloading) return null;
     if (_deviceInfo == null || _deviceInfo!.modelsDir.isEmpty) {
       await refreshStatus();
@@ -1240,6 +1658,7 @@ class LlamaLocalService extends ChangeNotifier {
     if (modelsDir.isEmpty) {
       _lastError = 'Models directory is unavailable.';
       _safeNotifyListeners();
+      Future.microtask(_pumpDownloadQueue);
       return null;
     }
 
@@ -1254,20 +1673,23 @@ class LlamaLocalService extends ChangeNotifier {
         'GGUF: Insufficient storage for $name (need ~${((expectedBytes + safetyMarginBytes) / (1024 * 1024)).round()} MB, free ${(freeBytes / (1024 * 1024)).round()} MB)',
       );
       _safeNotifyListeners();
+      Future.microtask(_pumpDownloadQueue);
       return null;
     }
 
-    final safeFilename =
-        filename.replaceAll('\\', '/').split('/').last.trim();
+    final safeFilename = _basename(filename);
     if (safeFilename.isEmpty) {
       _lastError = 'Invalid model filename.';
       _safeNotifyListeners();
+      Future.microtask(_pumpDownloadQueue);
       return null;
     }
 
+    final int sessionId = ++_downloadSessionSeq;
     _isDownloading = true;
     _activeDownloadId = id;
     _activeDownloadName = name;
+    _activeDownloadFilename = safeFilename;
     _downloadProgress = 0.0;
     _downloadReceivedBytes = 0;
     _downloadTotalBytes = expectedBytes > 0 ? expectedBytes : 0;
@@ -1283,38 +1705,35 @@ class LlamaLocalService extends ChangeNotifier {
       'GGUF: Downloading $name${approxMb > 0 ? ' (~$approxMb MB)' : ''}',
     );
 
-    if (_isAndroidPlatform) {
-      final nativeResult = await _tryNativeParallelDownload(
-        id: id,
-        name: name,
-        filename: safeFilename,
-        url: url,
-        expectedBytes: expectedBytes,
-        hfToken: hfToken,
-      );
-      if (nativeResult.handled) {
-        _isDownloading = false;
-        _activeDownloadId = null;
-        _activeDownloadName = null;
-        _resetDownloadSpeedState();
-        _safeNotifyListeners();
-        return nativeResult.path;
-      }
-    }
-
-    final client = http.Client();
-    _activeHttpClient = client;
-
-    final dir = Directory(modelsDir);
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    final finalPath = '${dir.path}${Platform.pathSeparator}$safeFilename';
-    final partFile = File('$finalPath.part');
-    _activePartFile = partFile;
-
+    http.Client? client;
+    File? partFile;
     IOSink? sink;
     try {
+      if (_isAndroidPlatform) {
+        final nativeResult = await _tryNativeParallelDownload(
+          id: id,
+          name: name,
+          filename: safeFilename,
+          url: url,
+          expectedBytes: expectedBytes,
+          hfToken: hfToken,
+        );
+        if (nativeResult.handled) {
+          return nativeResult.path;
+        }
+      }
+
+      client = http.Client();
+      _activeHttpClient = client;
+
+      final dir = Directory(modelsDir);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final finalPath = '${dir.path}${Platform.pathSeparator}$safeFilename';
+      partFile = File('$finalPath.part');
+      _activePartFile = partFile;
+
       if (await partFile.exists()) {
         await partFile.delete();
       }
@@ -1415,7 +1834,7 @@ class LlamaLocalService extends ChangeNotifier {
         await sink?.close();
       } catch (_) {}
       try {
-        if (await partFile.exists()) {
+        if (partFile != null && await partFile.exists()) {
           await partFile.delete();
         }
       } catch (_) {}
@@ -1428,17 +1847,25 @@ class LlamaLocalService extends ChangeNotifier {
       return null;
     } finally {
       try {
-        client.close();
+        client?.close();
       } catch (_) {}
-      if (identical(_activeHttpClient, client)) {
+      if (client != null && identical(_activeHttpClient, client)) {
         _activeHttpClient = null;
       }
-      _activePartFile = null;
-      _isDownloading = false;
-      _activeDownloadId = null;
-      _activeDownloadName = null;
-      _resetDownloadSpeedState();
-      _safeNotifyListeners();
+      if (partFile != null && identical(_activePartFile, partFile)) {
+        _activePartFile = null;
+      }
+      if (_downloadSessionSeq == sessionId) {
+        _isDownloading = false;
+        _activeDownloadId = null;
+        _activeDownloadName = null;
+        _activeDownloadFilename = null;
+        _resetDownloadSpeedState();
+        _safeNotifyListeners();
+      }
+      if (!_disposed) {
+        Future.microtask(_pumpDownloadQueue);
+      }
     }
   }
 
@@ -1648,6 +2075,7 @@ class LlamaLocalService extends ChangeNotifier {
     _isDownloading = false;
     _activeDownloadId = null;
     _activeDownloadName = null;
+    _activeDownloadFilename = null;
     _downloadProgress = 0.0;
     _downloadReceivedBytes = 0;
     _downloadTotalBytes = 0;
@@ -1705,13 +2133,77 @@ class LlamaLocalService extends ChangeNotifier {
 
   Future<bool> deleteLocalModel(String path) async {
     if (!_isAndroidPlatform) return false;
+    final Set<String> pathsToDelete = <String>{path};
+
+    // Include all known sibling shards from _localModels.
+    for (final model in _localModels) {
+      if (model.path == path || model.shardPaths.contains(path)) {
+        if (model.shardPaths.isNotEmpty) {
+          pathsToDelete.addAll(model.shardPaths);
+        } else if (model.path.isNotEmpty) {
+          pathsToDelete.add(model.path);
+        }
+      }
+    }
+
+    // Also resolve sibling shards directly if path matches splitShardRegex.
+    final targetFilename = _basename(path);
+    final shardMatch = splitShardRegex.firstMatch(targetFilename);
+    if (shardMatch != null) {
+      final baseLower = shardMatch.group(1)!.toLowerCase();
+      final totalStr = shardMatch.group(3)!;
+      final dirPath = _dirname(path);
+
+      for (final model in _localModels) {
+        final candidates = model.shardPaths.isNotEmpty
+            ? model.shardPaths
+            : <String>[model.path];
+        for (final candidate in candidates) {
+          if (_dirname(candidate).toLowerCase() != dirPath.toLowerCase()) {
+            continue;
+          }
+          final m = splitShardRegex.firstMatch(_basename(candidate));
+          if (m != null &&
+              m.group(1)!.toLowerCase() == baseLower &&
+              m.group(3) == totalStr) {
+            pathsToDelete.add(candidate);
+          }
+        }
+      }
+
+      if (dirPath.isNotEmpty) {
+        try {
+          final dir = Directory(dirPath);
+          if (await dir.exists()) {
+            await for (final entity in dir.list(followLinks: false)) {
+              if (entity is! File) continue;
+              final m = splitShardRegex.firstMatch(_basename(entity.path));
+              if (m != null &&
+                  m.group(1)!.toLowerCase() == baseLower &&
+                  m.group(3) == totalStr) {
+                pathsToDelete.add(entity.path);
+              }
+            }
+          }
+        } catch (_) {
+          // Best-effort filesystem sibling scan; fall back to known paths.
+        }
+      }
+    }
+
     try {
-      final res = await _methodChannel.invokeMethod<dynamic>(
-        'deleteLocalModel',
-        <String, dynamic>{'path': path},
-      );
+      bool anyDeleted = false;
+      for (final targetPath in pathsToDelete) {
+        final res = await _methodChannel.invokeMethod<dynamic>(
+          'deleteLocalModel',
+          <String, dynamic>{'path': targetPath},
+        );
+        if (res == true) {
+          anyDeleted = true;
+        }
+      }
       await refreshStatus();
-      return res == true;
+      return anyDeleted;
     } on MissingPluginException {
       return false;
     } on UnsupportedError {
@@ -1886,8 +2378,12 @@ class LlamaLocalService extends ChangeNotifier {
       _isDownloading = false;
       _activeDownloadId = null;
       _activeDownloadName = null;
+      _activeDownloadFilename = null;
       _resetDownloadSpeedState();
       _safeNotifyListeners();
+      if (!_disposed) {
+        Future.microtask(_pumpDownloadQueue);
+      }
     }
   }
 
@@ -1911,6 +2407,7 @@ class LlamaLocalService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _downloadQueue.clear();
     cancelDownload();
     super.dispose();
   }

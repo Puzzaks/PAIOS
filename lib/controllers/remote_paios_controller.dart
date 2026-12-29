@@ -920,6 +920,16 @@ class RemotePaiosController extends ChangeNotifier
     }
   }
 
+  static const List<String> _leakedControlTokens = <String>[
+    '<untrusted tool output>',
+    '</untrusted tool output>',
+    '<|im_end|>',
+    '<end_of_turn>',
+    '<|eot_id|>',
+    '<channel|>',
+    '<|channel>',
+  ];
+
   static ({String content, String reasoning}) _splitThinkTags(
     String fullText, {
     required bool isFinal,
@@ -966,9 +976,34 @@ class RemotePaiosController extends ChangeNotifier
           i = lt + 9;
           continue;
         }
+        if (remLower.startsWith('<|channel>thought')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 17;
+          continue;
+        }
         if (!isFinal &&
             ('<think>'.startsWith(remLower) ||
-                '<thought>'.startsWith(remLower))) {
+                '<thought>'.startsWith(remLower) ||
+                '<|channel>thought'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
           break;
         }
         contentBuf.write('<');
@@ -984,9 +1019,33 @@ class RemotePaiosController extends ChangeNotifier
           i = lt + 10;
           continue;
         }
+        if (remLower.startsWith('<channel|>')) {
+          inThink = false;
+          i = lt + 10;
+          continue;
+        }
         if (!isFinal &&
             ('</think>'.startsWith(remLower) ||
-                '</thought>'.startsWith(remLower))) {
+                '</thought>'.startsWith(remLower) ||
+                '<channel|>'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
           break;
         }
         reasoningBuf.write('<');
@@ -1039,15 +1098,13 @@ class RemotePaiosController extends ChangeNotifier
       }
       if (!isUser && rawMessage.isNotEmpty) {
         final split = _splitThinkTags(rawMessage, isFinal: true);
+        copy['message'] = split.content;
         if (split.reasoning.trim().isNotEmpty) {
-          copy['message'] = split.content;
           final existingThought =
               (copy['thoughtProcess'] ?? '').toString().trim();
           if (existingThought.isEmpty) {
             copy['thoughtProcess'] = split.reasoning.trim();
           }
-        } else {
-          copy['message'] = rawMessage;
         }
       } else {
         copy['message'] = rawMessage;

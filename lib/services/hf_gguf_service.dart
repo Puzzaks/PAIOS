@@ -160,6 +160,10 @@ class HfGgufFile {
   final int sizeBytes;
   final String quantization;
   final String downloadUrl;
+  final int shardCount;
+  final List<String> shardFilenames;
+
+  bool get isSplit => shardCount > 1;
 
   const HfGgufFile({
     required this.filename,
@@ -167,6 +171,26 @@ class HfGgufFile {
     required this.sizeBytes,
     required this.quantization,
     required this.downloadUrl,
+    this.shardCount = 1,
+    this.shardFilenames = const <String>[],
+  });
+}
+
+class _SplitShardEntry {
+  final String filename;
+  final String path;
+  final int sizeBytes;
+  final String quantization;
+  final String downloadUrl;
+  final int shardIndex;
+
+  const _SplitShardEntry({
+    required this.filename,
+    required this.path,
+    required this.sizeBytes,
+    required this.quantization,
+    required this.downloadUrl,
+    required this.shardIndex,
   });
 }
 
@@ -221,6 +245,11 @@ class HfGgufService {
 
   static final RegExp _quantRegex = RegExp(
     r'(IQ[1-4]_[A-Z0-9_]+|Q[2-8]_[0-9A-Z_]+|F16|BF16|F32)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _splitShardRegex = RegExp(
+    r'^(.*)-(\d{5})-of-(\d{5})\.gguf$',
     caseSensitive: false,
   );
 
@@ -386,6 +415,7 @@ class HfGgufService {
           normalizedFilter.isNotEmpty && normalizedFilter != 'ALL';
 
       final files = <HfGgufFile>[];
+      final splitGroups = <String, List<_SplitShardEntry>>{};
       for (final item in decoded) {
         if (item is! Map) continue;
         if (item['type']?.toString() != 'file') continue;
@@ -409,6 +439,27 @@ class HfGgufService {
         final downloadUrl =
             'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(path)}';
 
+        final shardMatch = _splitShardRegex.firstMatch(path);
+        if (shardMatch != null) {
+          final basePath = shardMatch.group(1)!.toLowerCase();
+          final shardIndex = int.tryParse(shardMatch.group(2)!) ?? 0;
+          final expectedTotal = int.tryParse(shardMatch.group(3)!) ?? 0;
+          if (expectedTotal > 1 && shardIndex >= 1) {
+            final groupKey = '$basePath|$expectedTotal';
+            splitGroups.putIfAbsent(groupKey, () => <_SplitShardEntry>[]).add(
+                  _SplitShardEntry(
+                    filename: filename,
+                    path: path,
+                    sizeBytes: sizeBytes,
+                    quantization: quant,
+                    downloadUrl: downloadUrl,
+                    shardIndex: shardIndex,
+                  ),
+                );
+            continue;
+          }
+        }
+
         files.add(
           HfGgufFile(
             filename: filename,
@@ -416,6 +467,33 @@ class HfGgufService {
             sizeBytes: sizeBytes,
             quantization: quant,
             downloadUrl: downloadUrl,
+            shardCount: 1,
+            shardFilenames: List<String>.unmodifiable(<String>[path]),
+          ),
+        );
+      }
+
+      for (final group in splitGroups.values) {
+        if (group.isEmpty) continue;
+        group.sort((a, b) {
+          final cmp = a.shardIndex.compareTo(b.shardIndex);
+          if (cmp != 0) return cmp;
+          return a.path.compareTo(b.path);
+        });
+        final first = group.first;
+        final totalSizeBytes =
+            group.fold<int>(0, (sum, shard) => sum + shard.sizeBytes);
+        files.add(
+          HfGgufFile(
+            filename: first.filename,
+            path: first.path,
+            sizeBytes: totalSizeBytes,
+            quantization: first.quantization,
+            downloadUrl: first.downloadUrl,
+            shardCount: group.length,
+            shardFilenames: List<String>.unmodifiable(
+              group.map((shard) => shard.path),
+            ),
           ),
         );
       }

@@ -30,6 +30,8 @@ Future<void> showChatSettingsSheet(BuildContext context) async {}
 
 void openSettingsPage(BuildContext context) {}
 
+void openLlamaModelSettingsPage(BuildContext context) {}
+
 void openArchivedChatsPage(BuildContext context) {}
 
 void openLogsPage(BuildContext context) {}

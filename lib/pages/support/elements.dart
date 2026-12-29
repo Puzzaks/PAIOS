@@ -1105,36 +1105,50 @@ class text {
   }
 
   static final RegExp _thinkTagHintRegex = RegExp(
-    r'</?(?:think|thought)\s*>',
+    r'</?(?:think|thought)\s*>|<\|channel>\s*thought|<channel\|>',
     caseSensitive: false,
   );
   static final RegExp _closedThinkBlockRegex = RegExp(
-    r'<(?:think|thought)\s*>([\s\S]*?)</(?:think|thought)\s*>',
+    r'<(?:think|thought)\s*>([\s\S]*?)</(?:think|thought)\s*>|<\|channel>\s*thought([\s\S]*?)<channel\|>',
     caseSensitive: false,
   );
   static final RegExp _openThinkTagRegex = RegExp(
-    r'<(?:think|thought)\s*>',
+    r'<(?:think|thought)\s*>|<\|channel>\s*thought',
     caseSensitive: false,
   );
   static final RegExp _closeThinkTagRegex = RegExp(
-    r'</(?:think|thought)\s*>',
+    r'</(?:think|thought)\s*>|<channel\|>',
+    caseSensitive: false,
+  );
+  static final RegExp _leakedControlTokenRegex = RegExp(
+    r'</?untrusted\s+tool\s+output>|<\|im_end\|>|<end_of_turn>|<\|eot_id\|>|<channel\|>|<\|channel>',
     caseSensitive: false,
   );
 
-  /// Retroactively separates `<think>...</think>` / `<thought>...</thought>`
-  /// (including orphan closing tags or unclosed opening tags) from legacy
-  /// committed AI messages stored before native thought-stream splitting.
+  static String _stripLeakedControlTokens(String raw) {
+    if (raw.isEmpty || !raw.contains('<')) return raw;
+    return raw.replaceAll(_leakedControlTokenRegex, '');
+  }
+
+  /// Retroactively separates `<think>...</think>`, `<thought>...</thought>`,
+  /// and Gemma 4 `<|channel>thought...<channel|>` blocks (including orphan
+  /// closing tags or unclosed opening tags) from committed AI messages and
+  /// strips stray leaked wrapper/control tokens.
   static ({String? thoughts, String answer}) _extractRetroactiveThoughts(
     String raw,
   ) {
-    if (!raw.contains('<') || !_thinkTagHintRegex.hasMatch(raw)) {
+    if (!raw.contains('<')) {
       return (thoughts: null, answer: raw);
+    }
+    if (!_thinkTagHintRegex.hasMatch(raw)) {
+      return (thoughts: null, answer: _stripLeakedControlTokens(raw));
     }
 
     final List<String> thoughtParts = <String>[];
 
     String remaining = raw.replaceAllMapped(_closedThinkBlockRegex, (Match m) {
-      final String body = (m.group(1) ?? '').trim();
+      final String body =
+          _stripLeakedControlTokens(m.group(1) ?? m.group(2) ?? '').trim();
       if (body.isNotEmpty) {
         thoughtParts.add(body);
       }
@@ -1143,7 +1157,9 @@ class text {
 
     final RegExpMatch? orphanClose = _closeThinkTagRegex.firstMatch(remaining);
     if (orphanClose != null) {
-      final String before = remaining.substring(0, orphanClose.start).trim();
+      final String before =
+          _stripLeakedControlTokens(remaining.substring(0, orphanClose.start))
+              .trim();
       if (before.isNotEmpty) {
         thoughtParts.add(before);
       }
@@ -1152,7 +1168,9 @@ class text {
 
     final RegExpMatch? unclosedOpen = _openThinkTagRegex.firstMatch(remaining);
     if (unclosedOpen != null) {
-      final String after = remaining.substring(unclosedOpen.end).trim();
+      final String after =
+          _stripLeakedControlTokens(remaining.substring(unclosedOpen.end))
+              .trim();
       if (after.isNotEmpty) {
         thoughtParts.add(after);
       }
@@ -1160,7 +1178,7 @@ class text {
     }
 
     final String combinedThoughts = thoughtParts.join('\n\n').trim();
-    final String cleanedAnswer = remaining.trim();
+    final String cleanedAnswer = _stripLeakedControlTokens(remaining).trim();
     return (
       thoughts: combinedThoughts.isNotEmpty ? combinedThoughts : null,
       answer: cleanedAnswer,
@@ -1660,6 +1678,11 @@ class text {
           effectiveThoughts = extracted.thoughts;
           effectiveMessage = extracted.answer;
         }
+      } else if (rawMsg.isNotEmpty) {
+        effectiveMessage = _stripLeakedControlTokens(rawMsg);
+      }
+      if (effectiveThoughts != null && effectiveThoughts.isNotEmpty) {
+        effectiveThoughts = _stripLeakedControlTokens(effectiveThoughts);
       }
       final bool hasEffectiveThoughts =
           effectiveThoughts != null && effectiveThoughts.trim().isNotEmpty;
@@ -1784,8 +1807,9 @@ class text {
       );
     }
 
-    final String trimmedLiveThought =
-        effectiveShowLiveThoughts ? effectiveThoughtChunk.trim() : '';
+    final String trimmedLiveThought = effectiveShowLiveThoughts
+        ? _stripLeakedControlTokens(effectiveThoughtChunk).trim()
+        : '';
     final bool hasLiveThought = trimmedLiveThought.isNotEmpty;
     final bool hasAiChunk = aiChunk.isNotEmpty;
     final bool isWaitingInitial =
@@ -1872,6 +1896,7 @@ class text {
                 conversation[activeMessageIndex] is Map)
             ? _formatPerfStatsLabel(conversation[activeMessageIndex] as Map)
             : null;
+        final String displayAiChunk = _stripLeakedControlTokens(aiChunk);
         final Widget activeBubble = ChatMessageBubble(
           showAvatar: false,
           thoughtProcessLabel: thoughtProcessLabel,
@@ -1880,7 +1905,7 @@ class text {
           message: ChatMessage(
             sender: 'Gemini',
             author: resolvedAssistantAuthor,
-            message: aiChunk,
+            message: displayAiChunk,
             isUser: false,
             timestamp: effectiveAiTime,
             thoughts: hasLiveThought ? trimmedLiveThought : null,
@@ -1906,7 +1931,7 @@ class text {
                     dict: effectiveDict,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
-                      aiText: aiChunk,
+                      aiText: displayAiChunk,
                       messageIndex: activeMessageIndex,
                       dict: effectiveDict,
                       showReadAloud: showActiveReadAloud,
