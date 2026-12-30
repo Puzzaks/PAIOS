@@ -1,3 +1,5 @@
+@file:OptIn(com.google.mlkit.genai.common.ExperimentalGenAiApi::class)
+
 package page.puzzak.geminilocal
 
 import android.app.Activity
@@ -7,6 +9,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -62,6 +66,7 @@ class FlutterLocalAiPlugin(
     private var activity: Activity? = null
 ) : FlutterPlugin, MethodCallHandler, EventChannel.StreamHandler, ActivityAware, PluginRegistry.ActivityResultListener {
     companion object {
+        private const val TAG = "FlutterLocalAi"
         private const val REQUEST_CODE_PICK_IMAGE = 0x494D
         private const val MAX_DOWNSAMPLE_DIMENSION = 768
         private const val AICORE_PACKAGE = "com.google.android.aicore"
@@ -165,6 +170,7 @@ class FlutterLocalAiPlugin(
     private var activeResolvedClient: PaiosModelHelper.ResolvedModelClient? = null
     private val clientLock = Any()
     private val activeGenerationCount = AtomicInteger(0)
+    private val activeDownloadCount = AtomicInteger(0)
     @Volatile
     private var instructions: String? = null
     private val coroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -300,7 +306,10 @@ class FlutterLocalAiPlugin(
         val oldModel = synchronized(clientLock) {
             val previous = activeResolvedClient?.model
             activeResolvedClient = newClient
-            if (previous !== newClient.model && activeGenerationCount.get() <= 0) previous else null
+            if (previous !== newClient.model &&
+                activeGenerationCount.get() <= 0 &&
+                activeDownloadCount.get() <= 0
+            ) previous else null
         }
         if (oldModel != null) {
             runCatching { oldModel.close() }
@@ -544,6 +553,44 @@ class FlutterLocalAiPlugin(
         }
     }
 
+    private fun getNetworkStatusMap(): Map<String, Any> {
+        return try {
+            val cm = if (::context.isInitialized) {
+                context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            } else {
+                null
+            }
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+            val isVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            val isRoaming = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+            val isMetered = cm?.isActiveNetworkMetered ?: false
+            val isUnmeteredWifiOrEthernet = (isWifi || isEthernet) && !isMetered && !isRoaming
+            mapOf(
+                "isMetered" to isMetered,
+                "isRoaming" to isRoaming,
+                "isWifi" to isWifi,
+                "isEthernet" to isEthernet,
+                "isCellular" to isCellular,
+                "isVpn" to isVpn,
+                "isUnmeteredWifiOrEthernet" to isUnmeteredWifiOrEthernet
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "getNetworkStatusMap failed: ${e.message}")
+            mapOf(
+                "isMetered" to false,
+                "isRoaming" to false,
+                "isWifi" to false,
+                "isEthernet" to false,
+                "isCellular" to false,
+                "isVpn" to false,
+                "isUnmeteredWifiOrEthernet" to false
+            )
+        }
+    }
+
     private fun initAiCoreFlow(): Flow<Any> = flow {
         try {
             val resolved = ensureClient(
@@ -563,74 +610,105 @@ class FlutterLocalAiPlugin(
                 FeatureStatus.UNAVAILABLE -> emit("Error=AICore=Unavailable")
                 FeatureStatus.DOWNLOADING,
                 FeatureStatus.DOWNLOADABLE -> {
+                    if (resolved.statusCode == FeatureStatus.DOWNLOADABLE) {
+                        val net = getNetworkStatusMap()
+                        val allowAutoDownload = (net["isUnmeteredWifiOrEthernet"] as? Boolean) == true
+                        if (!allowAutoDownload) {
+                            Log.i(TAG, "initAiCoreFlow: skipping auto-download on metered/roaming network: $net")
+                            emit("Download=waiting_network=0")
+                            return@flow
+                        }
+                    }
                     emit("Download=downloading_model=0")
                     var knownTotalBytes = 0L
                     var lastDownloadedBytes = 0L
-
-                    resolved.model.download().collect { downloadStatus ->
-                        when (downloadStatus) {
-                            is DownloadStatus.DownloadStarted -> {
-                                knownTotalBytes = runCatching { downloadStatus.bytesToDownload }
-                                    .getOrDefault(0L)
-                                    .coerceAtLeast(0L)
-                                emit(
-                                    mapOf(
-                                        "status" to "started",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "bytes" to 0L,
-                                        "bytesToDownload" to knownTotalBytes
+                    val downloadClient = PaiosModelHelper.buildClient(activeStage, activePref)
+                    activeDownloadCount.incrementAndGet()
+                    try {
+                        downloadClient.download().collect { downloadStatus ->
+                            when (downloadStatus) {
+                                is DownloadStatus.DownloadStarted -> {
+                                    knownTotalBytes = runCatching { downloadStatus.bytesToDownload }
+                                        .getOrDefault(0L)
+                                        .coerceAtLeast(0L)
+                                    emit(
+                                        mapOf(
+                                            "status" to "started",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "bytes" to 0L,
+                                            "bytesToDownload" to knownTotalBytes
+                                        )
                                     )
-                                )
-                                emit("Download=downloading_model=0")
-                            }
-                            is DownloadStatus.DownloadProgress -> {
-                                lastDownloadedBytes = downloadStatus.totalBytesDownloaded.coerceAtLeast(0L)
-                                emit(
-                                    mapOf(
-                                        "status" to "downloading",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "bytes" to lastDownloadedBytes,
-                                        "bytesToDownload" to knownTotalBytes
+                                    emit("Download=downloading_model=0")
+                                }
+                                is DownloadStatus.DownloadProgress -> {
+                                    lastDownloadedBytes = downloadStatus.totalBytesDownloaded.coerceAtLeast(0L)
+                                    emit(
+                                        mapOf(
+                                            "status" to "downloading",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "bytes" to lastDownloadedBytes,
+                                            "bytesToDownload" to knownTotalBytes
+                                        )
                                     )
-                                )
-                                emit("Download=downloading_model=$lastDownloadedBytes")
-                            }
-                            is DownloadStatus.DownloadCompleted -> {
-                                val completedBytes = if (knownTotalBytes > 0L) knownTotalBytes else lastDownloadedBytes
-                                emit(
-                                    mapOf(
-                                        "status" to "completed",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "bytes" to completedBytes,
-                                        "bytesToDownload" to knownTotalBytes
+                                    emit("Download=downloading_model=$lastDownloadedBytes")
+                                }
+                                is DownloadStatus.DownloadCompleted -> {
+                                    val completedBytes = if (knownTotalBytes > 0L) knownTotalBytes else lastDownloadedBytes
+                                    emit(
+                                        mapOf(
+                                            "status" to "completed",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "bytes" to completedBytes,
+                                            "bytesToDownload" to knownTotalBytes
+                                        )
                                     )
-                                )
-                                emit("Available=Download=0")
-                            }
-                            is DownloadStatus.DownloadFailed -> {
-                                val msg = downloadStatus.e.message ?: "Download failed"
-                                emit(
-                                    mapOf(
-                                        "status" to "failed",
-                                        "variantKey" to key,
-                                        "releaseStage" to activeStage,
-                                        "preference" to activePref,
-                                        "error" to msg
+                                    emit("Available=Download=0")
+                                }
+                                is DownloadStatus.DownloadFailed -> {
+                                    val msg = downloadStatus.e.message ?: "Download failed"
+                                    emit(
+                                        mapOf(
+                                            "status" to "failed",
+                                            "variantKey" to key,
+                                            "releaseStage" to activeStage,
+                                            "preference" to activePref,
+                                            "error" to msg
+                                        )
                                     )
-                                )
-                                emit("Error=Download=$msg")
+                                    emit("Error=Download=$msg")
+                                }
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = e.message ?: "Download failed"
+                        emit(
+                            mapOf(
+                                "status" to "failed",
+                                "variantKey" to key,
+                                "releaseStage" to activeStage,
+                                "preference" to activePref,
+                                "error" to msg
+                            )
+                        )
+                        emit("Error=Download=$msg")
+                    } finally {
+                        activeDownloadCount.decrementAndGet()
+                        runCatching { downloadClient.close() }
                     }
                 }
                 else -> emit("Error=Unknown=${resolved.statusCode}")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit("Error=Unknown=${e.message}")
         }
@@ -638,6 +716,9 @@ class FlutterLocalAiPlugin(
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
+            "getNetworkStatus" -> {
+                result.success(getNetworkStatusMap())
+            }
             "getModelInfo" -> {
                 val argStage = call.argument<String>("releaseStage")
                 val argPref = call.argument<String>("preference")
@@ -1207,9 +1288,14 @@ class FlutterLocalAiPlugin(
             Log.w("FlutterLocalAi", "Error inspecting AICore package: ${e.message}")
         }
 
+        val available = resolved.statusCode == FeatureStatus.AVAILABLE
         val exposedBaseModelName: String? = resolved.capabilities.baseModelName
             .trim()
             .takeIf { it.isNotEmpty() && !it.equals("Unknown", ignoreCase = true) }
+        if (available && exposedBaseModelName == null) {
+            Log.w(TAG, "AICore reported AVAILABLE with unknown baseModelName; falling back to gemini-nano")
+        }
+        val effectiveVersion = exposedBaseModelName ?: if (available) "gemini-nano" else null
 
         val stableFastAvailable = comboStatuses?.stableFastAvailable ?: false
         val previewAvailable = comboStatuses?.previewAvailable ?: false
@@ -1225,18 +1311,18 @@ class FlutterLocalAiPlugin(
         val variantInfoList = variantStatuses.toVariantList(
             activeStage = resolved.activeStage,
             activePreference = resolved.activePreference,
-            activeBaseModelName = exposedBaseModelName
+            activeBaseModelName = effectiveVersion
         )
         val modelVariants = variantInfoList.map { it.toMap() }
         val hasAnySupportedModel = variantStatuses.hasAnySupportedModel
         val hasAnyAvailableModel = variantStatuses.hasAnyAvailableModel
 
         val map = mutableMapOf<String, Any?>(
-            "available" to (resolved.statusCode == FeatureStatus.AVAILABLE),
+            "available" to available,
             "status" to PaiosModelHelper.statusCodeToString(resolved.statusCode),
             "statusCode" to resolved.statusCode,
-            "version" to exposedBaseModelName,
-            "baseModelName" to exposedBaseModelName,
+            "version" to effectiveVersion,
+            "baseModelName" to effectiveVersion,
             "isBeta" to isBeta,
             "releaseStage" to resolved.activeStage,
             "preference" to resolved.activePreference,
@@ -1689,6 +1775,21 @@ class FlutterLocalAiPlugin(
         }
     }
 
+    private suspend fun resolveExactTokenCount(
+        resolved: PaiosModelHelper.ResolvedModelClient,
+        text: String
+    ): Int {
+        val fallback = PaiosModelHelper.countEstimatedTokens(text)
+        if (text.isEmpty()) return fallback
+        val exactTokens = runCatching {
+            val countRequest = PaiosModelHelper.buildRequest(prompt = text)
+            resolved.model.countTokens(countRequest).totalTokens
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+        }.getOrNull()
+        return if (exactTokens != null && exactTokens > 0) exactTokens else fallback
+    }
+
     private suspend fun generateTextAsync(
         prompt: String,
         configMap: Map<*, *>?,
@@ -1751,7 +1852,7 @@ class FlutterLocalAiPlugin(
                 ?: ""
             val thoughtText = response.thoughtProcess.joinToString("") { it.text }
             val finishReason = candidate?.finishReason?.toString()
-            val tokenCount = PaiosModelHelper.countEstimatedTokens(generatedText)
+            val tokenCount = resolveExactTokenCount(resolved, generatedText)
             val resultMap = mutableMapOf<String, Any>(
                 "text" to generatedText,
                 "generationTimeMs" to generationTime,
@@ -2021,7 +2122,7 @@ class FlutterLocalAiPlugin(
                                         candidate?.finishReason
                                     )
                                     val generationTime = System.currentTimeMillis() - startTime
-                                    val tokenCount = PaiosModelHelper.countEstimatedTokens(finalText)
+                                    val tokenCount = resolveExactTokenCount(resolved, finalText)
                                     val doneMap = mutableMapOf<String, Any>(
                                         "status" to "done",
                                         "text" to finalText,
@@ -2078,7 +2179,7 @@ class FlutterLocalAiPlugin(
 
                         val fullResponse = fullResponseBuilder.toString()
                         val generationTime = System.currentTimeMillis() - startTime
-                        val tokenCount = PaiosModelHelper.countEstimatedTokens(fullResponse)
+                        val tokenCount = resolveExactTokenCount(resolved, fullResponse)
                         val doneMap = mutableMapOf<String, Any>(
                             "status" to "done",
                             "text" to fullResponse,

@@ -30,6 +30,17 @@ class AppConfig {
   bool showPerformanceStats = false;
   bool _autoSyncOnlineResources = false;
   bool _allowCloudBackup = false;
+  bool _verboseDebugLogging = false;
+  bool _motionBlurEnabled = true;
+  double _motionBlurIntensity = 1.0;
+  String inferenceBackend = 'aicore';
+  String llamaModelPath = '';
+  bool llamaUseNpu = true;
+  bool llamaUseGpu = false;
+  int llamaContextSize = 4096;
+  String llamaKvCacheType = 'f16';
+  int llamaGpuLayerPercent = 100;
+  int llamaThreads = 0;
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -39,6 +50,12 @@ class AppConfig {
   bool get autoSyncOnlineResources => _autoSyncOnlineResources;
 
   bool get allowCloudBackup => _allowCloudBackup;
+
+  bool get verboseDebugLogging => _verboseDebugLogging;
+
+  bool get motionBlurEnabled => _motionBlurEnabled;
+
+  double get motionBlurIntensity => _motionBlurIntensity;
 
   Future<void> setAutoSyncOnlineResources(bool value) async {
     _autoSyncOnlineResources = value;
@@ -55,6 +72,31 @@ class AppConfig {
       await Hive.box('paios_storage').put("allowCloudBackup", value);
     }
     await syncToPrefs();
+    notifyEngine();
+  }
+
+  Future<void> setVerboseDebugLogging(bool value) async {
+    _verboseDebugLogging = value;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('verboseDebugLogging', value);
+    }
+    notifyEngine();
+  }
+
+  Future<void> setMotionBlurEnabled(bool value) async {
+    _motionBlurEnabled = value;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('motionBlurEnabled', value);
+    }
+    notifyEngine();
+  }
+
+  Future<void> setMotionBlurIntensity(double value) async {
+    final clamped = value.clamp(0.25, 2.0).toDouble();
+    _motionBlurIntensity = clamped;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('motionBlurIntensity', clamped);
+    }
     notifyEngine();
   }
 
@@ -76,6 +118,20 @@ class AppConfig {
     return value?.toString().trim().toLowerCase() == "fast"
         ? "fast"
         : "full";
+  }
+
+  static String normalizeInferenceBackend(dynamic value) {
+    return value?.toString().trim().toLowerCase() == 'llama_cpp'
+        ? 'llama_cpp'
+        : 'aicore';
+  }
+
+  static String normalizeLlamaKvCacheType(dynamic value) {
+    final normalized = value?.toString().trim().toLowerCase();
+    if (normalized == 'q8_0' || normalized == 'q4_0') {
+      return normalized!;
+    }
+    return 'f16';
   }
 
   Future<void> endFirstLaunch() async {
@@ -110,10 +166,50 @@ class AppConfig {
     await box.put("showPerformanceStats", showPerformanceStats);
     await box.put("autoSyncOnlineResources", _autoSyncOnlineResources);
     await box.put("allowCloudBackup", _allowCloudBackup);
+    await box.put("verboseDebugLogging", _verboseDebugLogging);
+    await box.put("motionBlurEnabled", _motionBlurEnabled);
+    await box.put(
+      "motionBlurIntensity",
+      _motionBlurIntensity.clamp(0.25, 2.0).toDouble(),
+    );
+    await box.put("inferenceBackend", normalizeInferenceBackend(inferenceBackend));
+    await box.put("llamaModelPath", llamaModelPath);
+    await box.put("llamaUseNpu", llamaUseNpu);
+    await box.put("llamaUseGpu", llamaUseGpu);
+    await box.put("llamaContextSize", llamaContextSize);
+    await box.put(
+      "llamaKvCacheType",
+      normalizeLlamaKvCacheType(llamaKvCacheType),
+    );
+    await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent.clamp(0, 100));
+    await box.put("llamaThreads", llamaThreads < 0 ? 0 : llamaThreads);
     await syncToPrefs(
       promptContent: promptContent,
       promptTitle: promptTitle,
     );
+  }
+
+  /// Persists llama.cpp / GGUF backend configuration to Hive and mirrors to
+  /// [SharedPreferences].
+  Future<void> saveLlamaConfig() async {
+    inferenceBackend = normalizeInferenceBackend(inferenceBackend);
+    llamaKvCacheType = normalizeLlamaKvCacheType(llamaKvCacheType);
+    llamaGpuLayerPercent = llamaGpuLayerPercent.clamp(0, 100);
+    if (llamaThreads < 0) {
+      llamaThreads = 0;
+    }
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put("inferenceBackend", inferenceBackend);
+      await box.put("llamaModelPath", llamaModelPath);
+      await box.put("llamaUseNpu", llamaUseNpu);
+      await box.put("llamaUseGpu", llamaUseGpu);
+      await box.put("llamaContextSize", llamaContextSize);
+      await box.put("llamaKvCacheType", llamaKvCacheType);
+      await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent);
+      await box.put("llamaThreads", llamaThreads);
+    }
+    await syncToPrefs();
   }
 
   /// Persists model channel, preference, and thinking mode flags to Hive
@@ -153,6 +249,23 @@ class AppConfig {
       await prefs.setBool("showPerformanceStats", showPerformanceStats);
       await prefs.setBool("autoSyncOnlineResources", _autoSyncOnlineResources);
       await prefs.setBool("allow_cloud_backup", _allowCloudBackup);
+      await prefs.setString(
+        "inferenceBackend",
+        normalizeInferenceBackend(inferenceBackend),
+      );
+      await prefs.setString("llamaModelPath", llamaModelPath);
+      await prefs.setBool("llamaUseNpu", llamaUseNpu);
+      await prefs.setBool("llamaUseGpu", llamaUseGpu);
+      await prefs.setInt("llamaContextSize", llamaContextSize);
+      await prefs.setString(
+        "llamaKvCacheType",
+        normalizeLlamaKvCacheType(llamaKvCacheType),
+      );
+      await prefs.setInt(
+        "llamaGpuLayerPercent",
+        llamaGpuLayerPercent.clamp(0, 100),
+      );
+      await prefs.setInt("llamaThreads", llamaThreads < 0 ? 0 : llamaThreads);
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
       }
@@ -218,6 +331,48 @@ class AppConfig {
             true;
     _allowCloudBackup =
         (box?.get("allowCloudBackup", defaultValue: false) ?? false) == true;
+    _verboseDebugLogging =
+        (box?.get('verboseDebugLogging', defaultValue: false) ?? false) == true;
+    _motionBlurEnabled =
+        (box?.get('motionBlurEnabled', defaultValue: true) ?? true) == true;
+    final rawMotionBlurIntensity =
+        box?.get('motionBlurIntensity', defaultValue: 1.0);
+    final parsedMotionBlurIntensity = rawMotionBlurIntensity is num
+        ? rawMotionBlurIntensity.toDouble()
+        : double.tryParse(rawMotionBlurIntensity?.toString() ?? '') ?? 1.0;
+    _motionBlurIntensity =
+        parsedMotionBlurIntensity.clamp(0.25, 2.0).toDouble();
+    inferenceBackend = normalizeInferenceBackend(
+      box?.get("inferenceBackend", defaultValue: "aicore") ?? "aicore",
+    );
+    llamaModelPath =
+        (box?.get("llamaModelPath", defaultValue: "") ?? "").toString();
+    llamaUseNpu = (box?.get("llamaUseNpu", defaultValue: true) ?? true) == true;
+    llamaUseGpu =
+        (box?.get("llamaUseGpu", defaultValue: false) ?? false) == true;
+    if (llamaUseNpu && llamaUseGpu) {
+      llamaUseGpu = false;
+    }
+    final rawLlamaCtx = box?.get("llamaContextSize", defaultValue: 4096);
+    llamaContextSize = rawLlamaCtx is int
+        ? rawLlamaCtx
+        : int.tryParse(rawLlamaCtx?.toString() ?? '') ?? 4096;
+    if (llamaContextSize < 512) {
+      llamaContextSize = 4096;
+    }
+    llamaKvCacheType = normalizeLlamaKvCacheType(
+      box?.get("llamaKvCacheType", defaultValue: "f16") ?? "f16",
+    );
+    final rawGpuLayers = box?.get("llamaGpuLayerPercent", defaultValue: 100);
+    llamaGpuLayerPercent = (rawGpuLayers is int
+            ? rawGpuLayers
+            : int.tryParse(rawGpuLayers?.toString() ?? '') ?? 100)
+        .clamp(0, 100);
+    final rawThreads = box?.get("llamaThreads", defaultValue: 0);
+    final parsedThreads = rawThreads is int
+        ? rawThreads
+        : int.tryParse(rawThreads?.toString() ?? '') ?? 0;
+    llamaThreads = parsedThreads < 0 ? 0 : parsedThreads;
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;

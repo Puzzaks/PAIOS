@@ -22,3 +22,8 @@
 -keep class com.google.android.apps.aicore.** { *; }
 -dontwarn com.google.android.apps.aicore.**
 
+# Keep PaiosLlamaBridge JNI methods and StreamCallback interface/implementations
+-keep class page.puzzak.geminilocal.PaiosLlamaBridge { *; }
+-keep interface page.puzzak.geminilocal.PaiosLlamaBridge$StreamCallback { *; }
+-keep class * implements page.puzzak.geminilocal.PaiosLlamaBridge$StreamCallback { *; }
+

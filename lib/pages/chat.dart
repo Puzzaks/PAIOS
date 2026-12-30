@@ -7,8 +7,8 @@ import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
 import 'package:geminilocal/services/chat_bubble_service.dart';
 import 'package:geminilocal/services/cloud_handoff_service.dart';
 import 'package:geminilocal/services/web_image_picker.dart';
-import 'package:m3x_ui/m3x_ui.dart'
-    show M3xAdaptiveContentFrame, MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'support/elements.dart';
 
 class ChatPage extends StatefulWidget {
@@ -71,6 +71,15 @@ class ChatPageState extends State<ChatPage> {
       defaultTargetPlatform == TargetPlatform.macOS ||
       defaultTargetPlatform == TargetPlatform.linux;
 
+  bool _isLlamaBackend(PaiosChatController engine) {
+    try {
+      final dynamic dyn = engine;
+      return dyn.isLlamaBackend == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -82,14 +91,29 @@ class ChatPageState extends State<ChatPage> {
           final engine = readChatController(context);
           final bool unavailable =
               !engine.isAiCoreAvailable && !engine.isDemoMode;
-          if (unavailable || engine.isLoading || engine.isContinuing) {
+          if (unavailable ||
+              engine.isLoading ||
+              engine.isContinuing ||
+              _isLlamaBackend(engine)) {
             return;
           }
           engine.pendingImageBytes = image.bytes;
           engine.pendingImageName = image.name;
         },
         onDragStateChanged: (bool isDragging) {
-          if (!mounted || _isDraggingImage == isDragging) return;
+          if (!mounted) return;
+          if (isDragging) {
+            final engine = readChatController(context);
+            if (_isLlamaBackend(engine)) {
+              if (_isDraggingImage) {
+                setState(() {
+                  _isDraggingImage = false;
+                });
+              }
+              return;
+            }
+          }
+          if (_isDraggingImage == isDragging) return;
           setState(() {
             _isDraggingImage = isDragging;
           });
@@ -123,7 +147,7 @@ class ChatPageState extends State<ChatPage> {
       return KeyEventResult.handled;
     }
     if (engine.prompt.text.trim().isNotEmpty ||
-        engine.pendingImageBytes != null) {
+        (!_isLlamaBackend(engine) && engine.pendingImageBytes != null)) {
       HapticFeedback.lightImpact();
       engine.generateStream();
     }
@@ -293,6 +317,72 @@ class ChatPageState extends State<ChatPage> {
         );
       },
     );
+  }
+
+  ({int processed, int total})? _activeLlamaPrefill(
+    PaiosChatController engine,
+  ) {
+    if (!engine.isLoading) return null;
+    try {
+      final dynamic dyn = engine;
+      if (dyn.isLlamaBackend != true) return null;
+      final dynamic llama = dyn.llamaService;
+      final int total = (llama?.prefillTotal as int?) ?? 0;
+      if (total <= 0) return null;
+      final int processed =
+          ((llama?.prefillProcessed as int?) ?? 0).clamp(0, total);
+      return (processed: processed, total: total);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _buildComposerHelperText(PaiosChatController engine) {
+    if ((engine.isLoading || engine.isGenerating) &&
+        (engine.status.startsWith('Routing ') ||
+            engine.status.startsWith('Calling ') ||
+            engine.status.startsWith('Distilling '))) {
+      return engine.status;
+    }
+    if (engine.isLoading && engine.responseText.isEmpty) {
+      final prefill = _activeLlamaPrefill(engine);
+      if (prefill != null) {
+        return '${engine.dict.value('gguf_reading_prompt')} ${prefill.processed} / ${prefill.total}';
+      }
+    }
+    if (engine.isLoading && engine.responseText.isNotEmpty) {
+      final int totalMs = engine.cumulativeGenerationMs +
+          (engine.responseGenerationTimeMs ?? 0);
+      final int totalTokens =
+          engine.cumulativeTokenCount + (engine.responseTokenCount ?? 0);
+      return engine.dict
+          .value("generating_hint")
+          .replaceAll("%seconds%", (totalMs / 1000).toStringAsFixed(2))
+          .replaceAll("%tokens%", totalTokens.toString())
+          .replaceAll(
+            "%tokenspersec%",
+            totalMs > 0
+                ? (totalTokens / (totalMs / 1000)).toStringAsFixed(2)
+                : "0",
+          );
+    }
+    if (engine.responseText.isEmpty) {
+      return engine.dict.value("no_context_yet");
+    }
+    final int totalMs = engine.cumulativeGenerationMs +
+        (engine.responseGenerationTimeMs ?? 0);
+    final int totalTokens =
+        engine.cumulativeTokenCount + (engine.responseTokenCount ?? 0);
+    return engine.dict
+        .value("generated_hint")
+        .replaceAll("%seconds%", (totalMs / 1000).toStringAsFixed(2))
+        .replaceAll("%tokens%", totalTokens.toString())
+        .replaceAll(
+          "%tokenspersec%",
+          totalMs > 0
+              ? (totalTokens / (totalMs / 1000)).toStringAsFixed(2)
+              : "0",
+        );
   }
 
   Widget _buildVoiceStatusPill(
@@ -511,8 +601,21 @@ class ChatPageState extends State<ChatPage> {
                 availableVal?.toString().toLowerCase() == "false" ||
                 statusCodeVal == 0 ||
                 statusCodeVal?.toString() == "0");
-        final bool aiCoreUnavailable =
-            !engine.isAiCoreAvailable || modelReportedUnavailable;
+        final bool isLlamaBackend = _isLlamaBackend(engine);
+        final bool isLlamaActive = () {
+          if (kIsWeb) return false;
+          try {
+            final dynamic dyn = engine;
+            if (isLlamaBackend) {
+              final dynamic llama = dyn.llamaService;
+              return llama.isModelLoaded == true ||
+                  llama.isLoadingModel == true;
+            }
+          } catch (_) {}
+          return false;
+        }();
+        final bool aiCoreUnavailable = !engine.isAiCoreAvailable ||
+            (!isLlamaActive && modelReportedUnavailable);
         final bool showStatusBanner = aiCoreUnavailable || engine.isError;
         final String currentChatTitle = () {
           final raw = engine.chats[engine.currentChat]?["name"]?.toString();
@@ -680,13 +783,13 @@ class ChatPageState extends State<ChatPage> {
                               borderRadius:
                                   BorderRadius.all(Radius.circular(30)),
                             ),
-                            color: Theme.of(context).colorScheme.onPrimaryFixed,
+                            color: scheme.surfaceContainerLow,
                             child: SizedBox(
                               width: double.infinity,
                               height: double.infinity,
                               child: Stack(
                                 children: [
-                                  MotionBlurContainer(
+                                  PaiosMotionBlur(
                                     child: SingleChildScrollView(
                                       controller: engine.scroller,
                                       scrollDirection: Axis.vertical,
@@ -860,7 +963,8 @@ class ChatPageState extends State<ChatPage> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (engine.pendingImageBytes != null)
+                            if (!isLlamaBackend &&
+                                engine.pendingImageBytes != null)
                               Padding(
                                 padding:
                                     const EdgeInsets.fromLTRB(20, 6, 20, 0),
@@ -1326,22 +1430,27 @@ class ChatPageState extends State<ChatPage> {
                                 readOnly: !isCurrentRoute || aiCoreUnavailable,
                                 decoration: InputDecoration(
                                   isDense: true,
-                                  prefixIcon: IconButton(
-                                    icon: const Icon(
-                                      Icons.add_photo_alternate_outlined,
-                                      size: 24,
-                                    ),
-                                    tooltip:
-                                        engine.dict.value("attach_image"),
-                                    onPressed: (aiCoreUnavailable ||
-                                            engine.isLoading ||
-                                            engine.isContinuing)
-                                        ? null
-                                        : () {
-                                            HapticFeedback.lightImpact();
-                                            engine.pickImageAttachment();
-                                          },
-                                  ),
+                                  contentPadding: isLlamaBackend
+                                      ? const EdgeInsets.fromLTRB(16, 12, 8, 12)
+                                      : null,
+                                  prefixIcon: isLlamaBackend
+                                      ? null
+                                      : IconButton(
+                                          icon: const Icon(
+                                            Icons.add_photo_alternate_outlined,
+                                            size: 24,
+                                          ),
+                                          tooltip:
+                                              engine.dict.value("attach_image"),
+                                          onPressed: (aiCoreUnavailable ||
+                                                  engine.isLoading ||
+                                                  engine.isContinuing)
+                                              ? null
+                                              : () {
+                                                  HapticFeedback.lightImpact();
+                                                  engine.pickImageAttachment();
+                                                },
+                                        ),
                                   suffixIcon: (engine.isLoading ||
                                           engine.isContinuing)
                                       ? IconButton(
@@ -1440,95 +1549,7 @@ class ChatPageState extends State<ChatPage> {
                                           "chat_composer_unavailable_hint")
                                       : engine.dict.value("prompt"),
                                   alignLabelWithHint: true,
-                                  helperText: (engine.isLoading ||
-                                              engine.isGenerating) &&
-                                          (engine.status
-                                                  .startsWith('Routing ') ||
-                                              engine.status
-                                                  .startsWith('Calling ') ||
-                                              engine.status
-                                                  .startsWith('Distilling '))
-                                      ? engine.status
-                                      : engine.isLoading &&
-                                              !(engine.responseText == "")
-                                      ? engine.dict
-                                          .value("generating_hint")
-                                          .replaceAll(
-                                            "%seconds%",
-                                            ((engine.cumulativeGenerationMs +
-                                                        (engine
-                                                                .responseGenerationTimeMs ??
-                                                            0)) /
-                                                    1000)
-                                                .toStringAsFixed(2),
-                                          )
-                                          .replaceAll(
-                                            "%tokens%",
-                                            (engine.cumulativeTokenCount +
-                                                    (engine
-                                                            .responseTokenCount ??
-                                                        0))
-                                                .toString(),
-                                          )
-                                          .replaceAll(
-                                            "%tokenspersec%",
-                                            engine.cumulativeGenerationMs +
-                                                        (engine
-                                                                .responseGenerationTimeMs ??
-                                                            0) >
-                                                    0
-                                                ? ((engine.cumulativeTokenCount +
-                                                            (engine
-                                                                    .responseTokenCount ??
-                                                                0)) /
-                                                        ((engine.cumulativeGenerationMs +
-                                                                (engine
-                                                                        .responseGenerationTimeMs ??
-                                                                    0)) /
-                                                            1000))
-                                                    .toStringAsFixed(2)
-                                                : "0",
-                                          )
-                                      : engine.responseText == ""
-                                          ? engine.dict.value("no_context_yet")
-                                          : engine.dict
-                                              .value("generated_hint")
-                                              .replaceAll(
-                                                "%seconds%",
-                                                ((engine.cumulativeGenerationMs +
-                                                            (engine
-                                                                    .responseGenerationTimeMs ??
-                                                                0)) /
-                                                        1000)
-                                                    .toStringAsFixed(2),
-                                              )
-                                              .replaceAll(
-                                                "%tokens%",
-                                                (engine.cumulativeTokenCount +
-                                                        (engine
-                                                                .responseTokenCount ??
-                                                            0))
-                                                    .toString(),
-                                              )
-                                              .replaceAll(
-                                                "%tokenspersec%",
-                                                engine.cumulativeGenerationMs +
-                                                            (engine
-                                                                    .responseGenerationTimeMs ??
-                                                                0) >
-                                                        0
-                                                    ? ((engine.cumulativeTokenCount +
-                                                                (engine
-                                                                        .responseTokenCount ??
-                                                                    0)) /
-                                                            ((engine.cumulativeGenerationMs +
-                                                                    (engine
-                                                                            .responseGenerationTimeMs ??
-                                                                        0)) /
-                                                                1000))
-                                                        .toStringAsFixed(2)
-                                                    : "0",
-                                              ),
+                                  helperText: _buildComposerHelperText(engine),
                                 ),
                                 maxLines: 3,
                                 minLines: 1,
@@ -1540,7 +1561,7 @@ class ChatPageState extends State<ChatPage> {
                     ],
                   ),
                 ),
-                    if (kIsWeb && _isDraggingImage)
+                    if (kIsWeb && _isDraggingImage && !isLlamaBackend)
                       Positioned.fill(
                         child: IgnorePointer(
                           child: Padding(

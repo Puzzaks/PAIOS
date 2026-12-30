@@ -6,8 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 class AnalyticsService {
+  static const int maxLogEntries = 500;
+
   bool analyticsEnabled = false;
   bool analyticsDone = false;
+  bool verboseToLogcat = false;
   bool _initializedFromHive = false;
   bool _errorHandlersWired = false;
   FlutterExceptionHandler? _previousFlutterErrorHandler;
@@ -229,12 +232,19 @@ class AnalyticsService {
         "type": type,
         "message": message,
       });
+      if (verboseToLogcat) {
+        debugPrint('[PaiosDiag][$name][$type] $message');
+      } else if (kDebugMode) {
+        print("${type}_$name: $message");
+      }
     } else {
       if (logs.last["thread"] == name &&
           logs.last["type"] == type &&
           logs.last["message"] == message) {
         logs.last["time"] = DateTime.now().millisecondsSinceEpoch;
-        if (kDebugMode) {
+        if (verboseToLogcat) {
+          debugPrint('[PaiosDiag][$name][$type] $message');
+        } else if (kDebugMode) {
           print("Still alive, did the last thing said above");
         }
       } else {
@@ -244,10 +254,16 @@ class AnalyticsService {
           "type": type,
           "message": message,
         });
-        if (kDebugMode) {
+        if (verboseToLogcat) {
+          debugPrint('[PaiosDiag][$name][$type] $message');
+        } else if (kDebugMode) {
           print("${type}_$name: $message");
         }
       }
+    }
+
+    if (logs.length > maxLogEntries) {
+      logs.removeRange(0, logs.length - maxLogEntries);
     }
 
     // Bubble up to engine so UI can see the new logs

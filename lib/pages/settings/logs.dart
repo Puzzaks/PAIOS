@@ -219,6 +219,64 @@ class LogsPageState extends State<LogsPage> {
                   );
                 },
               ),
+            CardContents.turn(
+              title: engine.dict.value("settings_verbose_debug_title"),
+              subtitle: engine.dict.value("settings_verbose_debug_desc"),
+              value: engine.verboseDebugLogging,
+              action: () {
+                HapticFeedback.lightImpact();
+                engine.setVerboseDebugLogging(!engine.verboseDebugLogging);
+              },
+              switcher: (val) {
+                HapticFeedback.lightImpact();
+                engine.setVerboseDebugLogging(val);
+              },
+            ),
+            if (engine.verboseDebugLogging)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.speed_rounded,
+                      size: 18,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        engine.dict
+                            .value("settings_frame_jank_summary")
+                            .replaceAll(
+                              "{total}",
+                              engine.frameJankMonitor.totalFrames.toString(),
+                            )
+                            .replaceAll(
+                              "{jank}",
+                              engine.frameJankMonitor.jankFrames.toString(),
+                            )
+                            .replaceAll(
+                              "{severe}",
+                              engine.frameJankMonitor.severeJankFrames
+                                  .toString(),
+                            )
+                            .replaceAll(
+                              "{worst}",
+                              engine.frameJankMonitor.worstFrameMs
+                                  .toStringAsFixed(1),
+                            ),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontFamily: 'monospace',
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
           ]),
           Category.settings(
             title: engine.dict.value("logs_no_analytics"),
@@ -238,10 +296,12 @@ class LogsPageState extends State<LogsPage> {
                     fontFamily: 'monospace',
                     fontSize: 12.5,
                     color: message["type"] == "error"
-                        ? Theme.of(context).colorScheme.error
+                        ? colorScheme.error
                         : message["type"] == "warning"
-                            ? Theme.of(context).colorScheme.error.withGreen(255)
-                            : null,
+                            ? colorScheme.error.withGreen(255)
+                            : message["type"] == "debug"
+                                ? colorScheme.onSurfaceVariant
+                                : null,
                   ),
                 ),
               );

@@ -281,8 +281,42 @@ class Prompt{
     return "\n - ${line["user"]} ($timeStr) : ${line["message"]}$attachmentSuffix";
   }
 
-  String _resolveSystemInstructions(String userprompt, Map modelInfo) {
-    final resolved = _replacePlaceholders(userprompt, modelInfo, appInfo, ghUrl);
+  static String _applyLocalGgufIdentity(
+    String text,
+    String activeModelLabel,
+  ) {
+    final label = activeModelLabel.trim();
+    if (label.isEmpty || text.trim().isEmpty) return text;
+    if (_isDefaultPaiosSelfIntroPersona(text)) {
+      return 'You are PAIOS, running locally on $label. Only mention your name or model if the user asks.';
+    }
+    return text
+        .replaceAll(
+          RegExp(r"Google'?s?\s+Gemini\s+Nano", caseSensitive: false),
+          label,
+        )
+        .replaceAll(
+          RegExp(r"Google'?s?\s+AI\s*Core(?:\s+service)?", caseSensitive: false),
+          label,
+        )
+        .replaceAll(
+          RegExp(r'\bGemini\s+Nano\b(?!\s+docs\b)', caseSensitive: false),
+          label,
+        );
+  }
+
+  String _resolveSystemInstructions(
+    String userprompt,
+    Map modelInfo, {
+    String? activeModelLabel,
+    bool isLocalGguf = false,
+  }) {
+    var resolved = _replacePlaceholders(userprompt, modelInfo, appInfo, ghUrl);
+    if (isLocalGguf &&
+        activeModelLabel != null &&
+        activeModelLabel.trim().isNotEmpty) {
+      resolved = _applyLocalGgufIdentity(resolved, activeModelLabel);
+    }
     return "## [SYSTEM INSTRUCTIONS]\n$resolved";
   }
 
@@ -290,12 +324,18 @@ class Prompt{
     required bool addTime,
     required bool shareLocale,
     required String currentLocale,
+    bool isLocalGguf = false,
   }) {
     if (!addTime && !shareLocale) return "";
     String contextData = "\n\n### [CONTEXTUAL DATA]";
     if (addTime) {
-      contextData +=
-          "\n - Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}";
+      if (isLocalGguf) {
+        contextData +=
+            "\n - Current Date: ${DateFormat('yyyy-MM-dd').format(DateTime.now())}";
+      } else {
+        contextData +=
+            "\n - Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}";
+      }
     }
     if (shareLocale) {
       contextData += "\n - Language: $currentLocale";
@@ -375,6 +415,8 @@ class Prompt{
     int? maxHistoryChars,
     int? maxToolSchemaChars,
     bool compactHistoryTools = true,
+    String? activeModelLabel,
+    bool isLocalGguf = false,
   }) async {
     // Used only for title generation — skip everything
     if (ignoreContext) return "";
@@ -412,6 +454,7 @@ class Prompt{
         addTime: addTime,
         shareLocale: shareLocale,
         currentLocale: currentLocale,
+        isLocalGguf: isLocalGguf,
       ).trimLeft();
       if (contextualData.isNotEmpty) {
         sections.add(contextualData);
@@ -447,13 +490,19 @@ class Prompt{
     }
 
     // ── 1. System instructions block ─────────────────────────────────────────
-    String output = _resolveSystemInstructions(userprompt, modelInfo);
+    String output = _resolveSystemInstructions(
+      userprompt,
+      modelInfo,
+      activeModelLabel: activeModelLabel,
+      isLocalGguf: isLocalGguf,
+    );
 
     // ── 2. Optional contextual data ──────────────────────────────────────────
     output += _buildContextualData(
       addTime: addTime,
       shareLocale: shareLocale,
       currentLocale: currentLocale,
+      isLocalGguf: isLocalGguf,
     );
 
     // ── 3. Positive guidelines ───────────────────────────────────────────────
@@ -481,7 +530,9 @@ class Prompt{
     }
     if (addTime) {
       guidelines.add(
-        "Use Current Time from [CONTEXTUAL DATA] when the user asks about the current date or time.",
+        isLocalGguf
+            ? "Use Current Date from [CONTEXTUAL DATA] when the user asks about today's date."
+            : "Use Current Time from [CONTEXTUAL DATA] when the user asks about the current date or time.",
       );
     }
     output += "\n\n## [GUIDELINES]";
@@ -561,7 +612,8 @@ class Prompt{
             normalized.contains('you are %appname%')) &&
         (normalized.contains('assistant') ||
             normalized.contains('puzzak') ||
-            normalized.contains('on-device'));
+            normalized.contains('on-device') ||
+            normalized.contains('running locally on'));
   }
 
   /// Builds a compact app-grouped summary of [tools] for continuation prompts so
@@ -609,13 +661,23 @@ class Prompt{
     int maxPersonaChars = defaultContinuationPersonaChars,
     int maxQuestionChars = defaultContinuationQuestionChars,
     String? toolsSummary,
+    String? activeModelLabel,
+    bool isLocalGguf = false,
   }) async {
-    final resolvedPersona = _replacePlaceholders(
+    var resolvedPersona = _replacePlaceholders(
       userprompt,
       modelInfo,
       appInfo,
       ghUrl,
     );
+    if (isLocalGguf &&
+        activeModelLabel != null &&
+        activeModelLabel.trim().isNotEmpty) {
+      resolvedPersona = _applyLocalGgufIdentity(
+        resolvedPersona,
+        activeModelLabel,
+      );
+    }
     final boundedPersona = _isDefaultPaiosSelfIntroPersona(resolvedPersona)
         ? ""
         : boundHeadAtBoundary(
@@ -660,7 +722,9 @@ class Prompt{
     }
     if (addTime) {
       buffer.writeln(
-        "Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}",
+        isLocalGguf
+            ? "Current Date: ${DateFormat('yyyy-MM-dd').format(DateTime.now())}"
+            : "Current Time: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(DateTime.now())}",
       );
     }
     if (!isJsonDraft && boundedToolsSummary.isNotEmpty) {

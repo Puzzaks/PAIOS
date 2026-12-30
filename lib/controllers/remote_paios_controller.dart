@@ -51,6 +51,8 @@ class RemotePaiosController extends ChangeNotifier
   String _lastPrompt = '';
   String _responseText = '';
   String _currentThoughtChunk = '';
+  String _rawStreamContentBuffer = '';
+  String _explicitReasoningBuffer = '';
   int? _responseGenerationTimeMs;
   int? _responseTokenCount;
   int _cumulativeGenerationMs = 0;
@@ -70,10 +72,25 @@ class RemotePaiosController extends ChangeNotifier
   String _lastThemeSignature = '';
   bool _isPhoneBackgrounded = false;
   bool _downsampleImages = true;
+  bool _enableThinking = false;
+  bool _thinkingAvailable = false;
+  bool _showLiveThoughts = true;
+  String _inferenceBackend = 'aicore';
+  String? _llamaModelName;
+  List<Map<String, dynamic>> _availableModels = const <Map<String, dynamic>>[];
+  bool _isFetchingModels = false;
+  bool _isSwitchingModelConfig = false;
   List<({String id, String name, String description})>
       _enabledMcpMentionTargets = const [];
 
   bool get isPhoneBackgrounded => _isPhoneBackgrounded;
+  bool get enableThinking => _enableThinking;
+  bool get thinkingAvailable => _thinkingAvailable;
+  bool get showLiveThoughts => _showLiveThoughts;
+  String get inferenceBackend => _inferenceBackend;
+  String? get llamaModelName => _llamaModelName;
+  List<Map<String, dynamic>> get availableModels => _availableModels;
+  bool get isFetchingModels => _isFetchingModels;
 
   // Networking & sync lifecycle
   bool _isDisposed = false;
@@ -283,7 +300,7 @@ class RemotePaiosController extends ChangeNotifier
   bool get isSpeechAvailable => false;
 
   @override
-  bool get isSwitchingModelConfig => false;
+  bool get isSwitchingModelConfig => _isSwitchingModelConfig;
 
   @override
   bool get isVoiceListening => false;
@@ -504,7 +521,9 @@ class RemotePaiosController extends ChangeNotifier
             await _applyPhoneLocale(rawLocale);
           }
           if (map.containsKey('isBackgrounded')) {
-            final nextBg = map['isBackgrounded'] == true;
+            final nextBg =
+                map['isBackgrounded'] == true &&
+                map['inferenceBackend'] != 'llama_cpp';
             if (_isPhoneBackgrounded != nextBg) {
               _isPhoneBackgrounded = nextBg;
               _safeNotify();
@@ -516,6 +535,55 @@ class RemotePaiosController extends ChangeNotifier
               _downsampleImages = nextDownsample;
               _safeNotify();
             }
+          }
+          bool configUpdated = false;
+          if (map['enableThinking'] is bool &&
+              _enableThinking != map['enableThinking']) {
+            _enableThinking = map['enableThinking'] as bool;
+            configUpdated = true;
+          }
+          if (map['thinkingAvailable'] is bool &&
+              _thinkingAvailable != map['thinkingAvailable']) {
+            _thinkingAvailable = map['thinkingAvailable'] as bool;
+            configUpdated = true;
+          }
+          if (map['showLiveThoughts'] is bool &&
+              _showLiveThoughts != map['showLiveThoughts']) {
+            _showLiveThoughts = map['showLiveThoughts'] as bool;
+            configUpdated = true;
+          }
+          if (map['inferenceBackend'] is String) {
+            final nextBackend = (map['inferenceBackend'] as String).trim();
+            if (nextBackend.isNotEmpty && _inferenceBackend != nextBackend) {
+              _inferenceBackend = nextBackend;
+              configUpdated = true;
+            }
+          }
+          if (map.containsKey('llamaModelName')) {
+            final rawLlama = map['llamaModelName']?.toString().trim();
+            final nextLlama =
+                (rawLlama != null && rawLlama.isNotEmpty) ? rawLlama : null;
+            if (_llamaModelName != nextLlama) {
+              _llamaModelName = nextLlama;
+              configUpdated = true;
+            }
+          }
+          final activeModelName = map['activeModelName']?.toString().trim();
+          if (activeModelName != null && activeModelName.isNotEmpty) {
+            if (_assistantAuthorLabel != activeModelName) {
+              _assistantAuthorLabel = activeModelName;
+              configUpdated = true;
+            }
+            if (_modelInfo['version'] != activeModelName) {
+              _modelInfo = <String, dynamic>{
+                ..._modelInfo,
+                'version': activeModelName,
+              };
+              configUpdated = true;
+            }
+          }
+          if (configUpdated) {
+            _safeNotify();
           }
           if (map.containsKey('mcp_servers')) {
             final rawServers = map['mcp_servers'];
@@ -552,6 +620,114 @@ class RemotePaiosController extends ChangeNotifier
         }
       }
     } catch (_) {}
+  }
+
+  /// Fetches the list of available models (`GET /v1/models`) from the host.
+  Future<void> fetchModels() async {
+    if (_isFetchingModels) return;
+    _isFetchingModels = true;
+    _safeNotify();
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('$_remoteBaseUrl/v1/models'),
+            headers: _requestHeaders,
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map && decoded['data'] is List) {
+          final parsed = <Map<String, dynamic>>[];
+          for (final item in decoded['data'] as List) {
+            if (item is Map) {
+              parsed.add(Map<String, dynamic>.from(item));
+            }
+          }
+          _availableModels = List<Map<String, dynamic>>.unmodifiable(parsed);
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isFetchingModels = false;
+      _safeNotify();
+    }
+  }
+
+  /// Toggles thinking mode on the remote PAIOS host (`POST /paios/v1/control`).
+  Future<void> setRemoteEnableThinking(bool enabled) async {
+    final previous = _enableThinking;
+    _enableThinking = enabled;
+    _safeNotify();
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$_remoteBaseUrl/paios/v1/control'),
+            headers: <String, String>{
+              ..._requestHeaders,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(<String, dynamic>{
+              'action': 'set_model_config',
+              'enable_thinking': enabled,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map) {
+          if (decoded['enableThinking'] is bool) {
+            _enableThinking = decoded['enableThinking'] as bool;
+          }
+          if (decoded['thinkingAvailable'] is bool) {
+            _thinkingAvailable = decoded['thinkingAvailable'] as bool;
+          }
+        }
+        _safeNotify();
+        unawaited(_fetchConfig());
+      } else {
+        _enableThinking = previous;
+        _safeNotify();
+      }
+    } catch (_) {
+      _enableThinking = previous;
+      _safeNotify();
+    }
+  }
+
+  /// Switches the active model/backend on the remote PAIOS host
+  /// (`POST /paios/v1/control` with `select_model`).
+  Future<void> selectRemoteModel(String modelId, {String? ownedBy}) async {
+    if (_isSwitchingModelConfig || _isGenerating) return;
+    _isSwitchingModelConfig = true;
+    _safeNotify();
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$_remoteBaseUrl/paios/v1/control'),
+            headers: <String, String>{
+              ..._requestHeaders,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(<String, dynamic>{
+              'action': 'select_model',
+              'model_id': modelId,
+              if (ownedBy != null && ownedBy.trim().isNotEmpty)
+                'owned_by': ownedBy.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        await Future.wait<void>(<Future<void>>[
+          _fetchConfig(),
+          _fetchHealth(),
+          fetchModels(),
+        ]);
+      }
+    } catch (_) {
+    } finally {
+      _isSwitchingModelConfig = false;
+      _safeNotify();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -744,6 +920,147 @@ class RemotePaiosController extends ChangeNotifier
     }
   }
 
+  static const List<String> _leakedControlTokens = <String>[
+    '<untrusted tool output>',
+    '</untrusted tool output>',
+    '<|im_end|>',
+    '<end_of_turn>',
+    '<|eot_id|>',
+    '<channel|>',
+    '<|channel>',
+  ];
+
+  static ({String content, String reasoning}) _splitThinkTags(
+    String fullText, {
+    required bool isFinal,
+  }) {
+    if (fullText.isEmpty) {
+      return (content: '', reasoning: '');
+    }
+    final contentBuf = StringBuffer();
+    final reasoningBuf = StringBuffer();
+    bool inThink = false;
+    bool sawThinkTag = false;
+    int i = 0;
+
+    while (i < fullText.length) {
+      final lt = fullText.indexOf('<', i);
+      if (lt == -1) {
+        if (inThink) {
+          reasoningBuf.write(fullText.substring(i));
+        } else {
+          contentBuf.write(fullText.substring(i));
+        }
+        break;
+      }
+
+      if (lt > i) {
+        if (inThink) {
+          reasoningBuf.write(fullText.substring(i, lt));
+        } else {
+          contentBuf.write(fullText.substring(i, lt));
+        }
+      }
+
+      final remLower = fullText.substring(lt).toLowerCase();
+      if (!inThink) {
+        if (remLower.startsWith('<think>')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 7;
+          continue;
+        }
+        if (remLower.startsWith('<thought>')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 9;
+          continue;
+        }
+        if (remLower.startsWith('<|channel>thought')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 17;
+          continue;
+        }
+        if (!isFinal &&
+            ('<think>'.startsWith(remLower) ||
+                '<thought>'.startsWith(remLower) ||
+                '<|channel>thought'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
+          break;
+        }
+        contentBuf.write('<');
+        i = lt + 1;
+      } else {
+        if (remLower.startsWith('</think>')) {
+          inThink = false;
+          i = lt + 8;
+          continue;
+        }
+        if (remLower.startsWith('</thought>')) {
+          inThink = false;
+          i = lt + 10;
+          continue;
+        }
+        if (remLower.startsWith('<channel|>')) {
+          inThink = false;
+          i = lt + 10;
+          continue;
+        }
+        if (!isFinal &&
+            ('</think>'.startsWith(remLower) ||
+                '</thought>'.startsWith(remLower) ||
+                '<channel|>'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
+          break;
+        }
+        reasoningBuf.write('<');
+        i = lt + 1;
+      }
+    }
+
+    final rawContent = contentBuf.toString();
+    final rawReasoning = reasoningBuf.toString();
+    return (
+      content: sawThinkTag ? rawContent.trimLeft() : rawContent,
+      reasoning: rawReasoning.trimLeft(),
+    );
+  }
+
   List<Map<String, dynamic>> _decodeHistoryList(dynamic rawHistory) {
     dynamic candidate = rawHistory;
     if (rawHistory is String && rawHistory.trim().isNotEmpty) {
@@ -765,7 +1082,7 @@ class RemotePaiosController extends ChangeNotifier
       copy['user'] = isUser
           ? 'User'
           : (userField.isEmpty ? 'Model' : userField);
-      copy['message'] = (copy['message'] ?? copy['content'] ?? '').toString();
+      final rawMessage = (copy['message'] ?? copy['content'] ?? '').toString();
       if (copy['time'] == null && copy['timestamp'] != null) {
         copy['time'] = copy['timestamp'];
       }
@@ -778,6 +1095,19 @@ class RemotePaiosController extends ChangeNotifier
           copy['thought'];
       if (thought != null && thought.toString().trim().isNotEmpty) {
         copy['thoughtProcess'] = thought.toString();
+      }
+      if (!isUser && rawMessage.isNotEmpty) {
+        final split = _splitThinkTags(rawMessage, isFinal: true);
+        copy['message'] = split.content;
+        if (split.reasoning.trim().isNotEmpty) {
+          final existingThought =
+              (copy['thoughtProcess'] ?? '').toString().trim();
+          if (existingThought.isEmpty) {
+            copy['thoughtProcess'] = split.reasoning.trim();
+          }
+        }
+      } else {
+        copy['message'] = rawMessage;
       }
       final imageUrl = copy['imageUrl'] ?? copy['image_url'];
       if (imageUrl != null && imageUrl.toString().trim().isNotEmpty) {
@@ -800,6 +1130,8 @@ class RemotePaiosController extends ChangeNotifier
     _lastPrompt = '';
     _responseText = '';
     _currentThoughtChunk = '';
+    _rawStreamContentBuffer = '';
+    _explicitReasoningBuffer = '';
     _streamingMessageTime = null;
     _streamingUserMessageTime = null;
     _context = <dynamic>[];
@@ -910,6 +1242,8 @@ class RemotePaiosController extends ChangeNotifier
     _contextSize = 0;
     _responseText = '';
     _currentThoughtChunk = '';
+    _rawStreamContentBuffer = '';
+    _explicitReasoningBuffer = '';
     _lastPrompt = '';
     _isError = false;
     _isLoading = false;
@@ -1101,6 +1435,7 @@ class RemotePaiosController extends ChangeNotifier
     required bool Function() isViewingRequestChat,
     required void Function(String resolvedChatId) onResolvedChatId,
     required int Function() incrementTokenChunks,
+    bool isFinal = false,
   }) {
     try {
       final decoded = jsonDecode(jsonStr);
@@ -1151,6 +1486,7 @@ class RemotePaiosController extends ChangeNotifier
           // Discard any stray pre-tool-call stream draft (e.g. a leading `{`)
           // so it does not linger as a ghost AI bubble beside the tool pill.
           _responseText = '';
+          _rawStreamContentBuffer = '';
           final toolCallJson =
               toolCallRaw is String ? toolCallRaw : jsonEncode(toolCallRaw);
           final isDuplicate = _context.isNotEmpty &&
@@ -1215,12 +1551,25 @@ class RemotePaiosController extends ChangeNotifier
         }
         if (contentChunk.isNotEmpty) {
           _clearTransientSubAgentStatus();
-          _responseText += contentChunk;
+          _rawStreamContentBuffer += contentChunk;
           final chunks = incrementTokenChunks();
           _responseTokenCount = chunks;
         }
         if (reasoningChunk.isNotEmpty) {
-          _currentThoughtChunk += reasoningChunk;
+          _explicitReasoningBuffer += reasoningChunk;
+        }
+        final split = _splitThinkTags(
+          _rawStreamContentBuffer,
+          isFinal: isFinal,
+        );
+        _responseText = split.content;
+        final inlineThought = split.reasoning;
+        if (_explicitReasoningBuffer.isNotEmpty && inlineThought.isNotEmpty) {
+          _currentThoughtChunk = '$_explicitReasoningBuffer\n$inlineThought';
+        } else if (_explicitReasoningBuffer.isNotEmpty) {
+          _currentThoughtChunk = _explicitReasoningBuffer;
+        } else {
+          _currentThoughtChunk = inlineThought;
         }
         _responseGenerationTimeMs = stopwatch.elapsedMilliseconds;
         mutated = true;
@@ -1340,6 +1689,8 @@ class RemotePaiosController extends ChangeNotifier
     _streamingMessageTime = now;
     _responseText = '';
     _currentThoughtChunk = '';
+    _rawStreamContentBuffer = '';
+    _explicitReasoningBuffer = '';
     _responseGenerationTimeMs = 0;
     _responseTokenCount = 0;
     _safeNotify();
@@ -1458,6 +1809,7 @@ class RemotePaiosController extends ChangeNotifier
           isViewingRequestChat: isViewingRequestChat,
           onResolvedChatId: handleResolvedChatId,
           incrementTokenChunks: () => ++tokenChunks,
+          isFinal: true,
         );
       }
 
@@ -1501,6 +1853,8 @@ class RemotePaiosController extends ChangeNotifier
         _lastPrompt = '';
         _responseText = '';
         _currentThoughtChunk = '';
+        _rawStreamContentBuffer = '';
+        _explicitReasoningBuffer = '';
         _streamingUserMessageTime = null;
         _streamingMessageTime = null;
         _safeNotify();
@@ -1517,6 +1871,8 @@ class RemotePaiosController extends ChangeNotifier
           _lastPrompt = '';
           _responseText = '';
           _currentThoughtChunk = '';
+          _rawStreamContentBuffer = '';
+          _explicitReasoningBuffer = '';
           _streamingUserMessageTime = null;
           _streamingMessageTime = null;
           _safeNotify();
@@ -1540,6 +1896,8 @@ class RemotePaiosController extends ChangeNotifier
     _lastPrompt = '';
     _responseText = '';
     _currentThoughtChunk = '';
+    _rawStreamContentBuffer = '';
+    _explicitReasoningBuffer = '';
     _streamingUserMessageTime = null;
     _streamingMessageTime = null;
     _safeNotify();

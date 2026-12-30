@@ -5,7 +5,8 @@ import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
-    id("kotlin-android")
+    // Migrated to AGP Built-in Kotlin (no legacy kotlin-android KGP).
+    // The Flutter Gradle Plugin must be applied after the Android Gradle plugin.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
@@ -45,7 +46,7 @@ dependencies {
     implementation("androidx.datastore:datastore-core:1.1.7")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("androidx.documentfile:documentfile:1.1.0")
-    implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
+    implementation("com.google.mlkit:genai-prompt:1.0.0")
     implementation("com.google.android.gms:play-services-tasks:18.0.2")
     if (enableFirebasePlugins) {
         implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
@@ -78,8 +79,8 @@ android {
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
@@ -126,6 +127,17 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    packaging {
+        jniLibs {
+            // Compress .so libraries in standalone APK builds (GitHub / Telegram) so
+            // arm64-v8a stays well under Telegram's 50 MB Bot API upload limit while
+            // Play Store AAB builds keep modern uncompressed native-lib delivery.
+            useLegacyPackaging = gradle.startParameter.taskNames.any {
+                it.contains("assemble", ignoreCase = true)
+            }
+        }
+    }
 }
 
 flutter {
@@ -134,6 +146,6 @@ flutter {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }

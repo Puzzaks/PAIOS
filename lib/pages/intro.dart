@@ -6,12 +6,9 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:m3x/m3x.dart' show M3x;
 import 'settings/doc_explorer.dart';
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
 import 'package:m3x_ui/m3x_ui.dart'
-    show
-        ChoiceCard,
-        M3xAdaptiveContentFrame,
-        M3xAdaptiveSplitHero,
-        MotionBlurContainer;
+    show ChoiceCard, M3xAdaptiveContentFrame, M3xAdaptiveSplitHero;
 import '../engine.dart';
 import '../storage/intro_slide_repository.dart';
 import 'github_explorer_page.dart';
@@ -31,6 +28,7 @@ class IntroPageState extends State<IntroPage> {
   int _currentPage = 0;
   int _latestSpeed = 0;
   bool _isDefaultAssistant = false;
+  bool _everSawAiCoreSupported = false;
   String _deviceSearchQuery = "";
   final TextEditingController _deviceSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _meshProposals = [];
@@ -146,6 +144,68 @@ class IntroPageState extends State<IntroPage> {
     return pkgOrApp;
   }
 
+  Widget _buildMeteredNetworkNotice(
+    AIEngine engine,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    return Container(
+      color: scheme.secondaryContainer.withValues(alpha: 0.45),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      child: Row(
+        children: [
+          Icon(
+            Icons.wifi_off_rounded,
+            size: 18,
+            color: scheme.onSecondaryContainer,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              engine.dict.value('waiting_network'),
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSecondaryContainer,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _confirmMeteredDownloadIfNeeded(AIEngine engine) async {
+    final net = await engine.getNetworkStatus();
+    final bool isRoaming = net['isRoaming'] == true;
+    final bool isMetered = net['isMetered'] == true;
+    if (!isMetered && !isRoaming) return true;
+    if (!mounted) return false;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(engine.dict.value('metered_download_title')),
+        content: Text(
+          engine.dict.value(
+            isRoaming
+                ? 'metered_download_roaming_desc'
+                : 'metered_download_desc',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(engine.dict.value('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(engine.dict.value('download_anyway')),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   @override
   void dispose() {
     _pageController.dispose();
@@ -162,7 +222,10 @@ class IntroPageState extends State<IntroPage> {
     } catch (_) {}
   }
 
-  void _nextPage(int totalSlides) {
+  static const int _branchAModelSlideIndex = 3;
+
+  void _nextPage(int totalSlides, {bool blockForward = false}) {
+    if (blockForward) return;
     if (_currentPage < totalSlides - 1) {
       _pageController.nextPage(
         duration: const Duration(milliseconds: 380),
@@ -184,6 +247,12 @@ class IntroPageState extends State<IntroPage> {
   Future<void> _enterDemoMode(AIEngine engine) async {
     HapticFeedback.lightImpact();
     await engine.setDemoMode(true);
+    await engine.endFirstLaunch();
+  }
+
+  Future<void> _enterLocalGgufMode(AIEngine engine) async {
+    HapticFeedback.lightImpact();
+    await engine.setInferenceBackend('llama_cpp');
     await engine.endFirstLaunch();
   }
 
@@ -348,7 +417,15 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       final scheme = Theme.of(context).colorScheme;
       final textTheme = Theme.of(context).textTheme;
       final cards = Cards(context: context);
-      final isSupported = _isAiCoreSupported(engine);
+      final bool rawSupported = _isAiCoreSupported(engine);
+      if (rawSupported) {
+        _everSawAiCoreSupported = true;
+      }
+      final bool waitingInitialProbe = engine.isInitialAiCoreProbing &&
+          engine.modelInfo.isEmpty &&
+          engine.modelDownloadLog.isEmpty;
+      final bool isSupported =
+          rawSupported || _everSawAiCoreSupported || waitingInitialProbe;
 
       // Build slides list according to active branch
       final List<Widget> slides = isSupported
@@ -362,9 +439,23 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
       }
 
       final totalSlides = slides.length;
-      final isLastSlide = _currentPage >= totalSlides - 1;
+      final int safeCurrentPage = totalSlides > 0
+          ? _currentPage.clamp(0, totalSlides - 1)
+          : 0;
+      if (safeCurrentPage != _currentPage) {
+        _currentPage = safeCurrentPage;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_pageController.hasClients) {
+            _pageController.jumpToPage(safeCurrentPage);
+          }
+        });
+      }
+      final isLastSlide = totalSlides == 0 || safeCurrentPage >= totalSlides - 1;
       final bool requiresModelDownload =
           isSupported && !engine.hasAnyAvailableModel;
+      final bool isBlockedAtModelSlide =
+          requiresModelDownload && safeCurrentPage >= _branchAModelSlideIndex;
 
       return Scaffold(
         body: SafeArea(
@@ -372,11 +463,32 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
             children: [
               // Top PageView
               Expanded(
-                child: MotionBlurContainer(
+                child: PaiosMotionBlur(
                   child: PageView(
                     controller: _pageController,
-                    physics: const ClampingScrollPhysics(),
-                    onPageChanged: (i) => setState(() => _currentPage = i),
+                    physics: requiresModelDownload
+                        ? const _ForwardGatedPageScrollPhysics(
+                            maxPage: _branchAModelSlideIndex,
+                          )
+                        : null,
+                    onPageChanged: (i) {
+                      final int clamped =
+                          totalSlides > 0 ? i.clamp(0, totalSlides - 1) : 0;
+                      if (requiresModelDownload &&
+                          clamped > _branchAModelSlideIndex) {
+                        setState(() => _currentPage = _branchAModelSlideIndex);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted || !_pageController.hasClients) return;
+                          _pageController.animateToPage(
+                            _branchAModelSlideIndex,
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                          );
+                        });
+                        return;
+                      }
+                      setState(() => _currentPage = clamped);
+                    },
                     children: slides,
                   ),
                 ),
@@ -388,7 +500,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: List.generate(totalSlides, (i) {
-                    final bool active = _currentPage == i;
+                    final bool active = safeCurrentPage == i;
                     return AnimatedContainer(
                       duration: const Duration(milliseconds: 300),
                       curve: Curves.easeOutCubic,
@@ -406,7 +518,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 ),
               ),
 
-              if (requiresModelDownload && (isLastSlide || _currentPage == 3))
+              if (requiresModelDownload &&
+                  (isLastSlide || safeCurrentPage == 3))
                 M3xAdaptiveContentFrame(
                   maxWidth: 1080,
                   compactPadding: EdgeInsets.zero,
@@ -476,13 +589,41 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               )
-                            : const SizedBox(width: 72),
+                            : isLastSlide && requiresModelDownload
+                                ? TextButton.icon(
+                                    key: const ValueKey<String>(
+                                      'intro_bottom_gguf_fallback_btn',
+                                    ),
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    onPressed: () =>
+                                        _enterLocalGgufMode(engine),
+                                    icon: const Icon(
+                                      Icons.offline_bolt_rounded,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      engine.dict
+                                          .value('intro_gguf_fallback_cta'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  )
+                                : const SizedBox(width: 72),
                       ),
                       const SizedBox(width: 8),
                       Flexible(
                         child: !isLastSlide
                             ? FilledButton(
-                                onPressed: () => _nextPage(totalSlides),
+                                onPressed: isBlockedAtModelSlide
+                                    ? null
+                                    : () => _nextPage(
+                                          totalSlides,
+                                          blockForward: isBlockedAtModelSlide,
+                                        ),
                                 child: Text(
                                   engine.dict.value("intro_next"),
                                   overflow: TextOverflow.ellipsis,
@@ -786,6 +927,8 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                     subsubtitle: "",
                     progress: null,
                   ),
+                if (engine.isNetworkMetered || engine.isNetworkRoaming)
+                  _buildMeteredNetworkNotice(engine, scheme, textTheme),
               ] else if (engine.modelDownloadLog.isNotEmpty &&
                   engine.modelDownloadLog.last["status"] == "Error")
                 CardContents.doubleTap(
@@ -828,7 +971,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                     subsubtitle: "",
                     progress: 0.0,
                   ),
-              ] else if (isDownloadable)
+              ] else if (isDownloadable) ...[
                 CardContents.tapIcon(
                   title: _dictTemplateOrFallback(
                     engine,
@@ -839,15 +982,20 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                   icon: Icons.download_rounded,
                   colorBG: scheme.primaryContainer,
                   color: scheme.onPrimaryContainer,
-                  action: () {
+                  action: () async {
                     HapticFeedback.lightImpact();
+                    final bool confirmed =
+                        await _confirmMeteredDownloadIfNeeded(engine);
+                    if (!confirmed) return;
                     engine.downloadVariant(
                       stableVariant.releaseStage,
                       stableVariant.preference,
                     );
                   },
-                )
-              else if (isChecking)
+                ),
+                if (engine.isNetworkMetered || engine.isNetworkRoaming)
+                  _buildMeteredNetworkNotice(engine, scheme, textTheme),
+              ] else if (isChecking)
                 CardContents.progress(
                   title: _dictTemplateOrFallback(
                     engine,
@@ -890,6 +1038,24 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
                 },
               ),
             ]),
+            if (!isModelReady) ...[
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: OutlinedButton.icon(
+                  key: const ValueKey<String>(
+                    'intro_branch_a_gguf_fallback_btn',
+                  ),
+                  icon: const Icon(Icons.offline_bolt_rounded, size: 18),
+                  label: Text(
+                    engine.dict.value('intro_use_local_gguf_instead'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: () => _enterLocalGgufMode(engine),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             if (!isModelReady &&
                 engine.modelDownloadLog.isNotEmpty &&
@@ -1144,6 +1310,75 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Card(
+                key: const ValueKey<String>('intro_gguf_fallback_card'),
+                elevation: 0,
+                margin: EdgeInsets.zero,
+                color: scheme.primaryContainer,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.offline_bolt_rounded,
+                            size: 22,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              engine.dict.value("intro_gguf_fallback_title"),
+                              style: textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        engine.dict.value("intro_gguf_fallback_desc"),
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: scheme.onPrimaryContainer,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          key: const ValueKey<String>(
+                            'intro_gguf_fallback_cta_btn',
+                          ),
+                          onPressed: () => _enterLocalGgufMode(engine),
+                          icon: const Icon(
+                            Icons.download_for_offline_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            engine.dict.value("intro_gguf_fallback_cta"),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             cards.cardGroup([
               CardContents.tapIcon(
                 title: 'Try Demo Mode (Simulated AI)',
@@ -1487,5 +1722,37 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
         ),
       ),
     );
+  }
+}
+
+class _ForwardGatedPageScrollPhysics extends ClampingScrollPhysics {
+  final int? maxPage;
+
+  const _ForwardGatedPageScrollPhysics({
+    this.maxPage,
+    super.parent,
+  });
+
+  @override
+  _ForwardGatedPageScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return _ForwardGatedPageScrollPhysics(
+      maxPage: maxPage,
+      parent: buildParent(ancestor),
+    );
+  }
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    final int? limit = maxPage;
+    if (limit != null && position.viewportDimension > 0) {
+      final double maxAllowed = limit * position.viewportDimension;
+      if (maxAllowed <= position.pixels && position.pixels < value) {
+        return value - position.pixels;
+      }
+      if (position.pixels < maxAllowed && maxAllowed < value) {
+        return value - maxAllowed;
+      }
+    }
+    return super.applyBoundaryConditions(position, value);
   }
 }

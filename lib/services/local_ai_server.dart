@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:geminilocal/engine.dart';
+import 'package:geminilocal/services/llama_local_service.dart';
 
 class _PayloadTooLargeException implements Exception {
   final int maxBytes;
@@ -791,6 +792,27 @@ class PaiosLocalAiServer {
     });
   }
 
+  /// Sends periodic SSE comment keepalives (`: keepalive\n\n`) while an
+  /// inference request is waiting on long prefill / TTFT so Web UI and OpenAI
+  /// clients do not time out before the first token arrives.
+  Timer _startSseKeepalive(
+    HttpResponse response,
+    bool Function() isClosed,
+  ) {
+    return Timer.periodic(const Duration(seconds: 8), (timer) {
+      if (isClosed()) {
+        timer.cancel();
+        return;
+      }
+      try {
+        response.add(utf8.encode(': keepalive\n\n'));
+        unawaited(response.flush().catchError((_) {}));
+      } catch (_) {
+        timer.cancel();
+      }
+    });
+  }
+
   Future<void> _handleEvents(HttpRequest request) async {
     final response = request.response;
     _applyCorsHeaders(request);
@@ -1211,9 +1233,43 @@ class PaiosLocalAiServer {
     return false;
   }
 
+  String _ggufModelId(LocalGgufModel m) {
+    final raw = m.name.trim().isNotEmpty
+        ? m.name.trim()
+        : m.path.replaceAll('\\', '/').split('/').last;
+    if (raw.toLowerCase().endsWith('.gguf')) {
+      final stripped = raw.substring(0, raw.length - 5);
+      return stripped.isNotEmpty ? stripped : raw;
+    }
+    return raw;
+  }
+
+  LocalGgufModel? _findMatchingGgufModel(String? requestedModel) {
+    final req = requestedModel?.trim();
+    if (req == null || req.isEmpty) return null;
+    final reqLower = req.toLowerCase();
+    for (final m in engine.llamaService.localModels) {
+      final stem = _ggufModelId(m).toLowerCase();
+      final fileName = m.name.trim().toLowerCase();
+      final pathLower = m.path.trim().toLowerCase();
+      if (reqLower == stem ||
+          reqLower == fileName ||
+          reqLower == pathLower ||
+          reqLower == 'gguf/$stem') {
+        return m;
+      }
+    }
+    return null;
+  }
+
   String _resolveActiveVariantModelId() {
     if (engine.isDemoMode) {
       return 'paios-demo-sim';
+    }
+    if (engine.isLlamaBackend &&
+        engine.llamaService.isModelLoaded &&
+        (engine.llamaService.loadedModelName ?? '').isNotEmpty) {
+      return engine.llamaService.loadedModelName!;
     }
     if (engine.isNanoV4Active) {
       return engine.activePreference == 'fast'
@@ -1251,6 +1307,10 @@ class PaiosLocalAiServer {
         'isSpeechAvailable': engine.isSpeechAvailable,
         'currentChat': engine.currentChat,
         'requestsServed': _requestsServed,
+        'inferenceBackend': engine.inferenceBackend,
+        'llamaModelLoaded': engine.llamaService.isModelLoaded,
+        'llamaModelName': engine.llamaService.loadedModelName,
+        'llamaNpuActive': engine.llamaService.deviceInfo?.npuActive ?? false,
       },
     );
   }
@@ -1264,8 +1324,15 @@ class PaiosLocalAiServer {
         'locale': engine.dict.locale,
         'activeModelName': activeVariantModelId,
         'isDemoMode': engine.isDemoMode,
-        'isBackgrounded': engine.isAppInBackground,
+        'isBackgrounded': engine.isAppInBackground && !engine.isLlamaBackend,
         'downsampleImages': engine.downsampleImages,
+        'enableThinking': engine.enableThinking,
+        'thinkingAvailable': engine.isActiveBackendThinkingAvailable,
+        'showLiveThoughts': engine.showLiveThoughts,
+        'inferenceBackend': engine.inferenceBackend,
+        'llamaModelLoaded': engine.llamaService.isModelLoaded,
+        'llamaModelName': engine.llamaService.loadedModelName,
+        'llamaNpuActive': engine.llamaService.deviceInfo?.npuActive ?? false,
         'mcp_servers': engine.enabledMcpMentionTargets
             .map(
               (s) => <String, dynamic>{
@@ -1290,8 +1357,14 @@ class PaiosLocalAiServer {
   }
 
   Future<void> _handleModels(HttpRequest request) async {
+    if (engine.llamaService.deviceInfo == null) {
+      await engine.llamaService.refreshStatus();
+    }
     final createdTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final activeVariantId = _resolveActiveVariantModelId();
+    final bool activeIsGguf = engine.isLlamaBackend &&
+        engine.llamaService.isModelLoaded &&
+        (engine.llamaService.loadedModelName ?? '').isNotEmpty;
     final models = <Map<String, dynamic>>[
       <String, dynamic>{
         'id': 'paios-local',
@@ -1299,12 +1372,13 @@ class PaiosLocalAiServer {
         'created': createdTs,
         'owned_by': 'paios',
       },
-      <String, dynamic>{
-        'id': activeVariantId,
-        'object': 'model',
-        'created': createdTs,
-        'owned_by': 'google-aicore',
-      },
+      if (!activeIsGguf)
+        <String, dynamic>{
+          'id': activeVariantId,
+          'object': 'model',
+          'created': createdTs,
+          'owned_by': 'google-aicore',
+        },
     ];
     for (final v in engine.modelVariants) {
       final id = v.internalModelName;
@@ -1316,6 +1390,28 @@ class PaiosLocalAiServer {
           'owned_by': 'google-aicore',
         });
       }
+    }
+    for (final gguf in engine.llamaService.localModels) {
+      final id = _ggufModelId(gguf);
+      if (!models.any((m) => m['id'] == id)) {
+        models.add(<String, dynamic>{
+          'id': id,
+          'object': 'model',
+          'created': createdTs,
+          'owned_by': 'paios-llama-cpp',
+          'loaded': engine.llamaService.loadedModelPath == gguf.path,
+          'size_bytes': gguf.sizeBytes,
+        });
+      }
+    }
+    if (activeIsGguf && !models.any((m) => m['id'] == activeVariantId)) {
+      models.add(<String, dynamic>{
+        'id': activeVariantId,
+        'object': 'model',
+        'created': createdTs,
+        'owned_by': 'paios-llama-cpp',
+        'loaded': true,
+      });
     }
     await _sendJson(
       request,
@@ -1670,6 +1766,153 @@ class PaiosLocalAiServer {
         t.contains('"tool_calls"');
   }
 
+  static const List<String> _leakedControlTokens = <String>[
+    '<untrusted tool output>',
+    '</untrusted tool output>',
+    '<|im_end|>',
+    '<end_of_turn>',
+    '<|eot_id|>',
+    '<channel|>',
+    '<|channel>',
+  ];
+
+  /// Splits `<think>...</think>`, `<thought>...</thought>`, and Gemma 4
+  /// `<|channel>thought...<channel|>` blocks out of cumulative model output
+  /// while stripping leaked wrapper/control tokens. When [isFinal] is false
+  /// (streaming), partial opening/closing/control tag prefixes at the tail
+  /// (e.g. `<`, `<th`, `</thi`, `<|channel`, `<channel|`, `<|im_`) are held
+  /// back so raw tags never flash to clients.
+  static ({String content, String reasoning}) _splitThinkTags(
+    String fullText, {
+    required bool isFinal,
+  }) {
+    if (fullText.isEmpty) {
+      return (content: '', reasoning: '');
+    }
+    final contentBuf = StringBuffer();
+    final reasoningBuf = StringBuffer();
+    bool inThink = false;
+    bool sawThinkTag = false;
+    int i = 0;
+
+    while (i < fullText.length) {
+      final lt = fullText.indexOf('<', i);
+      if (lt == -1) {
+        if (inThink) {
+          reasoningBuf.write(fullText.substring(i));
+        } else {
+          contentBuf.write(fullText.substring(i));
+        }
+        break;
+      }
+
+      if (lt > i) {
+        if (inThink) {
+          reasoningBuf.write(fullText.substring(i, lt));
+        } else {
+          contentBuf.write(fullText.substring(i, lt));
+        }
+      }
+
+      final remLower = fullText.substring(lt).toLowerCase();
+      if (!inThink) {
+        if (remLower.startsWith('<think>')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 7;
+          continue;
+        }
+        if (remLower.startsWith('<thought>')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 9;
+          continue;
+        }
+        if (remLower.startsWith('<|channel>thought')) {
+          inThink = true;
+          sawThinkTag = true;
+          i = lt + 17;
+          continue;
+        }
+        if (!isFinal &&
+            ('<think>'.startsWith(remLower) ||
+                '<thought>'.startsWith(remLower) ||
+                '<|channel>thought'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
+          break;
+        }
+        contentBuf.write('<');
+        i = lt + 1;
+      } else {
+        if (remLower.startsWith('</think>')) {
+          inThink = false;
+          i = lt + 8;
+          continue;
+        }
+        if (remLower.startsWith('</thought>')) {
+          inThink = false;
+          i = lt + 10;
+          continue;
+        }
+        if (remLower.startsWith('<channel|>')) {
+          inThink = false;
+          i = lt + 10;
+          continue;
+        }
+        if (!isFinal &&
+            ('</think>'.startsWith(remLower) ||
+                '</thought>'.startsWith(remLower) ||
+                '<channel|>'.startsWith(remLower))) {
+          break;
+        }
+        int matchedControlLen = 0;
+        bool holdBackControl = false;
+        for (final token in _leakedControlTokens) {
+          if (remLower.startsWith(token)) {
+            matchedControlLen = token.length;
+            break;
+          }
+          if (!isFinal && token.startsWith(remLower)) {
+            holdBackControl = true;
+          }
+        }
+        if (matchedControlLen > 0) {
+          i = lt + matchedControlLen;
+          continue;
+        }
+        if (holdBackControl) {
+          break;
+        }
+        reasoningBuf.write('<');
+        i = lt + 1;
+      }
+    }
+
+    final rawContent = contentBuf.toString();
+    final rawReasoning = reasoningBuf.toString();
+    return (
+      content: sawThinkTag ? rawContent.trimLeft() : rawContent,
+      reasoning: rawReasoning.trimLeft(),
+    );
+  }
+
   Future<void> _handleOpenAiPassthrough({
     required HttpRequest request,
     required Map<String, dynamic> body,
@@ -1680,6 +1923,8 @@ class PaiosLocalAiServer {
     required bool stream,
     required String endpoint,
     required String clientLabel,
+    LocalGgufModel? matchedGguf,
+    String? forceBackend,
   }) async {
     final clientTools = _parseOpenAiTools(body['tools']);
     final allowedToolNames =
@@ -1723,12 +1968,29 @@ class PaiosLocalAiServer {
     if (!stream) {
       final sw = Stopwatch()..start();
       final res = await _enqueueGeneration(
-        () => engine.runOpenAiPassthroughTurn(
-          systemPrompt: systemPrompt,
-          prompt: promptText,
-          temperature: temperature,
-          maxTokens: maxTokens,
-        ),
+        () async {
+          if (matchedGguf != null &&
+              (!engine.llamaService.isModelLoaded ||
+                  engine.llamaService.loadedModelPath != matchedGguf.path)) {
+            final ok = await engine.loadLlamaModel(matchedGguf.path);
+            if (!ok) {
+              return (
+                text: '',
+                finishReason: 'error',
+                tokenCount: 0,
+                error: engine.llamaService.lastError ??
+                    'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+              );
+            }
+          }
+          return await engine.runOpenAiPassthroughTurn(
+            systemPrompt: systemPrompt,
+            prompt: promptText,
+            temperature: temperature,
+            maxTokens: maxTokens,
+            forceBackend: forceBackend,
+          );
+        },
         endpoint: endpoint,
         clientLabel: clientLabel,
       );
@@ -1757,7 +2019,10 @@ class PaiosLocalAiServer {
         );
         return;
       }
-      final toolCalls = _extractOpenAiToolCalls(res.text, allowedToolNames);
+      final parsedThink = _splitThinkTags(res.text, isFinal: true);
+      final cleanText = parsedThink.content;
+      final reasoningText = parsedThink.reasoning.trim();
+      final toolCalls = _extractOpenAiToolCalls(cleanText, allowedToolNames);
       final promptTokens = promptText.isEmpty
           ? 0
           : promptText.split(RegExp(r'\s+')).length;
@@ -1770,11 +2035,13 @@ class PaiosLocalAiServer {
           ? <String, dynamic>{
               'role': 'assistant',
               'content': null,
+              if (reasoningText.isNotEmpty) 'reasoning_content': reasoningText,
               'tool_calls': toolCalls,
             }
           : <String, dynamic>{
               'role': 'assistant',
-              'content': res.text,
+              'content': cleanText,
+              if (reasoningText.isNotEmpty) 'reasoning_content': reasoningText,
             };
       final finishReason = toolCalls.isNotEmpty
           ? 'tool_calls'
@@ -1855,9 +2122,15 @@ class PaiosLocalAiServer {
       response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
+    final keepaliveTimer = _startSseKeepalive(
+      response,
+      () => clientDisconnected || streamCompletedNormally,
+    );
+
     try {
       writeSseChunk(<String, dynamic>{'role': 'assistant'});
-      String emittedText = '';
+      String emittedContent = '';
+      String emittedReasoning = '';
       final bool hasClientTools = allowedToolNames.isNotEmpty;
 
       final sw = Stopwatch()..start();
@@ -1873,25 +2146,55 @@ class PaiosLocalAiServer {
           }
           isActiveForThisRequest = true;
           try {
+            if (matchedGguf != null &&
+                (!engine.llamaService.isModelLoaded ||
+                    engine.llamaService.loadedModelPath != matchedGguf.path)) {
+              final ok = await engine.loadLlamaModel(matchedGguf.path);
+              if (!ok) {
+                return (
+                  text: '',
+                  finishReason: 'error',
+                  tokenCount: 0,
+                  error: engine.llamaService.lastError ??
+                      'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+                );
+              }
+            }
             return await engine.runOpenAiPassthroughTurn(
               systemPrompt: systemPrompt,
               prompt: promptText,
               temperature: temperature,
               maxTokens: maxTokens,
+              forceBackend: forceBackend,
               onText: (String fullText) {
                 try {
                   if (clientDisconnected || fullText.isEmpty) return;
+                  final parsed = _splitThinkTags(fullText, isFinal: false);
+                  if (parsed.reasoning.length > emittedReasoning.length &&
+                      parsed.reasoning.startsWith(emittedReasoning)) {
+                    final rDelta =
+                        parsed.reasoning.substring(emittedReasoning.length);
+                    emittedReasoning = parsed.reasoning;
+                    if (rDelta.isNotEmpty) {
+                      writeSseChunk(<String, dynamic>{
+                        'reasoning_content': rDelta,
+                      });
+                    }
+                  }
+                  final currentContent = parsed.content;
+                  if (currentContent.isEmpty) return;
                   if (hasClientTools &&
-                      emittedText.isEmpty &&
-                      (fullText.trimLeft().startsWith('{') ||
-                          fullText.trimLeft().startsWith('[') ||
-                          fullText.trimLeft().startsWith('```'))) {
+                      emittedContent.isEmpty &&
+                      (currentContent.trimLeft().startsWith('{') ||
+                          currentContent.trimLeft().startsWith('[') ||
+                          currentContent.trimLeft().startsWith('```'))) {
                     return;
                   }
-                  if (fullText.length > emittedText.length &&
-                      fullText.startsWith(emittedText)) {
-                    final delta = fullText.substring(emittedText.length);
-                    emittedText = fullText;
+                  if (currentContent.length > emittedContent.length &&
+                      currentContent.startsWith(emittedContent)) {
+                    final delta =
+                        currentContent.substring(emittedContent.length);
+                    emittedContent = currentContent;
                     if (delta.isNotEmpty) {
                       writeSseChunk(<String, dynamic>{'content': delta});
                     }
@@ -1936,7 +2239,21 @@ class PaiosLocalAiServer {
         response.add(utf8.encode('data: [DONE]\n\n'));
         return;
       }
-      final toolCalls = _extractOpenAiToolCalls(res.text, allowedToolNames);
+      final finalParsed = _splitThinkTags(res.text, isFinal: true);
+      final finalContent = finalParsed.content;
+      final finalReasoning = finalParsed.reasoning;
+      if (finalReasoning.length > emittedReasoning.length &&
+          finalReasoning.startsWith(emittedReasoning)) {
+        final rTail = finalReasoning.substring(emittedReasoning.length);
+        if (rTail.isNotEmpty) {
+          writeSseChunk(<String, dynamic>{'reasoning_content': rTail});
+          emittedReasoning = finalReasoning;
+        }
+      } else if (emittedReasoning.isEmpty && finalReasoning.isNotEmpty) {
+        writeSseChunk(<String, dynamic>{'reasoning_content': finalReasoning});
+        emittedReasoning = finalReasoning;
+      }
+      final toolCalls = _extractOpenAiToolCalls(finalContent, allowedToolNames);
       if (toolCalls.isNotEmpty) {
         final streamedToolCalls = <Map<String, dynamic>>[
           for (int i = 0; i < toolCalls.length; i++)
@@ -1948,14 +2265,14 @@ class PaiosLocalAiServer {
         writeSseChunk(<String, dynamic>{'tool_calls': streamedToolCalls});
         writeSseChunk(const <String, dynamic>{}, finishReason: 'tool_calls');
       } else {
-        if (res.text.length > emittedText.length &&
-            res.text.startsWith(emittedText)) {
-          final tail = res.text.substring(emittedText.length);
+        if (finalContent.length > emittedContent.length &&
+            finalContent.startsWith(emittedContent)) {
+          final tail = finalContent.substring(emittedContent.length);
           if (tail.isNotEmpty) {
             writeSseChunk(<String, dynamic>{'content': tail});
           }
-        } else if (emittedText.isEmpty && res.text.isNotEmpty) {
-          writeSseChunk(<String, dynamic>{'content': res.text});
+        } else if (emittedContent.isEmpty && finalContent.isNotEmpty) {
+          writeSseChunk(<String, dynamic>{'content': finalContent});
         }
         writeSseChunk(
           const <String, dynamic>{},
@@ -1975,6 +2292,7 @@ class PaiosLocalAiServer {
         } catch (_) {}
       }
     } finally {
+      keepaliveTimer.cancel();
       streamCompletedNormally = true;
       try {
         await response.close();
@@ -1988,7 +2306,24 @@ class PaiosLocalAiServer {
     required String clientLabel,
   }) async {
     final body = await _readJsonBody(request);
-    if (engine.isAppInBackground && !engine.isDemoMode) {
+    final String? requestedModel =
+        body['model']?.toString().trim().isNotEmpty == true
+            ? body['model'].toString().trim()
+            : null;
+    if (requestedModel != null &&
+        engine.llamaService.deviceInfo == null &&
+        !requestedModel.toLowerCase().startsWith('gemini-nano') &&
+        requestedModel.toLowerCase() != 'paios-local' &&
+        requestedModel.toLowerCase() != 'paios-agent' &&
+        requestedModel.toLowerCase() != 'paios-demo-sim') {
+      await engine.llamaService.refreshStatus();
+    }
+    final LocalGgufModel? matchedGguf = _findMatchingGgufModel(requestedModel);
+    final bool explicitlyRequestsAiCore = requestedModel != null &&
+        requestedModel.toLowerCase().startsWith('gemini-nano');
+    final bool targetsGguf = matchedGguf != null ||
+        (!explicitlyRequestsAiCore && engine.isLlamaBackend);
+    if (!targetsGguf && engine.isAppInBackground && !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
       notifyWakeWaiting(clientLabel: clientLabel);
       final resumed = await engine.waitForForeground(
@@ -2097,6 +2432,10 @@ class PaiosLocalAiServer {
         stream: stream,
         endpoint: endpoint,
         clientLabel: clientLabel,
+        matchedGguf: matchedGguf,
+        forceBackend: targetsGguf
+            ? 'llama_cpp'
+            : (explicitlyRequestsAiCore ? 'aicore' : null),
       );
       return;
     }
@@ -2279,6 +2618,11 @@ class PaiosLocalAiServer {
       response.add(utf8.encode('data: ${jsonEncode(chunkObj)}\n\n'));
     }
 
+    final keepaliveTimer = _startSseKeepalive(
+      response,
+      () => clientDisconnected || streamCompletedNormally,
+    );
+
     try {
       writeSseChunk(<String, dynamic>{'role': 'assistant'});
       String emittedSseText = '';
@@ -2453,6 +2797,7 @@ class PaiosLocalAiServer {
         } catch (_) {}
       }
     } finally {
+      keepaliveTimer.cancel();
       streamCompletedNormally = true;
       await _deleteTempFile(decodedImagePath);
       try {
@@ -2488,7 +2833,24 @@ class PaiosLocalAiServer {
     required String clientLabel,
   }) async {
     final body = await _readJsonBody(request);
-    if (engine.isAppInBackground && !engine.isDemoMode) {
+    final String? requestedModel =
+        body['model']?.toString().trim().isNotEmpty == true
+            ? body['model'].toString().trim()
+            : null;
+    if (requestedModel != null &&
+        engine.llamaService.deviceInfo == null &&
+        !requestedModel.toLowerCase().startsWith('gemini-nano')) {
+      await engine.llamaService.refreshStatus();
+    }
+    final LocalGgufModel? matchedGguf = _findMatchingGgufModel(requestedModel);
+    final bool explicitlyRequestsAiCore = requestedModel != null &&
+        requestedModel.toLowerCase().startsWith('gemini-nano');
+    final bool targetsGguf = matchedGguf != null ||
+        (!explicitlyRequestsAiCore && engine.isLlamaBackend);
+    final String? forceBackend = targetsGguf
+        ? 'llama_cpp'
+        : (explicitlyRequestsAiCore ? 'aicore' : null);
+    if (!targetsGguf && engine.isAppInBackground && !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
       notifyWakeWaiting(clientLabel: clientLabel);
       final resumed = await engine.waitForForeground(
@@ -2581,12 +2943,29 @@ class PaiosLocalAiServer {
       } else {
         final sw = Stopwatch()..start();
         final res = await _enqueueGeneration(
-          () => engine.runOpenAiPassthroughTurn(
-            systemPrompt: '',
-            prompt: promptText,
-            temperature: temperature,
-            maxTokens: maxTokens,
-          ),
+          () async {
+            if (matchedGguf != null &&
+                (!engine.llamaService.isModelLoaded ||
+                    engine.llamaService.loadedModelPath != matchedGguf.path)) {
+              final ok = await engine.loadLlamaModel(matchedGguf.path);
+              if (!ok) {
+                return (
+                  text: '',
+                  finishReason: 'error',
+                  tokenCount: 0,
+                  error: engine.llamaService.lastError ??
+                      'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+                );
+              }
+            }
+            return await engine.runOpenAiPassthroughTurn(
+              systemPrompt: '',
+              prompt: promptText,
+              temperature: temperature,
+              maxTokens: maxTokens,
+              forceBackend: forceBackend,
+            );
+          },
           endpoint: endpoint,
           clientLabel: clientLabel,
         );
@@ -2770,6 +3149,11 @@ class PaiosLocalAiServer {
     String rawError = '';
     String rawFinishReason = '';
 
+    final keepaliveTimer = _startSseKeepalive(
+      response,
+      () => clientDisconnected || streamCompletedNormally,
+    );
+
     try {
       if (engine.isDemoMode) {
         final trace = await _enqueueGeneration(
@@ -2832,11 +3216,27 @@ class PaiosLocalAiServer {
             }
             isActiveForThisRequest = true;
             try {
+              if (matchedGguf != null &&
+                  (!engine.llamaService.isModelLoaded ||
+                      engine.llamaService.loadedModelPath !=
+                          matchedGguf.path)) {
+                final ok = await engine.loadLlamaModel(matchedGguf.path);
+                if (!ok) {
+                  return (
+                    text: '',
+                    finishReason: 'error',
+                    tokenCount: 0,
+                    error: engine.llamaService.lastError ??
+                        'Failed to load GGUF model ${_ggufModelId(matchedGguf)}',
+                  );
+                }
+              }
               return await engine.runOpenAiPassthroughTurn(
                 systemPrompt: '',
                 prompt: promptText,
                 temperature: temperature,
                 maxTokens: maxTokens,
+                forceBackend: forceBackend,
                 onText: handleIncomingText,
               );
             } finally {
@@ -2923,6 +3323,7 @@ class PaiosLocalAiServer {
         } catch (_) {}
       }
     } finally {
+      keepaliveTimer.cancel();
       streamCompletedNormally = true;
       try {
         await response.close();
@@ -3132,11 +3533,63 @@ class PaiosLocalAiServer {
         final releaseStage = body['release_stage']?.toString() ??
             body['releaseStage']?.toString();
         final preference = body['preference']?.toString();
+        final backend = (body['inference_backend'] ??
+                body['inferenceBackend'] ??
+                body['backend'])
+            ?.toString()
+            .trim()
+            .toLowerCase();
+        final requestedGguf = (body['llama_model'] ??
+                body['llamaModel'] ??
+                body['model_path'] ??
+                body['modelPath'] ??
+                body['model_id'] ??
+                body['modelId'])
+            ?.toString()
+            .trim();
         if (body.containsKey('enable_thinking') ||
             body.containsKey('enableThinking')) {
           final thinking =
               (body['enable_thinking'] ?? body['enableThinking']) == true;
           await engine.setEnableThinking(thinking);
+        }
+        if (body.containsKey('show_live_thoughts') ||
+            body.containsKey('showLiveThoughts')) {
+          final live =
+              (body['show_live_thoughts'] ?? body['showLiveThoughts']) == true;
+          await engine.setShowLiveThoughts(live);
+        }
+        if (backend != null &&
+            backend.isNotEmpty &&
+            (backend == 'aicore' || backend == 'llama_cpp')) {
+          await engine.setInferenceBackend(backend);
+        }
+        if (requestedGguf != null && requestedGguf.isNotEmpty) {
+          if (engine.llamaService.deviceInfo == null ||
+              engine.llamaService.localModels.isEmpty) {
+            await engine.llamaService.refreshStatus();
+          }
+          final matched = _findMatchingGgufModel(requestedGguf);
+          final targetPath = matched?.path ??
+              (requestedGguf.toLowerCase().endsWith('.gguf') &&
+                      File(requestedGguf).existsSync()
+                  ? requestedGguf
+                  : null);
+          if (targetPath != null) {
+            final ok = await engine.loadLlamaModel(targetPath);
+            if (!ok) {
+              await _sendJson(
+                request,
+                HttpStatus.internalServerError,
+                <String, dynamic>{
+                  'ok': false,
+                  'error': engine.llamaService.lastError ??
+                      'Failed to load GGUF model: $requestedGguf',
+                },
+              );
+              return;
+            }
+          }
         }
         if (releaseStage != null || preference != null) {
           await engine.setModelConfiguration(
@@ -3144,6 +3597,9 @@ class PaiosLocalAiServer {
             preference: preference,
           );
         }
+        broadcastEvent('config_changed', <String, dynamic>{
+          'reason': 'set_model_config',
+        });
         await _sendJson(
           request,
           HttpStatus.ok,
@@ -3153,6 +3609,138 @@ class PaiosLocalAiServer {
             'modelReleaseStage': engine.modelReleaseStage,
             'modelPreference': engine.modelPreference,
             'enableThinking': engine.enableThinking,
+            'thinkingAvailable': engine.isActiveBackendThinkingAvailable,
+            'showLiveThoughts': engine.showLiveThoughts,
+            'inferenceBackend': engine.inferenceBackend,
+            'activeModelName': activeVariantModelId,
+            'llamaModelLoaded': engine.llamaService.isModelLoaded,
+            'llamaModelName': engine.llamaService.loadedModelName,
+          },
+        );
+        break;
+
+      case 'select_model':
+        final rawModel = (body['model_id'] ??
+                body['modelId'] ??
+                body['model'] ??
+                '')
+            .toString()
+            .trim();
+        final ownedBy = (body['owned_by'] ?? body['ownedBy'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        final explicitBackend = (body['inference_backend'] ??
+                body['inferenceBackend'] ??
+                body['backend'] ??
+                '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (rawModel.isEmpty && explicitBackend.isEmpty) {
+          await _sendJson(
+            request,
+            HttpStatus.badRequest,
+            <String, dynamic>{
+              'ok': false,
+              'error': 'Missing model_id for select_model',
+            },
+          );
+          return;
+        }
+
+        final lowerModel = rawModel.toLowerCase();
+        final bool targetAiCore = explicitBackend == 'aicore' ||
+            ownedBy == 'google-aicore' ||
+            lowerModel.startsWith('gemini-nano');
+
+        if (targetAiCore) {
+          if (engine.isLlamaBackend) {
+            await engine.setInferenceBackend('aicore');
+          }
+          PaiosModelVariant? matchedVariant;
+          for (final v in engine.modelVariants) {
+            if (v.internalModelName.toLowerCase() == lowerModel) {
+              matchedVariant = v;
+              break;
+            }
+          }
+          if (matchedVariant != null) {
+            await engine.setModelConfiguration(
+              releaseStage: matchedVariant.releaseStage,
+              preference: matchedVariant.preference,
+            );
+          } else if (lowerModel.contains('v4-fast')) {
+            await engine.setModelConfiguration(
+              releaseStage: 'preview',
+              preference: 'fast',
+            );
+          } else if (lowerModel.contains('v4-full')) {
+            await engine.setModelConfiguration(
+              releaseStage: 'preview',
+              preference: 'full',
+            );
+          } else if (lowerModel.contains('v3')) {
+            await engine.setModelConfiguration(
+              releaseStage: 'stable',
+              preference: 'full',
+            );
+          }
+        } else if (lowerModel != 'paios-local') {
+          if (engine.llamaService.deviceInfo == null ||
+              engine.llamaService.localModels.isEmpty) {
+            await engine.llamaService.refreshStatus();
+          }
+          final matchedGguf = _findMatchingGgufModel(rawModel);
+          final targetPath = matchedGguf?.path ??
+              (lowerModel.endsWith('.gguf') && File(rawModel).existsSync()
+                  ? rawModel
+                  : null);
+          if (targetPath != null) {
+            final ok = await engine.loadLlamaModel(targetPath);
+            if (!ok) {
+              await _sendJson(
+                request,
+                HttpStatus.internalServerError,
+                <String, dynamic>{
+                  'ok': false,
+                  'error': engine.llamaService.lastError ??
+                      'Failed to load GGUF model: $rawModel',
+                },
+              );
+              return;
+            }
+          } else if (explicitBackend == 'llama_cpp' && rawModel.isEmpty) {
+            await engine.setInferenceBackend('llama_cpp');
+          } else {
+            await _sendJson(
+              request,
+              HttpStatus.notFound,
+              <String, dynamic>{
+                'ok': false,
+                'error': 'Model not found: $rawModel',
+              },
+            );
+            return;
+          }
+        }
+
+        broadcastEvent('config_changed', <String, dynamic>{
+          'reason': 'select_model',
+        });
+        await _sendJson(
+          request,
+          HttpStatus.ok,
+          <String, dynamic>{
+            'ok': true,
+            'action': 'select_model',
+            'activeModelName': activeVariantModelId,
+            'inferenceBackend': engine.inferenceBackend,
+            'llamaModelLoaded': engine.llamaService.isModelLoaded,
+            'llamaModelName': engine.llamaService.loadedModelName,
+            'enableThinking': engine.enableThinking,
+            'thinkingAvailable': engine.isActiveBackendThinkingAvailable,
+            'showLiveThoughts': engine.showLiveThoughts,
           },
         );
         break;

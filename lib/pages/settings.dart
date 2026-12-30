@@ -23,15 +23,18 @@ import 'package:m3x/m3x.dart'
 import '../engine.dart';
 import 'github_explorer_page.dart';
 import 'support/elements.dart';
+import 'support/paios_motion_blur.dart';
 import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/settings/doc_explorer.dart';
 import 'package:geminilocal/pages/settings/extensions.dart';
+import 'package:geminilocal/pages/settings/storage.dart';
 
 enum SettingsSection {
   model,
   prompts,
   extensions,
   localServer,
+  storage,
   logs,
   resources,
   github,
@@ -79,6 +82,9 @@ class SettingsPageState extends State<SettingsPage> {
   String _modelSubtitle(AIEngine engine) {
     if (engine.isDemoMode) {
       return 'Demo Mode • Simulated Nano v4';
+    }
+    if (engine.isLlamaBackend) {
+      return "${engine.activeModelName} • ${engine.dict.value('gguf_backend_llama')}";
     }
     final stageText = engine.activeReleaseStage.toLowerCase() == 'preview'
         ? _t(engine, 'channel_preview', 'Preview')
@@ -190,6 +196,8 @@ class SettingsPageState extends State<SettingsPage> {
         return ExtensionsSettingsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.localServer:
         return LocalServerSettingsPage(embedded: embedded, onBack: onBack);
+      case SettingsSection.storage:
+        return StorageSettings(embedded: embedded, onBack: onBack);
       case SettingsSection.logs:
         return LogsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.resources:
@@ -239,7 +247,7 @@ class SettingsPageState extends State<SettingsPage> {
             pinned: true,
           ),
           SliverToBoxAdapter(
-            child: MotionBlurContainer(
+            child: PaiosMotionBlur(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -404,6 +412,64 @@ class SettingsPageState extends State<SettingsPage> {
                       },
                       value: engine.autoArchiveAssistantChats,
                     ),
+                    CardContents.turn(
+                      title: engine.dict.value('settings_motion_blur_title'),
+                      subtitle: engine.dict.value('settings_motion_blur_desc'),
+                      action: () async {
+                        await engine.setMotionBlurEnabled(
+                          !engine.motionBlurEnabled,
+                        );
+                      },
+                      switcher: (value) async {
+                        await engine.setMotionBlurEnabled(value);
+                      },
+                      value: engine.motionBlurEnabled,
+                    ),
+                    if (engine.motionBlurEnabled)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              engine.dict
+                                  .value('settings_motion_blur_intensity')
+                                  .replaceAll(
+                                    '{percent}',
+                                    '${(engine.motionBlurIntensity * 100).round()}',
+                                  ),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(
+                                    color: scheme.onSurface,
+                                  ),
+                            ),
+                            Slider(
+                              value: engine.motionBlurIntensity
+                                  .clamp(0.25, 2.0)
+                                  .toDouble(),
+                              min: 0.25,
+                              max: 2.0,
+                              divisions: 7,
+                              onChanged: (v) =>
+                                  engine.setMotionBlurIntensity(v),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (_isAndroid)
+                      CardContents.tapIcon(
+                        title: engine.dict.value("storage_settings_title"),
+                        subtitle: engine.dict.value("storage_settings_desc"),
+                        icon: Icons.storage_rounded,
+                        colorBG: scheme.primaryContainer,
+                        color: scheme.onPrimaryContainer,
+                        selected: isSplit &&
+                            activeSplitSection == SettingsSection.storage,
+                        action: () => selectSection(SettingsSection.storage),
+                      ),
                     if (_isAndroid && !_isDefaultAssistant)
                       CardContents.tapIcon(
                         title: engine.dict.value("set_as_default_assistant"),

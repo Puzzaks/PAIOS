@@ -3,8 +3,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
-import 'package:m3x_ui/m3x_ui.dart'
-    show M3xAdaptiveContentFrame, MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
@@ -997,7 +997,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                         pinned: true,
                       ),
                     SliverToBoxAdapter(
-                      child: MotionBlurContainer(
+                      child: PaiosMotionBlur(
                         child: M3xAdaptiveContentFrame(
                           maxWidth: 880,
                           child: Column(

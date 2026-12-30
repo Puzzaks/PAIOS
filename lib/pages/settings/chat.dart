@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:m3x_ui/m3x_ui.dart'
-    show M3xAdaptiveContentFrame, MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import '../../engine.dart';
 import '../../services/toast_service.dart';
 import '../settings.dart';
@@ -621,7 +621,7 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                   ],
                 );
 
-                return MotionBlurContainer(
+                return PaiosMotionBlur(
                   child: SingleChildScrollView(
                     child: widget.embedded
                         ? M3xAdaptiveContentFrame(

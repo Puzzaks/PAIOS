@@ -1,20 +1,31 @@
-name: Device / AICore Compatibility Report
-description: Report Gemini Nano / Android AICore support status or ErrorCode on your device
+name: Device Compatibility Report
+description: Report Google AICore (Gemini Nano) or Local GGUF (llama.cpp CPU / Vulkan GPU / Tensor G6 NPU) compatibility on your device
 title: "[Compatibility] "
 labels: ["documentation"]
 body:
   - type: input
     id: device
     attributes:
-      label: Device Model & SoC
-      placeholder: "Samsung Galaxy S25 Ultra / Snapdragon 8 Elite"
+      label: Device Model, SoC & RAM
+      placeholder: "Samsung Galaxy S25 Ultra / Snapdragon 8 Elite / 12 GB RAM"
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: Android Version & AICore Status
-      placeholder: "Android 15, AICore installed, Bootloader locked"
+      label: Android Version & Device Status
+      placeholder: "Android 15, AICore installed, Bootloader locked (or unlocked for Local GGUF)"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Tested Inference Backend
+      options:
+        - "Google AICore (Gemini Nano)"
+        - "Local GGUF (llama.cpp - CPU)"
+        - "Local GGUF (llama.cpp - Vulkan GPU)"
+        - "Local GGUF (llama.cpp - Tensor G6 NPU)"
     validations:
       required: true
   - type: dropdown
@@ -22,15 +33,19 @@ body:
     attributes:
       label: Result in PAIOS
       options:
-        - "Works — Gemini Nano v4"
-        - "Works — Gemini Nano v3"
+        - "Works — Gemini Nano v4 (Preview/Beta)"
+        - "Works — Gemini Nano v3 (Stable)"
         - "Works — Gemini Nano v2"
-        - "Fails — ErrorCode 606 (FEATURE_NOT_FOUND)"
+        - "Works — Local GGUF (CPU)"
+        - "Works — Local GGUF (Vulkan GPU)"
+        - "Works — Local GGUF (Tensor G6 NPU)"
+        - "Fails — AICore ErrorCode 606 (FEATURE_NOT_FOUND)"
         - "Fails — AICore Unavailable / Other Error"
+        - "Fails — Local GGUF Load / Vulkan / NPU Crash or OOM"
     validations:
       required: true
   - type: textarea
     id: details
     attributes:
-      label: Details / Error Output
-      description: Paste any error code or observations from Setup / Model Settings.
+      label: Model, Settings & Observations
+      description: Include model name/quantization, context size, KV cache quant (F16/Q8_0/Q4_0), GPU layer offload, tok/s telemetry, or any error code from Setup / Model Settings.

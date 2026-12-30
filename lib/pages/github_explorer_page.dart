@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:provider/provider.dart';
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
 import 'package:m3x_ui/m3x_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../engine.dart';
@@ -375,7 +376,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
             ),
           ),
           Expanded(
-            child: MotionBlurContainer(
+            child: PaiosMotionBlur(
               child: Markdown(
                 data: preprocessGitHubMarkdown(currentNested.content),
                 selectable: true,
@@ -438,7 +439,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
           const LinearProgressIndicator(minHeight: 2),
 
         Expanded(
-          child: MotionBlurContainer(
+          child: PaiosMotionBlur(
             child: Markdown(
               data: preprocessGitHubMarkdown(activeContent),
               selectable: true,
@@ -600,7 +601,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
                         ),
                       ),
                     )
-                  : MotionBlurContainer(
+                  : PaiosMotionBlur(
                       child: ListView.builder(
                         itemCount: filtered.length,
                         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -701,7 +702,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
       );
     }
 
-    return MotionBlurContainer(
+    return PaiosMotionBlur(
       child: ListView.builder(
         itemCount: github.releases.length,
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -810,7 +811,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     final scheme = Theme.of(context).colorScheme;
     final engine = Provider.of<AIEngine>(context, listen: false);
 
-    return MotionBlurContainer(
+    return PaiosMotionBlur(
       child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 12),
         children: [
@@ -1222,7 +1223,7 @@ class _IssueDetailsSheetState extends State<_IssueDetailsSheet> {
       maxChildSize: 0.95,
       builder: (sheetCtx, scrollCtrl) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-        child: MotionBlurContainer(
+        child: PaiosMotionBlur(
           child: ListView(
             controller: scrollCtrl,
             children: [

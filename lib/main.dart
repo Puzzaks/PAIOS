@@ -213,11 +213,13 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
         analytics = FirebaseAnalytics.instance;
       }
     } catch (_) {}
-    final defaultLightColorScheme = ColorScheme.fromSwatch(
-        primarySwatch: Colors.teal,
+    final defaultLightColorScheme = ColorScheme.fromSeed(
+      seedColor: Colors.teal,
+      brightness: Brightness.light,
     );
-    final defaultDarkColorScheme = defaultLightColorScheme.copyWith(
-        brightness: Brightness.dark
+    final defaultDarkColorScheme = ColorScheme.fromSeed(
+      seedColor: Colors.teal,
+      brightness: Brightness.dark,
     );
     ThemeData themeData (colorSheme){
       return ThemeData(

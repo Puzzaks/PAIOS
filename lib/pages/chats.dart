@@ -2,11 +2,12 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
+import 'package:geminilocal/controllers/remote_paios_controller.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
-import 'package:m3x_ui/m3x_ui.dart'
-    show M3xAdaptiveMasterDetail, MotionBlurContainer;
+import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveMasterDetail;
 import 'support/elements.dart';
 
 class ChatsPage extends StatefulWidget {
@@ -20,6 +21,9 @@ class ChatsPageState extends State<ChatsPage> {
   bool _isChatOpen = false;
   bool _sidebarCollapsed = false;
   String? _settingsForChatKey;
+  String _chatDetailSessionKey = '__new_chat__';
+  String _lastObservedChatId = '0';
+  bool _dismissedWhileGenerating = false;
 
   bool _isEngineBusy(PaiosChatController engine) {
     return engine.isLoading || engine.isGenerating || engine.isContinuing;
@@ -33,6 +37,22 @@ class ChatsPageState extends State<ChatsPage> {
   String _modelVersionChipLabel(PaiosChatController engine) {
     if (_isDemoBadgeActive(engine)) {
       return 'Demo • Nano Sim';
+    }
+    try {
+      final dynamic dynEngine = engine;
+      if (dynEngine.isLlamaBackend == true) {
+        if (dynEngine.llamaService?.isLoadingModel == true) {
+          return engine.dict.value("gguf_loading");
+        }
+        final String? loadedName =
+            dynEngine.llamaService?.loadedModelName as String?;
+        if (loadedName != null && loadedName.trim().isNotEmpty) {
+          return loadedName.trim();
+        }
+        return engine.dict.value("gguf_no_model_loaded");
+      }
+    } catch (_) {
+      // Remote/web controllers do not expose local llama.cpp backend getters.
     }
     final version = engine.modelInfo["version"]?.toString().trim();
     if (version != null && version.isNotEmpty && version != "null") {
@@ -53,6 +73,242 @@ class ChatsPageState extends State<ChatsPage> {
     return engine.dict.value("loading");
   }
 
+  Future<void> _openRemoteModelSelectorModal(
+    BuildContext context,
+    RemotePaiosController remote,
+  ) async {
+    remote.fetchModels();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (BuildContext sheetContext) {
+        return ListenableBuilder(
+          listenable: remote,
+          builder: (BuildContext ctx, _) {
+            final scheme = Theme.of(ctx).colorScheme;
+            final textTheme = Theme.of(ctx).textTheme;
+            final allModels = remote.availableModels;
+            final concreteModels = allModels
+                .where((m) => (m['id'] ?? '').toString().trim() != 'paios-local')
+                .toList();
+            final models =
+                concreteModels.isNotEmpty ? concreteModels : allModels;
+            final activeVersion =
+                (remote.modelInfo['version'] ?? '').toString().trim().toLowerCase();
+            final activeLlamaName =
+                (remote.llamaModelName ?? '').trim().toLowerCase();
+            final bool busy =
+                remote.isSwitchingModelConfig || remote.isGenerating;
+            final bool showThinkingToggle =
+                remote.thinkingAvailable || activeVersion.isNotEmpty;
+
+            return SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.75,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              remote.dict.value("model_selector_title"),
+                              style: textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (remote.isFetchingModels ||
+                              remote.isSwitchingModelConfig)
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (remote.isGenerating)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            remote.dict.value("model_selector_locked_generating"),
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (remote.isFetchingModels && models.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 28),
+                                child: Center(
+                                  child: CircularProgressIndicator(),
+                                ),
+                              )
+                            else if (models.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 20,
+                                  vertical: 20,
+                                ),
+                                child: Text(
+                                  remote.dict.value(
+                                    "model_selector_none_available",
+                                  ),
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              )
+                            else
+                              for (final model in models)
+                                Builder(
+                                  builder: (context) {
+                                    final id =
+                                        (model['id'] ?? '').toString().trim();
+                                    final ownedBy = (model['owned_by'] ?? '')
+                                        .toString()
+                                        .trim();
+                                    final isGguf =
+                                        ownedBy == 'paios-llama-cpp';
+                                    final idLower = id.toLowerCase();
+                                    final bool isActive = isGguf
+                                        ? (remote.inferenceBackend ==
+                                                'llama_cpp' &&
+                                            (model['loaded'] == true ||
+                                                (activeLlamaName.isNotEmpty &&
+                                                    idLower ==
+                                                        activeLlamaName) ||
+                                                (activeVersion.isNotEmpty &&
+                                                    idLower == activeVersion)))
+                                        : (remote.inferenceBackend !=
+                                                'llama_cpp' &&
+                                            activeVersion.isNotEmpty &&
+                                            idLower == activeVersion);
+                                    return ListTile(
+                                      leading: Icon(
+                                        isGguf
+                                            ? Icons.memory_rounded
+                                            : Icons.auto_awesome_rounded,
+                                        color: isActive
+                                            ? scheme.primary
+                                            : scheme.onSurfaceVariant,
+                                      ),
+                                      title: Text(
+                                        id,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: isActive
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                      subtitle: Text(
+                                        isGguf
+                                            ? remote.dict
+                                                .value("gguf_backend_llama")
+                                            : remote.dict
+                                                .value("gguf_backend_aicore"),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      trailing: isActive
+                                          ? Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 4,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    scheme.primaryContainer,
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                              ),
+                                              child: Text(
+                                                remote.dict.value(
+                                                  "model_selector_active",
+                                                ),
+                                                style: textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: scheme
+                                                      .onPrimaryContainer,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            )
+                                          : null,
+                                      enabled: !busy,
+                                      onTap: busy || isActive
+                                          ? null
+                                          : () => remote.selectRemoteModel(
+                                                id,
+                                                ownedBy: ownedBy,
+                                              ),
+                                    );
+                                  },
+                                ),
+                            if (showThinkingToggle) ...[
+                              const Divider(height: 16),
+                              SwitchListTile(
+                                secondary: Icon(
+                                  Icons.psychology_rounded,
+                                  color: remote.enableThinking
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                                title: Text(
+                                  remote.dict.value("thinking_mode"),
+                                ),
+                                subtitle: Text(
+                                  remote.dict.value("thinking_mode_desc"),
+                                ),
+                                value: remote.enableThinking,
+                                onChanged: busy
+                                    ? null
+                                    : (bool value) =>
+                                        remote.setRemoteEnableThinking(value),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   int _chatMessageCount(dynamic chat) {
     if (chat is! Map) return 0;
     final cachedCount = chat["messageCount"];
@@ -67,6 +323,139 @@ class ChatsPageState extends State<ChatsPage> {
       return rawHistory.length;
     }
     return 0;
+  }
+
+  bool _shouldShowLocalGgufSetupBanner(PaiosChatController engine) {
+    if (!supportsNativeSettingsPages) return false;
+    bool isLlamaModelLoaded = false;
+    bool isLlamaLoading = false;
+    bool isRealAiCoreReady = false;
+    try {
+      final dynamic dynEngine = engine;
+      isLlamaModelLoaded = dynEngine.llamaService?.isModelLoaded == true;
+      isLlamaLoading = dynEngine.llamaService?.isLoadingModel == true;
+      if (isLlamaModelLoaded || isLlamaLoading) {
+        return false;
+      }
+      if (engine.isDemoMode) {
+        // In Demo Mode `isAvailable` is forced true for the simulator, so real
+        // AICore is not ready and the user should still be offered Local GGUF.
+        return true;
+      }
+      if (dynEngine.isInitialized == false && dynEngine.isInitializing == true) {
+        return false;
+      }
+      final bool isAvailable = dynEngine.isAvailable is bool
+          ? dynEngine.isAvailable as bool
+          : engine.isAiCoreAvailable;
+      isRealAiCoreReady = isAvailable && engine.isAiCoreAvailable;
+    } catch (_) {
+      return false;
+    }
+    return !isRealAiCoreReady;
+  }
+
+  Widget _buildLocalGgufSetupBanner(
+    BuildContext context,
+    PaiosChatController engine,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(15, 10, 15, 6),
+      child: Card(
+        key: const ValueKey<String>('chats_local_gguf_setup_banner'),
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        color: scheme.secondaryContainer,
+        clipBehavior: Clip.hardEdge,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.5),
+          ),
+        ),
+        child: InkWell(
+          onTap: () {
+            openLlamaModelSettingsPage(context);
+          },
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.memory_rounded,
+                    color: scheme.primary,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        engine.dict.value("intro_gguf_fallback_title"),
+                        style: textTheme.titleSmall?.copyWith(
+                          color: scheme.onSecondaryContainer,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        engine.dict.value("intro_gguf_fallback_desc"),
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSecondaryContainer
+                              .withValues(alpha: 0.85),
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.tune_rounded,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              engine.dict.value("intro_gguf_fallback_cta"),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelLarge?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildDisconnectedBanner(
@@ -231,6 +620,9 @@ class ChatsPageState extends State<ChatsPage> {
                             setState(() {
                               _isChatOpen = true;
                               _settingsForChatKey = null;
+                              _dismissedWhileGenerating = false;
+                              _chatDetailSessionKey = '__new_chat__';
+                              _lastObservedChatId = '0';
                             });
                           },
                   ),
@@ -292,6 +684,7 @@ class ChatsPageState extends State<ChatsPage> {
                   setState(() {
                     _isChatOpen = true;
                     _settingsForChatKey = null;
+                    _dismissedWhileGenerating = false;
                   });
                   openDetail();
                 };
@@ -324,6 +717,7 @@ class ChatsPageState extends State<ChatsPage> {
                   setState(() {
                     _isChatOpen = true;
                     _settingsForChatKey = key;
+                    _dismissedWhileGenerating = false;
                   });
                   openDetail();
                   return;
@@ -388,6 +782,9 @@ class ChatsPageState extends State<ChatsPage> {
                 setState(() {
                   _isChatOpen = true;
                   _settingsForChatKey = null;
+                  _dismissedWhileGenerating = false;
+                  _chatDetailSessionKey = '__new_chat__';
+                  _lastObservedChatId = '0';
                 });
                 openDetail();
               },
@@ -479,7 +876,7 @@ class ChatsPageState extends State<ChatsPage> {
                                 MaterialTapTargetSize.shrinkWrap,
                             backgroundColor: _isDemoBadgeActive(engine)
                                 ? scheme.tertiaryContainer
-                                : scheme.onPrimaryFixed,
+                                : scheme.surfaceContainerHigh,
                             surfaceTintColor: Colors.transparent,
                             elevation: 0,
                             shape: RoundedRectangleBorder(
@@ -487,51 +884,88 @@ class ChatsPageState extends State<ChatsPage> {
                               side: const BorderSide(color: Colors.transparent),
                             ),
                           )
-                        : Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _isDemoBadgeActive(engine)
-                                  ? scheme.tertiaryContainer
-                                  : scheme.onPrimaryFixed,
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Text.rich(
-                              TextSpan(
-                                children: [
-                                  if (_isDemoBadgeActive(engine))
-                                    WidgetSpan(
-                                      alignment: PlaceholderAlignment.middle,
-                                      child: Padding(
-                                        padding:
-                                            const EdgeInsets.only(right: 4),
-                                        child: Icon(
-                                          Icons.science_rounded,
-                                          size: 14,
-                                          color: scheme.onTertiaryContainer,
+                        : ActionChip(
+                            tooltip: engine.dict.value("model_selector_title"),
+                            onPressed: (engine is RemotePaiosController &&
+                                    !engine.isSwitchingModelConfig &&
+                                    !engine.isRemoteDisconnected)
+                                ? () {
+                                    _openRemoteModelSelectorModal(
+                                      context,
+                                      engine,
+                                    );
+                                  }
+                                : null,
+                            label: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        if (_isDemoBadgeActive(engine))
+                                          WidgetSpan(
+                                            alignment:
+                                                PlaceholderAlignment.middle,
+                                            child: Padding(
+                                              padding: const EdgeInsets.only(
+                                                right: 4,
+                                              ),
+                                              child: Icon(
+                                                Icons.science_rounded,
+                                                size: 14,
+                                                color:
+                                                    scheme.onTertiaryContainer,
+                                              ),
+                                            ),
+                                          ),
+                                        TextSpan(
+                                          text: _modelVersionChipLabel(engine),
                                         ),
-                                      ),
+                                      ],
                                     ),
-                                  TextSpan(
-                                    text: _modelVersionChipLabel(engine),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: _isDemoBadgeActive(engine)
+                                        ? TextStyle(
+                                            color: scheme.onTertiaryContainer,
+                                            fontWeight: FontWeight.w600,
+                                          )
+                                        : null,
                                   ),
-                                ],
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .labelMedium
-                                  ?.copyWith(
+                                ),
+                                const SizedBox(width: 2),
+                                if (engine.isSwitchingModelConfig)
+                                  const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                else
+                                  Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 16,
                                     color: _isDemoBadgeActive(engine)
                                         ? scheme.onTertiaryContainer
                                         : null,
-                                    fontWeight: _isDemoBadgeActive(engine)
-                                        ? FontWeight.w600
-                                        : null,
                                   ),
+                              ],
+                            ),
+                            labelPadding:
+                                const EdgeInsets.symmetric(horizontal: 5),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: _isDemoBadgeActive(engine)
+                                ? scheme.tertiaryContainer
+                                : scheme.surfaceContainerHigh,
+                            surfaceTintColor: Colors.transparent,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: const BorderSide(color: Colors.transparent),
                             ),
                           ),
                   ),
@@ -563,10 +997,12 @@ class ChatsPageState extends State<ChatsPage> {
             bottom: false,
             right: !isSplit,
             sliver: SliverToBoxAdapter(
-              child: MotionBlurContainer(
+              child: PaiosMotionBlur(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (_shouldShowLocalGgufSetupBanner(engine))
+                      _buildLocalGgufSetupBanner(context, engine),
                     if (engine.isLoading && engine.currentChat == "0")
                       Category.settings(
                         title: engine.dict.value("new_chat"),
@@ -580,6 +1016,7 @@ class ChatsPageState extends State<ChatsPage> {
                             setState(() {
                               _isChatOpen = true;
                               _settingsForChatKey = null;
+                              _dismissedWhileGenerating = false;
                             });
                             openDetail();
                           },
@@ -719,6 +1156,9 @@ class ChatsPageState extends State<ChatsPage> {
                                 setState(() {
                                   _isChatOpen = true;
                                   _settingsForChatKey = null;
+                                  _dismissedWhileGenerating = false;
+                                  _chatDetailSessionKey = '__new_chat__';
+                                  _lastObservedChatId = '0';
                                 });
                                 openDetail();
                               },
@@ -738,8 +1178,19 @@ class ChatsPageState extends State<ChatsPage> {
   @override
   Widget build(BuildContext context) {
     final engine = watchChatController(context);
-    final bool hasEngineChat =
-        engine.currentChat != "0" && engine.chats.containsKey(engine.currentChat);
+    final String currentId = engine.currentChat;
+    if (_isChatOpen && _lastObservedChatId == '0' && currentId != '0') {
+      // Active new chat was just persisted on its first message/answer; keep
+      // _chatDetailSessionKey stable so AnimatedSwitcher does not re-animate ChatPage.
+      _lastObservedChatId = currentId;
+    } else if (currentId != _lastObservedChatId) {
+      _lastObservedChatId = currentId;
+      _chatDetailSessionKey = currentId != '0' ? currentId : '__new_chat__';
+    }
+
+    final bool hasEngineChat = !_dismissedWhileGenerating &&
+        currentId != "0" &&
+        engine.chats.containsKey(currentId);
     final bool hasValidSettingsChat = supportsNativeSettingsPages &&
         _settingsForChatKey != null &&
         (_settingsForChatKey == "0" ||
@@ -750,9 +1201,7 @@ class ChatsPageState extends State<ChatsPage> {
         _isChatOpen || hasEngineChat || activeSettingsKey != null;
     final Object detailKey = activeSettingsKey != null
         ? ValueKey<String>('chat_settings_$activeSettingsKey')
-        : ValueKey<String>(
-            engine.currentChat != "0" ? engine.currentChat : '__new_chat__',
-          );
+        : ValueKey<String>(_chatDetailSessionKey);
 
     return Material(
       color: Theme.of(context).scaffoldBackgroundColor,
@@ -767,13 +1216,13 @@ class ChatsPageState extends State<ChatsPage> {
               masterCollapsed: _sidebarCollapsed,
               onDetailClosed: () {
                 if (!mounted) return;
+                final bool busy = _isEngineBusy(engine);
                 setState(() {
                   _isChatOpen = false;
                   _settingsForChatKey = null;
+                  _dismissedWhileGenerating = busy;
                 });
-                if (!engine.isLoading &&
-                    !engine.isGenerating &&
-                    !engine.isContinuing) {
+                if (!busy) {
                   engine.currentChat = "0";
                   engine.context.clear();
                   engine.contextSize = 0;
@@ -824,13 +1273,13 @@ class ChatsPageState extends State<ChatsPage> {
                     : ChatPage(
                         embedded: isSplit,
                         onClose: () {
+                          final bool busy = _isEngineBusy(engine);
                           setState(() {
                             _isChatOpen = false;
                             _settingsForChatKey = null;
+                            _dismissedWhileGenerating = busy;
                           });
-                          if (!engine.isLoading &&
-                              !engine.isGenerating &&
-                              !engine.isContinuing) {
+                          if (!busy) {
                             engine.currentChat = "0";
                             engine.context.clear();
                             engine.contextSize = 0;

@@ -427,55 +427,65 @@ class CardContents {
   }) {
     final bool hasSubtitle = subtitle.isNotEmpty;
     final bool hasSubsubtitle = subsubtitle.isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-          horizontal: 20, vertical: 10
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-            overflow: TextOverflow.ellipsis,
+    return Builder(
+      builder: (context) {
+        final ThemeData theme = Theme.of(context);
+        return Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 10,
           ),
-          if (hasSubtitle || hasSubsubtitle)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                if (hasSubtitle)
-                  Flexible(
-                    child: Text(
-                      subtitle,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  )
-                else
-                  const SizedBox.shrink(),
-                if (hasSubtitle && hasSubsubtitle) const SizedBox(width: 8),
-                if (hasSubsubtitle)
-                  Flexible(
-                    child: Text(
-                      subsubtitle,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                title,
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (hasSubtitle || hasSubsubtitle) ...[
+                const SizedBox(height: 2),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: [
+                      if (hasSubtitle)
+                        Text(
+                          subtitle,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      if (hasSubsubtitle)
+                        Text(
+                          subsubtitle,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
                   ),
+                ),
               ],
-            ),
-          Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: !hasSubtitle ? 9 : 5
-            ),
-            child: LinearProgressIndicator(
-              value: (progress == null || progress < 0)
-                  ? null
-                  : progress.clamp(0.0, 1.0),
-              borderRadius: BorderRadius.circular(20),
-            ),
-          )
-        ],
-      ),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  vertical: (!hasSubtitle && !hasSubsubtitle) ? 9 : 5,
+                ),
+                child: LinearProgressIndicator(
+                  value: (progress == null || progress < 0)
+                      ? null
+                      : progress.clamp(0.0, 1.0),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
   static Widget doubleTap({
@@ -1094,6 +1104,87 @@ class text {
     return parts.join(' • ');
   }
 
+  static final RegExp _thinkTagHintRegex = RegExp(
+    r'</?(?:think|thought)\s*>|<\|channel>\s*thought|<channel\|>',
+    caseSensitive: false,
+  );
+  static final RegExp _closedThinkBlockRegex = RegExp(
+    r'<(?:think|thought)\s*>([\s\S]*?)</(?:think|thought)\s*>|<\|channel>\s*thought([\s\S]*?)<channel\|>',
+    caseSensitive: false,
+  );
+  static final RegExp _openThinkTagRegex = RegExp(
+    r'<(?:think|thought)\s*>|<\|channel>\s*thought',
+    caseSensitive: false,
+  );
+  static final RegExp _closeThinkTagRegex = RegExp(
+    r'</(?:think|thought)\s*>|<channel\|>',
+    caseSensitive: false,
+  );
+  static final RegExp _leakedControlTokenRegex = RegExp(
+    r'</?untrusted\s+tool\s+output>|<\|im_end\|>|<end_of_turn>|<\|eot_id\|>|<channel\|>|<\|channel>',
+    caseSensitive: false,
+  );
+
+  static String _stripLeakedControlTokens(String raw) {
+    if (raw.isEmpty || !raw.contains('<')) return raw;
+    return raw.replaceAll(_leakedControlTokenRegex, '');
+  }
+
+  /// Retroactively separates `<think>...</think>`, `<thought>...</thought>`,
+  /// and Gemma 4 `<|channel>thought...<channel|>` blocks (including orphan
+  /// closing tags or unclosed opening tags) from committed AI messages and
+  /// strips stray leaked wrapper/control tokens.
+  static ({String? thoughts, String answer}) _extractRetroactiveThoughts(
+    String raw,
+  ) {
+    if (!raw.contains('<')) {
+      return (thoughts: null, answer: raw);
+    }
+    if (!_thinkTagHintRegex.hasMatch(raw)) {
+      return (thoughts: null, answer: _stripLeakedControlTokens(raw));
+    }
+
+    final List<String> thoughtParts = <String>[];
+
+    String remaining = raw.replaceAllMapped(_closedThinkBlockRegex, (Match m) {
+      final String body =
+          _stripLeakedControlTokens(m.group(1) ?? m.group(2) ?? '').trim();
+      if (body.isNotEmpty) {
+        thoughtParts.add(body);
+      }
+      return '';
+    });
+
+    final RegExpMatch? orphanClose = _closeThinkTagRegex.firstMatch(remaining);
+    if (orphanClose != null) {
+      final String before =
+          _stripLeakedControlTokens(remaining.substring(0, orphanClose.start))
+              .trim();
+      if (before.isNotEmpty) {
+        thoughtParts.add(before);
+      }
+      remaining = remaining.substring(orphanClose.end);
+    }
+
+    final RegExpMatch? unclosedOpen = _openThinkTagRegex.firstMatch(remaining);
+    if (unclosedOpen != null) {
+      final String after =
+          _stripLeakedControlTokens(remaining.substring(unclosedOpen.end))
+              .trim();
+      if (after.isNotEmpty) {
+        thoughtParts.add(after);
+      }
+      remaining = remaining.substring(0, unclosedOpen.start);
+    }
+
+    final String combinedThoughts = thoughtParts.join('\n\n').trim();
+    final String cleanedAnswer = _stripLeakedControlTokens(remaining).trim();
+    return (
+      thoughts: combinedThoughts.isNotEmpty ? combinedThoughts : null,
+      answer: cleanedAnswer,
+    );
+  }
+
   static Widget _buildAiMessageActions({
     required BuildContext context,
     required String aiText,
@@ -1579,16 +1670,34 @@ class text {
         continue;
       }
 
-      if (rawMsg.isNotEmpty || parsed.hasThoughts) {
+      String? effectiveThoughts = parsed.thoughts;
+      String effectiveMessage = rawMsg;
+      if (!parsed.hasThoughts && rawMsg.isNotEmpty) {
+        final extracted = _extractRetroactiveThoughts(rawMsg);
+        if (extracted.thoughts != null || extracted.answer != rawMsg) {
+          effectiveThoughts = extracted.thoughts;
+          effectiveMessage = extracted.answer;
+        }
+      } else if (rawMsg.isNotEmpty) {
+        effectiveMessage = _stripLeakedControlTokens(rawMsg);
+      }
+      if (effectiveThoughts != null && effectiveThoughts.isNotEmpty) {
+        effectiveThoughts = _stripLeakedControlTokens(effectiveThoughts);
+      }
+      final bool hasEffectiveThoughts =
+          effectiveThoughts != null && effectiveThoughts.trim().isNotEmpty;
+
+      if (effectiveMessage.isNotEmpty || hasEffectiveThoughts) {
         final bool isActiveLastHistoryAi = isContinuing &&
             aiChunk.isEmpty &&
             lastUser.isEmpty &&
             i == lastGeminiIdx &&
             i > lastUserIdx;
+        final bool hasAnswerText = effectiveMessage.trim().isNotEmpty;
         final bool isCompletedHistoryAi =
-            !isActiveLastHistoryAi && rawMsg.trim().isNotEmpty;
+            !isActiveLastHistoryAi && (hasAnswerText || hasEffectiveThoughts);
         final bool showReadAloud =
-            effectiveSpeechAvailable && isCompletedHistoryAi;
+            effectiveSpeechAvailable && !isActiveLastHistoryAi && hasAnswerText;
         final handoffContext = isCompletedHistoryAi
             ? _extractTurnContextForHandoff(conversation, i, lastUser)
             : (userPrompt: '', priorTurns: const <Map<String, dynamic>>[]);
@@ -1613,11 +1722,16 @@ class text {
             sender: sender.isNotEmpty ? sender : 'Gemini',
             isUser: false,
             author: effectiveAuthor,
+            message: effectiveMessage,
+            thoughts: effectiveThoughts,
+            isThinkingStreaming: false,
             isLoading: isActiveLastHistoryAi,
             loadingLabel: isActiveLastHistoryAi ? continuingLabel : null,
             clearLoadingLabel: !isActiveLastHistoryAi,
           ),
         );
+        final String actionsAiText =
+            hasAnswerText ? effectiveMessage : (effectiveThoughts ?? '');
         splits.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
@@ -1629,7 +1743,7 @@ class text {
                     dict: effectiveDict,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
-                      aiText: rawMsg,
+                      aiText: actionsAiText,
                       messageIndex: i,
                       dict: effectiveDict,
                       showReadAloud: showReadAloud,
@@ -1693,8 +1807,9 @@ class text {
       );
     }
 
-    final String trimmedLiveThought =
-        effectiveShowLiveThoughts ? effectiveThoughtChunk.trim() : '';
+    final String trimmedLiveThought = effectiveShowLiveThoughts
+        ? _stripLeakedControlTokens(effectiveThoughtChunk).trim()
+        : '';
     final bool hasLiveThought = trimmedLiveThought.isNotEmpty;
     final bool hasAiChunk = aiChunk.isNotEmpty;
     final bool isWaitingInitial =
@@ -1781,6 +1896,7 @@ class text {
                 conversation[activeMessageIndex] is Map)
             ? _formatPerfStatsLabel(conversation[activeMessageIndex] as Map)
             : null;
+        final String displayAiChunk = _stripLeakedControlTokens(aiChunk);
         final Widget activeBubble = ChatMessageBubble(
           showAvatar: false,
           thoughtProcessLabel: thoughtProcessLabel,
@@ -1789,7 +1905,7 @@ class text {
           message: ChatMessage(
             sender: 'Gemini',
             author: resolvedAssistantAuthor,
-            message: aiChunk,
+            message: displayAiChunk,
             isUser: false,
             timestamp: effectiveAiTime,
             thoughts: hasLiveThought ? trimmedLiveThought : null,
@@ -1815,7 +1931,7 @@ class text {
                     dict: effectiveDict,
                     actionsBuilder: (ctx, isExpanded) => _buildAiMessageActions(
                       context: ctx,
-                      aiText: aiChunk,
+                      aiText: displayAiChunk,
                       messageIndex: activeMessageIndex,
                       dict: effectiveDict,
                       showReadAloud: showActiveReadAloud,
