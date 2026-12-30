@@ -291,6 +291,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeInitBackend(
             setenv("G6NPU_PACK_CACHE", packCacheDir.c_str(), 1);
         }
         setenv("G6NPU_ATTN", "1", 1);
+        setenv("G6NPU_ALLOW_CPU", "1", 1);
         g_npu_requested = true;
     } else {
         setenv("GGML_DISABLE_G6NPU", "1", 1);

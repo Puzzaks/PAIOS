@@ -12,6 +12,10 @@ on:
         description: "Upstream llama.cpp commit SHA"
         required: true
         default: "fd27b2034905f8dadd8bd6d2cc44595f4929d391"
+      npu_commit:
+        description: "Upstream pixel-tensor-npu commit SHA"
+        required: true
+        default: "8b16231"
       enable_vulkan:
         description: "Compile GGML_VULKAN GPU backend"
         type: boolean
@@ -33,7 +37,13 @@ jobs:
         run: |
           mkdir -p native_work
           cd native_work
-          git clone --depth 1 https://github.com/xThr45hx-npu/pixel-tensor-npu.git
+          mkdir pixel-tensor-npu && (
+            cd pixel-tensor-npu
+            git init
+            git remote add origin https://github.com/xThr45hx-npu/pixel-tensor-npu.git
+            git fetch --depth 1 origin "${{ inputs.npu_commit || '8b16231' }}"
+            git checkout FETCH_HEAD
+          )
           mkdir llama.cpp && cd llama.cpp
           git init
           git remote add origin https://github.com/ggml-org/llama.cpp.git
