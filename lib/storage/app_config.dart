@@ -41,6 +41,7 @@ class AppConfig {
   String llamaKvCacheType = 'f16';
   int llamaGpuLayerPercent = 100;
   int llamaThreads = 0;
+  int llamaRamReserveMb = 1536;
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -183,6 +184,7 @@ class AppConfig {
     );
     await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent.clamp(0, 100));
     await box.put("llamaThreads", llamaThreads < 0 ? 0 : llamaThreads);
+    await box.put("llama_ram_reserve_mb", llamaRamReserveMb.clamp(0, 4096));
     await syncToPrefs(
       promptContent: promptContent,
       promptTitle: promptTitle,
@@ -198,6 +200,7 @@ class AppConfig {
     if (llamaThreads < 0) {
       llamaThreads = 0;
     }
+    llamaRamReserveMb = llamaRamReserveMb.clamp(0, 4096);
     if (Hive.isBoxOpen('paios_storage')) {
       final box = Hive.box('paios_storage');
       await box.put("inferenceBackend", inferenceBackend);
@@ -208,6 +211,7 @@ class AppConfig {
       await box.put("llamaKvCacheType", llamaKvCacheType);
       await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent);
       await box.put("llamaThreads", llamaThreads);
+      await box.put("llama_ram_reserve_mb", llamaRamReserveMb);
     }
     await syncToPrefs();
   }
@@ -266,6 +270,10 @@ class AppConfig {
         llamaGpuLayerPercent.clamp(0, 100),
       );
       await prefs.setInt("llamaThreads", llamaThreads < 0 ? 0 : llamaThreads);
+      await prefs.setInt(
+        "llama_ram_reserve_mb",
+        llamaRamReserveMb.clamp(0, 4096),
+      );
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
       }
@@ -373,6 +381,11 @@ class AppConfig {
         ? rawThreads
         : int.tryParse(rawThreads?.toString() ?? '') ?? 0;
     llamaThreads = parsedThreads < 0 ? 0 : parsedThreads;
+    final rawRamReserve = box?.get("llama_ram_reserve_mb", defaultValue: 1536);
+    llamaRamReserveMb = (rawRamReserve is int
+            ? rawRamReserve
+            : int.tryParse(rawRamReserve?.toString() ?? '') ?? 1536)
+        .clamp(0, 4096);
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;

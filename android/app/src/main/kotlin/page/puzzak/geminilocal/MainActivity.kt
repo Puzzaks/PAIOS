@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var detachedFromEngine = false
     private var pendingMicPermissionResult: MethodChannel.Result? = null
+    private var serverMethodChannel: MethodChannel? = null
 
     private val mainSpeechListener = object : PaiosSpeechBridge.SpeechListener {
         override fun onReady() {
@@ -77,6 +78,7 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         handleOAuthReturnIntent(intent)
         handleAssistantOpenIntent(intent)
+        handleOpenTargetIntent(intent)
         registerHeadlessMeshHandler(applicationContext)
     }
 
@@ -101,6 +103,7 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         handleOAuthReturnIntent(intent)
         handleAssistantOpenIntent(intent)
+        handleOpenTargetIntent(intent)
     }
 
     private fun handleOAuthReturnIntent(intent: Intent?) {
@@ -120,6 +123,37 @@ class MainActivity : FlutterActivity() {
         if (!messagesJson.isNullOrBlank()) {
             intent.removeExtra("open_chat_messages")
             FlutterLocalAiPlugin.deliverAssistantChat(messagesJson, unarchived)
+        }
+    }
+
+    private fun handleOpenTargetIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(PaiosLlamaPlugin.EXTRA_OPEN_TARGET)?.trim()
+        if (target.isNullOrEmpty()) return
+        intent.removeExtra(PaiosLlamaPlugin.EXTRA_OPEN_TARGET)
+        pendingLaunchTarget = target
+        deliverPendingLaunchTargetIfReady()
+    }
+
+    private fun deliverPendingLaunchTargetIfReady() {
+        val target = pendingLaunchTarget ?: return
+        val channel = serverMethodChannel ?: return
+        mainHandler.post {
+            if (pendingLaunchTarget != target) return@post
+            channel.invokeMethod(
+                "onLaunchTarget",
+                mapOf("target" to target),
+                object : MethodChannel.Result {
+                    override fun success(result: Any?) {
+                        if (pendingLaunchTarget == target) {
+                            pendingLaunchTarget = null
+                        }
+                    }
+
+                    override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
+
+                    override fun notImplemented() = Unit
+                }
+            )
         }
     }
 
@@ -146,11 +180,18 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(
+        val srvChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "page.puzzak.paios/server"
-        ).setMethodCallHandler { call, result ->
+        )
+        serverMethodChannel = srvChannel
+        srvChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "getPendingLaunchTarget" -> {
+                    val target = pendingLaunchTarget
+                    pendingLaunchTarget = null
+                    result.success(target)
+                }
                 "setAmbientServerMode" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     val dimScreen = call.argument<Boolean>("dimScreen") ?: false
@@ -448,6 +489,9 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_CODE_RECORD_AUDIO = 0x5041
         private val overlayMethods = setOf("query_local_ai", "open_assistant_bubble")
+
+        @Volatile
+        private var pendingLaunchTarget: String? = null
 
         @JvmStatic
         fun registerHeadlessMeshHandler(context: Context) {

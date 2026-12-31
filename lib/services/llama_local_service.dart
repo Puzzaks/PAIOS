@@ -35,6 +35,12 @@ class LlamaDeviceInfo {
   final int cpuCores;
   final int nCtxTrain;
   final bool supportsThinking;
+  final int appPssBytes;
+  final int appNativePssBytes;
+  final int ramThresholdBytes;
+  final int swapFreeBytes;
+
+  bool get g6NpuSupported => isTensorG6 && kernelsInstalled;
 
   const LlamaDeviceInfo({
     required this.abi,
@@ -63,6 +69,10 @@ class LlamaDeviceInfo {
     this.cpuCores = 8,
     this.nCtxTrain = 0,
     this.supportsThinking = false,
+    this.appPssBytes = 0,
+    this.appNativePssBytes = 0,
+    this.ramThresholdBytes = 0,
+    this.swapFreeBytes = 0,
   });
 
   static String? _nonEmptyString(dynamic value) {
@@ -117,6 +127,10 @@ class LlamaDeviceInfo {
       cpuCores: _asInt(map['cpuCores']) > 0 ? _asInt(map['cpuCores']) : 8,
       nCtxTrain: _asInt(map['nCtxTrain']),
       supportsThinking: _asBool(map['supportsThinking']),
+      appPssBytes: _asInt(map['appPssBytes']),
+      appNativePssBytes: _asInt(map['appNativePssBytes']),
+      ramThresholdBytes: _asInt(map['ramThresholdBytes']),
+      swapFreeBytes: _asInt(map['swapFreeBytes']),
     );
   }
 }
@@ -583,10 +597,28 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  static int estimateRamFootprintBytes(
+    int modelBytes, {
+    int nCtx = 4096,
+    String kvCacheType = 'f16',
+    bool npuMode = false,
+  }) {
+    if (modelBytes <= 0) return 0;
+    final String normalizedKv = kvCacheType.trim().toLowerCase();
+    final double kvMult = normalizedKv == 'q4_0'
+        ? 0.30
+        : (normalizedKv == 'q8_0' ? 0.55 : 1.0);
+    final int kvBytes = (nCtx * 64 * 1024 * kvMult).round();
+    final double modelMult = npuMode ? 1.8 : 1.15;
+    return (modelBytes * modelMult).round() + kvBytes;
+  }
+
   RamFitLevel evaluateRamFit(
     int modelBytes, {
     int nCtx = 4096,
     String kvCacheType = 'f16',
+    int ramReserveMb = 1536,
+    bool npuMode = false,
   }) {
     if (_deviceInfo == null ||
         _deviceInfo!.totalRamBytes <= 0 ||
@@ -596,23 +628,35 @@ class LlamaLocalService extends ChangeNotifier {
     if (_deviceInfo!.lowMemory) {
       return RamFitLevel.mayOom;
     }
-    final String normalizedKv = kvCacheType.trim().toLowerCase();
-    final double kvMult = normalizedKv == 'q4_0'
-        ? 0.30
-        : (normalizedKv == 'q8_0' ? 0.55 : 1.0);
-    final int kvBytes = (nCtx * 64 * 1024 * kvMult).round();
-    final int footprint = modelBytes + kvBytes;
+    final int footprint = estimateRamFootprintBytes(
+      modelBytes,
+      nCtx: nCtx,
+      kvCacheType: kvCacheType,
+      npuMode: npuMode,
+    );
     final int totalUsable = (_deviceInfo!.totalRamBytes * 0.55).round();
     final int availRam = _deviceInfo!.availRamBytes;
     final int availUsable = availRam > 0 ? (availRam * 0.85).round() : totalUsable;
     final int usable = totalUsable < availUsable ? totalUsable : availUsable;
+    RamFitLevel level;
     if (footprint <= usable * 0.75) {
-      return RamFitLevel.fits;
+      level = RamFitLevel.fits;
+    } else if (footprint <= usable) {
+      level = RamFitLevel.tight;
+    } else {
+      level = RamFitLevel.mayOom;
     }
-    if (footprint <= usable) {
-      return RamFitLevel.tight;
+    final int reserveBytes = ramReserveMb.clamp(0, 4096) * 1024 * 1024;
+    if (availRam > 0 && reserveBytes > 0) {
+      final int headroom = availRam - footprint;
+      if (headroom < 0 || headroom < (reserveBytes * 0.5).round()) {
+        return RamFitLevel.mayOom;
+      }
+      if (headroom < reserveBytes && level == RamFitLevel.fits) {
+        level = RamFitLevel.tight;
+      }
     }
-    return RamFitLevel.mayOom;
+    return level;
   }
 
   Future<LlamaStorageBreakdown?> getStorageBreakdown() async {

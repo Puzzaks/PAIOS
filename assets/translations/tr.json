@@ -818,5 +818,9 @@
     "metered_download_title": "Hücresel / tarifeli ağ üzerinden indirilsin mi?",
     "metered_download_desc": "Gemini Nano yaklaşık 3–4 GB boyutundadır ve Google AICore genellikle Wi-Fi bağlantısını bekler. Yine de indirilsin mi?",
     "metered_download_roaming_desc": "Dolaşım / tarifeli bir ağdasınız. Gemini Nano yaklaşık 3–4 GB boyutundadır ve AICore genellikle Wi-Fi bağlantısını bekler. Yine de devam edilsin mi?",
-    "download_anyway": "Yine de indir"
+    "download_anyway": "Yine de indir",
+    "gguf_device_free_ram": "Boş RAM",
+    "gguf_ram_reserve_title": "RAM Kararlılık Rezervi",
+    "gguf_ram_reserve_desc": "Android, klavye (IME) ve akıcı arayüz için kullanılmayan RAM'i boş bırakın",
+    "gguf_ram_reserve_low_warning": "Uyarı: 1 GB'ın altında (veya 0 MB) boş RAM bırakmak klavye çökmelerine, 5 FPS kasmaya veya Android'in arka plan uygulamalarını kapatmasına neden olabilir."
 }

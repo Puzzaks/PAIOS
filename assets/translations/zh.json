@@ -818,5 +818,9 @@
     "metered_download_title": "要透過行動網路／計量付費網路下載嗎？",
     "metered_download_desc": "Gemini Nano 約 3–4 GB，且 Google AICore 通常會等待 Wi-Fi 連線。仍要下載嗎？",
     "metered_download_roaming_desc": "您目前位於漫遊／計量付費網路。Gemini Nano 約 3–4 GB，且 AICore 通常會等待 Wi-Fi 連線。仍要繼續嗎？",
-    "download_anyway": "仍要下載"
+    "download_anyway": "仍要下載",
+    "gguf_device_free_ram": "可用記憶體",
+    "gguf_ram_reserve_title": "記憶體穩定性保留區",
+    "gguf_ram_reserve_desc": "保留未使用的記憶體供 Android、鍵盤（IME）與流暢介面使用",
+    "gguf_ram_reserve_low_warning": "警告：保留低於 1 GB（或 0 MB）可用記憶體可能導致鍵盤當機、5 FPS 卡頓，或 Android 強制關閉背景應用程式。"
 }

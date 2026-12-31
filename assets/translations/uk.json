@@ -818,5 +818,9 @@
     "metered_download_title": "Завантажити через мобільну / лімітовану мережу?",
     "metered_download_desc": "Розмір Gemini Nano становить ~3–4 ГБ, і Google AICore зазвичай очікує на Wi-Fi. Усе одно завантажити?",
     "metered_download_roaming_desc": "Ви перебуваєте в роумінгу або лімітованій мережі. Розмір Gemini Nano становить ~3–4 ГБ, і AICore зазвичай очікує на Wi-Fi. Усе одно продовжити?",
-    "download_anyway": "Усе одно завантажити"
+    "download_anyway": "Усе одно завантажити",
+    "gguf_device_free_ram": "Вільна ОЗП",
+    "gguf_ram_reserve_title": "Резерв стабільності ОЗП",
+    "gguf_ram_reserve_desc": "Залишати вільну ОЗП для Android, клавіатури (IME) та плавного інтерфейсу",
+    "gguf_ram_reserve_low_warning": "Попередження: менше ніж 1 ГБ (або 0 МБ) вільної пам'яті може спричинити збої клавіатури, лаги 5 FPS або примусове закриття фонових застосунків Android."
 }

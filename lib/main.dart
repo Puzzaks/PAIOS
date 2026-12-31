@@ -9,6 +9,7 @@ import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
 import 'package:geminilocal/pages/settings/ambient_server_dashboard.dart';
+import 'package:geminilocal/pages/settings/model_llama.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/services/runtime_policy.dart';
 import 'package:m3x_geofence/m3x_geofence.dart';
@@ -51,11 +52,16 @@ class MyApp extends StatefulWidget {
 }
 
 class MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  static const MethodChannel _serverChannel =
+      MethodChannel('page.puzzak.paios/server');
+
   AIEngine? _engine;
   int? _lastWrittenPrimary;
   int? _lastWrittenSurface;
   int? _lastWrittenOnSurface;
   bool _pendingAmbientDashboardPush = false;
+  String? _pendingLaunchTarget;
+  bool _isNavigatingLaunchTarget = false;
 
   void _onExternalClientConnected() {
     final engine = _engine;
@@ -97,13 +103,80 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
     unawaited(() async {
       try {
-        await const MethodChannel('page.puzzak.paios/server')
-            .invokeMethod<void>(
+        await _serverChannel.invokeMethod<void>(
           'showBackgroundWakeNotification',
           <String, dynamic>{'client': client},
         );
       } catch (_) {}
     }());
+  }
+
+  Future<dynamic> _handleServerChannelCall(MethodCall call) async {
+    if (call.method == 'onLaunchTarget') {
+      final args = call.arguments;
+      final target = args is Map ? args['target']?.toString().trim() : null;
+      if (target != null && target.isNotEmpty) {
+        _queueLaunchTarget(target);
+        return true;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _checkPendingLaunchTarget() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    try {
+      final target =
+          await _serverChannel.invokeMethod<String>('getPendingLaunchTarget');
+      if (!mounted || target == null || target.trim().isEmpty) return;
+      _queueLaunchTarget(target.trim());
+    } catch (_) {}
+  }
+
+  void _queueLaunchTarget(String target) {
+    _pendingLaunchTarget = target;
+    _flushPendingLaunchTargetIfReady();
+  }
+
+  void _flushPendingLaunchTargetIfReady() {
+    final target = _pendingLaunchTarget;
+    final engine = _engine;
+    if (!mounted ||
+        target == null ||
+        _isNavigatingLaunchTarget ||
+        engine == null ||
+        !engine.appStarted ||
+        engine.firstLaunch ||
+        engine.isBubbleMode) {
+      return;
+    }
+    _pendingLaunchTarget = null;
+    if (target == 'model_llama') {
+      _isNavigatingLaunchTarget = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _isNavigatingLaunchTarget = false;
+        final nav = paiosNavigatorKey.currentState;
+        if (nav == null || !mounted) return;
+        bool alreadyOpen = false;
+        nav.popUntil((route) {
+          if (route.settings.name == 'LlamaModelSettingsPage') {
+            alreadyOpen = true;
+            return true;
+          }
+          return route.isFirst;
+        });
+        if (!alreadyOpen) {
+          nav.push(
+            MaterialPageRoute(
+              builder: (_) => const LlamaModelSettingsPage(),
+              settings: const RouteSettings(name: 'LlamaModelSettingsPage'),
+            ),
+          );
+        }
+      });
+    }
   }
 
   void _openAssistantChat() {
@@ -145,6 +218,10 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     engine.onOpenAssistantChat = _openAssistantChat;
     engine.onExternalClientConnected = _onExternalClientConnected;
     engine.onBackgroundInferenceBlocked = _onBackgroundInferenceBlocked;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      _serverChannel.setMethodCallHandler(_handleServerChannelCall);
+      unawaited(_checkPendingLaunchTarget());
+    }
     engine.start();
     widget.firebaseInitFuture?.whenComplete(() {
       if (!mounted) return;
@@ -160,12 +237,16 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _engine?.setAppInBackground(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       _engine?.onAppResumed();
+      unawaited(_checkPendingLaunchTarget());
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      _serverChannel.setMethodCallHandler(null);
+    }
     if (_engine?.onOpenAssistantChat == _openAssistantChat) {
       _engine?.onOpenAssistantChat = null;
     }
@@ -280,6 +361,13 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
                   if (engine.appStarted && engine.hasPendingOpenAssistantChat) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       engine.flushPendingAssistantChatNavigation();
+                    });
+                  }
+                  if (engine.appStarted &&
+                      _pendingLaunchTarget != null &&
+                      !_isNavigatingLaunchTarget) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      _flushPendingLaunchTargetIfReady();
                     });
                   }
                   if (engine.appStarted && engine.isBubbleMode) {

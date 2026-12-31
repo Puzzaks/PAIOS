@@ -2,10 +2,17 @@ package page.puzzak.geminilocal
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -13,6 +20,8 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -68,6 +77,11 @@ class PaiosLlamaPlugin :
         private const val MAX_REDIRECTS = 8
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
         private const val MAX_SESSION_STATE_FILES = 3
+        const val EXTRA_OPEN_TARGET = "paios_open_target"
+        const val TARGET_MODEL_LLAMA = "model_llama"
+        private const val CRITICAL_MEMORY_CHANNEL_ID = "paios_critical_memory"
+        private const val CRITICAL_MEMORY_NOTIF_ID = 11439
+        private const val CRITICAL_MEMORY_NOTIF_COOLDOWN_MS = 60_000L
     }
 
     private lateinit var methodChannel: MethodChannel
@@ -86,6 +100,7 @@ class PaiosLlamaPlugin :
     private var activity: Activity? = null
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var memoryTrimCallbacks: ComponentCallbacks2? = null
 
     @Volatile
     private var currentStreamCancelled: AtomicBoolean? = null
@@ -100,6 +115,7 @@ class PaiosLlamaPlugin :
     private var activeDownloadId: String? = null
 
     private val downloadGen = AtomicLong(0L)
+    private val lastCriticalNotifMs = AtomicLong(0L)
     private val activeDownloadCancelDeletePartial = AtomicBoolean(false)
     private val activeDownloadConnections = CopyOnWriteArrayList<HttpURLConnection>()
     private val downloadMetaLock = Any()
@@ -131,9 +147,62 @@ class PaiosLlamaPlugin :
                 downloadEventSink = null
             }
         })
+
+        val trimCallbacks = object : ComponentCallbacks2 {
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                val snap = readMemorySnapshot(appContext)
+                val availMB = bytesToMb((snap["availRamBytes"] as? Long) ?: 0L)
+                val appPssMB = bytesToMb((snap["appPssBytes"] as? Long) ?: 0L)
+                val nativePssMB = bytesToMb((snap["appNativePssBytes"] as? Long) ?: 0L)
+                val swapFreeMB = bytesToMb((snap["swapFreeBytes"] as? Long) ?: 0L)
+                val lowMem = (snap["lowMemory"] as? Boolean) ?: false
+                Log.w(
+                    TAG,
+                    "[PaiosMem] onLowMemory() availMB=$availMB appPssMB=$appPssMB " +
+                        "nativePssMB=$nativePssMB swapFreeMB=$swapFreeMB lowMem=$lowMem"
+                )
+                maybeNotifyCriticalMemory(availMB, "onLowMemory")
+            }
+
+            override fun onTrimMemory(level: Int) {
+                val snap = readMemorySnapshot(appContext)
+                val availMB = bytesToMb((snap["availRamBytes"] as? Long) ?: 0L)
+                val appPssMB = bytesToMb((snap["appPssBytes"] as? Long) ?: 0L)
+                val nativePssMB = bytesToMb((snap["appNativePssBytes"] as? Long) ?: 0L)
+                val swapFreeMB = bytesToMb((snap["swapFreeBytes"] as? Long) ?: 0L)
+                val lowMem = (snap["lowMemory"] as? Boolean) ?: false
+                val levelName = trimLevelName(level)
+                val msg =
+                    "[PaiosMem] onTrimMemory(level=$levelName[$level]) " +
+                        "availMB=$availMB appPssMB=$appPssMB nativePssMB=$nativePssMB " +
+                        "swapFreeMB=$swapFreeMB lowMem=$lowMem"
+                @Suppress("DEPRECATION")
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || lowMem) {
+                    Log.w(TAG, msg)
+                } else {
+                    Log.i(TAG, msg)
+                }
+                @Suppress("DEPRECATION")
+                val isCriticalTrim =
+                    (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL &&
+                        level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) || lowMem
+                if (isCriticalTrim) {
+                    maybeNotifyCriticalMemory(availMB, "onTrimMemory:$levelName")
+                }
+            }
+        }
+        memoryTrimCallbacks = trimCallbacks
+        appContext.registerComponentCallbacks(trimCallbacks)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        memoryTrimCallbacks?.let { cb ->
+            runCatching { appContext.unregisterComponentCallbacks(cb) }
+        }
+        memoryTrimCallbacks = null
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
         downloadEventChannel.setStreamHandler(null)
@@ -462,13 +531,178 @@ class PaiosLlamaPlugin :
 
     // ── Device / SoC Detection ────────────────────────────────────────────────
 
-    private fun readMemoryInfo(): Triple<Long, Long, Boolean> = runCatching {
-        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            ?: return@runCatching Triple(0L, 0L, false)
-        val memInfo = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(memInfo)
-        Triple(memInfo.totalMem, memInfo.availMem, memInfo.lowMemory)
-    }.getOrDefault(Triple(0L, 0L, false))
+    private fun bytesToMb(bytes: Long): Long = bytes / (1024L * 1024L)
+
+    private fun maybeNotifyCriticalMemory(availMb: Long, trigger: String) {
+        if (PaiosLlamaRuntime.loadedModelPath.isNullOrBlank()) return
+
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastCriticalNotifMs.get()
+        if (prev != 0L && now - prev < CRITICAL_MEMORY_NOTIF_COOLDOWN_MS) {
+            return
+        }
+        if (!lastCriticalNotifMs.compareAndSet(prev, now)) {
+            return
+        }
+
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    appContext,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    Log.w(
+                        TAG,
+                        "[PaiosMem] Skipping critical memory notification ($trigger): POST_NOTIFICATIONS not granted"
+                    )
+                    return
+                }
+            }
+
+            val notificationManager =
+                appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    CRITICAL_MEMORY_CHANNEL_ID,
+                    "Critical Memory Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description =
+                        "Urgent alerts when device free RAM becomes critically low during on-device AI inference"
+                }
+                notificationManager.createNotificationChannel(channel)
+            }
+
+            val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_TARGET, TARGET_MODEL_LLAMA)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                CRITICAL_MEMORY_NOTIF_ID,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val body =
+                "Free RAM is critically low ($availMb MB left). Lower model size, context, or RAM reserve to keep the system stable."
+
+            val notification = NotificationCompat.Builder(appContext, CRITICAL_MEMORY_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Critical memory usage")
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+
+            notificationManager.notify(CRITICAL_MEMORY_NOTIF_ID, notification)
+            Log.w(TAG, "[PaiosMem] Posted critical memory notification ($trigger, availMB=$availMb)")
+        }.onFailure { err ->
+            Log.w(TAG, "[PaiosMem] Failed to post critical memory notification: ${err.message}")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun trimLevelName(level: Int): String = when (level) {
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> "RUNNING_MODERATE"
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> "RUNNING_LOW"
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> "RUNNING_CRITICAL"
+        ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "UI_HIDDEN"
+        ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> "BACKGROUND"
+        ComponentCallbacks2.TRIM_MEMORY_MODERATE -> "MODERATE"
+        ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> "COMPLETE"
+        else -> "LEVEL_$level"
+    }
+
+    private fun readMemorySnapshot(context: Context): Map<String, Any> {
+        var totalRamBytes = 0L
+        var availRamBytes = 0L
+        var ramThresholdBytes = 0L
+        var lowMemory = false
+
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val memInfo = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(memInfo)
+                totalRamBytes = memInfo.totalMem
+                availRamBytes = memInfo.availMem
+                ramThresholdBytes = memInfo.threshold
+                lowMemory = memInfo.lowMemory
+            }
+        }
+
+        var appPssBytes = 0L
+        var appNativePssBytes = 0L
+        var appGraphicsPssBytes = 0L
+        runCatching {
+            val debugMemInfo = Debug.MemoryInfo()
+            Debug.getMemoryInfo(debugMemInfo)
+            appPssBytes = debugMemInfo.totalPss.toLong() * 1024L
+            appNativePssBytes = debugMemInfo.nativePss.toLong() * 1024L
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                appGraphicsPssBytes =
+                    debugMemInfo.getMemoryStat("summary.graphics")?.toLongOrNull()?.times(1024L) ?: 0L
+            }
+        }
+
+        var swapFreeBytes = 0L
+        var ionTotalBytes = 0L
+        var dmaBufRawBytes = 0L
+        var shmemBytes = 0L
+        runCatching {
+            val meminfoFile = File("/proc/meminfo")
+            if (meminfoFile.canRead()) {
+                meminfoFile.useLines { lines ->
+                    for (line in lines) {
+                        val colonIdx = line.indexOf(':')
+                        if (colonIdx <= 0) continue
+                        val key = line.substring(0, colonIdx).trim()
+                        if (key != "SwapFree" && key != "IonTotal" && key != "DmaBuf" && key != "Shmem") {
+                            continue
+                        }
+                        val valueKb = line.substring(colonIdx + 1)
+                            .trim()
+                            .split(Regex("\\s+"))
+                            .firstOrNull()
+                            ?.toLongOrNull()
+                            ?: continue
+                        val bytes = valueKb * 1024L
+                        when (key) {
+                            "SwapFree" -> swapFreeBytes = bytes
+                            "IonTotal" -> ionTotalBytes = bytes
+                            "DmaBuf" -> dmaBufRawBytes = bytes
+                            "Shmem" -> shmemBytes = bytes
+                        }
+                    }
+                }
+            }
+        }
+        val dmaBufBytes = when {
+            dmaBufRawBytes > 0L -> dmaBufRawBytes
+            ionTotalBytes > 0L -> ionTotalBytes
+            shmemBytes > 0L -> shmemBytes
+            else -> 0L
+        }
+
+        return mapOf(
+            "availRamBytes" to availRamBytes,
+            "totalRamBytes" to totalRamBytes,
+            "ramThresholdBytes" to ramThresholdBytes,
+            "lowMemory" to lowMemory,
+            "appPssBytes" to appPssBytes,
+            "appNativePssBytes" to appNativePssBytes,
+            "appGraphicsPssBytes" to appGraphicsPssBytes,
+            "swapFreeBytes" to swapFreeBytes,
+            "dmaBufBytes" to dmaBufBytes
+        )
+    }
 
     private fun readStorageStats(): Pair<Long, Long> = runCatching {
         val stat = StatFs(appContext.filesDir.absolutePath)
@@ -523,7 +757,16 @@ class PaiosLlamaPlugin :
                 kernelsDir.walkTopDown().any { it.isFile && it.name.endsWith(".bin") }
             )
 
-        val (totalRamBytes, availRamBytes, lowMemory) = readMemoryInfo()
+        val memSnapshot = readMemorySnapshot(appContext)
+        val totalRamBytes = (memSnapshot["totalRamBytes"] as? Long) ?: 0L
+        val availRamBytes = (memSnapshot["availRamBytes"] as? Long) ?: 0L
+        val ramThresholdBytes = (memSnapshot["ramThresholdBytes"] as? Long) ?: 0L
+        val lowMemory = (memSnapshot["lowMemory"] as? Boolean) ?: false
+        val appPssBytes = (memSnapshot["appPssBytes"] as? Long) ?: 0L
+        val appNativePssBytes = (memSnapshot["appNativePssBytes"] as? Long) ?: 0L
+        val appGraphicsPssBytes = (memSnapshot["appGraphicsPssBytes"] as? Long) ?: 0L
+        val swapFreeBytes = (memSnapshot["swapFreeBytes"] as? Long) ?: 0L
+        val dmaBufBytes = (memSnapshot["dmaBufBytes"] as? Long) ?: 0L
         val (freeStorageBytes, totalStorageBytes) = readStorageStats()
         val thermalStatus = readThermalStatus()
 
@@ -553,7 +796,13 @@ class PaiosLlamaPlugin :
             "backends" to PaiosLlamaRuntime.backends,
             "totalRamBytes" to totalRamBytes,
             "availRamBytes" to availRamBytes,
+            "ramThresholdBytes" to ramThresholdBytes,
             "lowMemory" to lowMemory,
+            "appPssBytes" to appPssBytes,
+            "appNativePssBytes" to appNativePssBytes,
+            "appGraphicsPssBytes" to appGraphicsPssBytes,
+            "swapFreeBytes" to swapFreeBytes,
+            "dmaBufBytes" to dmaBufBytes,
             "freeStorageBytes" to freeStorageBytes,
             "totalStorageBytes" to totalStorageBytes
         )
@@ -614,6 +863,7 @@ class PaiosLlamaPlugin :
 
         PaiosLlamaRuntime.nativeExecutor.execute {
             try {
+                val memBefore = readMemorySnapshot(appContext)
                 val json = PaiosLlamaRuntime.loadModelSync(
                     context = appContext,
                     modelPath = modelPath,
@@ -625,6 +875,25 @@ class PaiosLlamaPlugin :
                     kvCacheType = kvCacheType,
                     gpuLayerPercent = gpuLayerPercent
                 )
+                val memAfter = readMemorySnapshot(appContext)
+                val availBeforeMB = bytesToMb((memBefore["availRamBytes"] as? Long) ?: 0L)
+                val availAfterMB = bytesToMb((memAfter["availRamBytes"] as? Long) ?: 0L)
+                val deltaAvailMB = availAfterMB - availBeforeMB
+                val appPssBeforeMB = bytesToMb((memBefore["appPssBytes"] as? Long) ?: 0L)
+                val appPssAfterMB = bytesToMb((memAfter["appPssBytes"] as? Long) ?: 0L)
+                val deltaPssMB = appPssAfterMB - appPssBeforeMB
+                val lowMem = (memAfter["lowMemory"] as? Boolean) ?: false
+                val loadOk = json.optBoolean("ok", false)
+                val memLog =
+                    "[PaiosMem] loadModel(ok=$loadOk, npu=$useNpu, gpu=$useGpu): " +
+                        "avail=${availBeforeMB}MB -> ${availAfterMB}MB (deltaAvail=${deltaAvailMB}MB), " +
+                        "appPss=${appPssBeforeMB}MB -> ${appPssAfterMB}MB (deltaPss=${deltaPssMB}MB), " +
+                        "lowMem=$lowMem"
+                if (lowMem || !loadOk) {
+                    Log.w(TAG, memLog)
+                } else {
+                    Log.i(TAG, memLog)
+                }
                 val map = LinkedHashMap(jsonObjectToMap(json))
                 if (json.has("vulkan_available")) {
                     map["vulkanAvailable"] = json.optBoolean("vulkan_available", false)
@@ -647,7 +916,27 @@ class PaiosLlamaPlugin :
         PaiosLlamaRuntime.cancelGeneration()
         PaiosLlamaRuntime.nativeExecutor.execute {
             try {
+                val wasNpu = PaiosLlamaRuntime.npuActive
+                val memBefore = readMemorySnapshot(appContext)
                 PaiosLlamaRuntime.unloadModelSync()
+                val memAfter = readMemorySnapshot(appContext)
+                val availBeforeMB = bytesToMb((memBefore["availRamBytes"] as? Long) ?: 0L)
+                val availAfterMB = bytesToMb((memAfter["availRamBytes"] as? Long) ?: 0L)
+                val recoveredAvailMB = availAfterMB - availBeforeMB
+                val appPssBeforeMB = bytesToMb((memBefore["appPssBytes"] as? Long) ?: 0L)
+                val appPssAfterMB = bytesToMb((memAfter["appPssBytes"] as? Long) ?: 0L)
+                val lowMem = (memAfter["lowMemory"] as? Boolean) ?: false
+                val dmaAfterMB = bytesToMb((memAfter["dmaBufBytes"] as? Long) ?: 0L)
+                val memLog =
+                    "[PaiosMem] unloadModel(wasNpu=$wasNpu): " +
+                        "avail=${availBeforeMB}MB -> ${availAfterMB}MB (recoveredAvail=${recoveredAvailMB}MB), " +
+                        "appPss=${appPssBeforeMB}MB -> ${appPssAfterMB}MB, " +
+                        "dmaBuf=${dmaAfterMB}MB, lowMem=$lowMem"
+                if (recoveredAvailMB < -64L || (wasNpu && recoveredAvailMB <= 0L && availAfterMB < 1024L)) {
+                    Log.w(TAG, "$memLog — potential vendor NPU/DMA-BUF retention")
+                } else {
+                    Log.i(TAG, memLog)
+                }
                 mainHandler.post { result.success(true) }
             } catch (t: Throwable) {
                 Log.e(TAG, "unloadModel failed", t)

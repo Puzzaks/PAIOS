@@ -11,6 +11,7 @@ extension AIEngineLlama on AIEngine {
   String get llamaKvCacheType => config.llamaKvCacheType;
   int get llamaGpuLayerPercent => config.llamaGpuLayerPercent;
   int get llamaThreads => config.llamaThreads;
+  int get llamaRamReserveMb => config.llamaRamReserveMb;
 
   Future<void> _exitDemoModeForLocalGguf() async {
     if (!_demoModeEnabled) return;
@@ -26,6 +27,7 @@ extension AIEngineLlama on AIEngine {
   }
 
   Future<void> setInferenceBackend(String backend) async {
+    final previousBackend = config.inferenceBackend;
     final normalized = AppConfig.normalizeInferenceBackend(backend);
     config.inferenceBackend = normalized;
     await config.saveLlamaConfig();
@@ -53,10 +55,27 @@ extension AIEngineLlama on AIEngine {
       }
     } else {
       if (llamaService.isModelLoaded) {
+        unawaited(
+          log(
+            'model',
+            'info',
+            'Switching inference backend ($previousBackend -> $normalized): auto-unloading GGUF model to release RAM/NPU memory',
+          ),
+        );
         await llamaService.unloadModel();
       }
     }
     notifyRemoteConfigChanged('model');
+    _notify();
+  }
+
+  Future<void> setLlamaRamReserveMb(int mb) async {
+    final clamped = mb.clamp(0, 4096);
+    config.llamaRamReserveMb = clamped;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('llama_ram_reserve_mb', clamped);
+    }
+    await config.saveLlamaConfig();
     _notify();
   }
 
@@ -194,6 +213,64 @@ extension AIEngineLlama on AIEngine {
     isError = false;
     _notify();
     try {
+      await llamaService.refreshStatus();
+      int modelBytes = 0;
+      for (final local in llamaService.localModels) {
+        if (local.path == path) {
+          modelBytes = local.sizeBytes;
+          break;
+        }
+      }
+      if (modelBytes <= 0 && path.isNotEmpty) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) {
+            modelBytes = file.lengthSync();
+          }
+        } catch (_) {}
+      }
+      final bool effectiveNpuMode =
+          config.llamaUseNpu && (llamaService.deviceInfo?.g6NpuSupported ?? false);
+      final int reserveMb = config.llamaRamReserveMb.clamp(0, 4096);
+      final int reserveBytes = reserveMb * 1024 * 1024;
+      final int availRamBytes = llamaService.deviceInfo?.availRamBytes ?? 0;
+      final int estimatedNeedBytes = LlamaLocalService.estimateRamFootprintBytes(
+        modelBytes,
+        nCtx: llamaContextSize,
+        kvCacheType: llamaKvCacheType,
+        npuMode: effectiveNpuMode,
+      );
+      final RamFitLevel fit = llamaService.evaluateRamFit(
+        modelBytes,
+        nCtx: llamaContextSize,
+        kvCacheType: llamaKvCacheType,
+        ramReserveMb: reserveMb,
+        npuMode: effectiveNpuMode,
+      );
+      if (modelBytes > 0) {
+        final int estMb = (estimatedNeedBytes / (1024 * 1024)).round();
+        final int availMb = (availRamBytes / (1024 * 1024)).round();
+        unawaited(
+          log(
+            'model',
+            'info',
+            'GGUF pre-load RAM check: est=${estMb}MB, avail=${availMb}MB, reserve=${reserveMb}MB, npu=$effectiveNpuMode, fit=${fit.name}',
+          ),
+        );
+        if (reserveMb > 0 &&
+            availRamBytes > 0 &&
+            (availRamBytes - estimatedNeedBytes) < reserveBytes) {
+          final int headroomMb =
+              ((availRamBytes - estimatedNeedBytes) / (1024 * 1024)).round();
+          unawaited(
+            log(
+              'model',
+              'warning',
+              'GGUF RAM reserve warning: estimated footprint (${estMb}MB, npu=$effectiveNpuMode) leaves ${headroomMb}MB headroom, below configured ${reserveMb}MB reserve (avail=${availMb}MB, fit=${fit.name})',
+            ),
+          );
+        }
+      }
       final ok = await llamaService.loadModel(
         path,
         nCtx: llamaContextSize,

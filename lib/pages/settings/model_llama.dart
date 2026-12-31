@@ -299,6 +299,16 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
     }
   }
 
+  String _formatRamReserveLabel(int reserveMb) {
+    if (reserveMb >= 1024) {
+      final double gb = reserveMb / 1024.0;
+      return reserveMb % 512 == 0
+          ? '${gb.toStringAsFixed(1)} GB'
+          : '${gb.toStringAsFixed(2)} GB';
+    }
+    return '$reserveMb MB';
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -430,8 +440,9 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                       if ((info?.totalRamBytes ?? 0) > 0) ...[
                                         const SizedBox(height: 3),
                                         Text(
-                                          '${engine.dict.value("gguf_device_ram")}: ${engine.convertSize(info!.availRamBytes, false)} / ${engine.convertSize(info.totalRamBytes, false)}',
-                                          maxLines: 1,
+                                          '${engine.dict.value("gguf_device_free_ram")}: ${engine.convertSize(info!.availRamBytes, false)} / ${engine.convertSize(info.totalRamBytes, false)}'
+                                          '${(engine.config.verboseDebugLogging && info.appPssBytes > 0) ? ' • App: ${engine.convertSize(info.appPssBytes, false)}' : ''}',
+                                          maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: textTheme.bodySmall?.copyWith(
                                             color: info.lowMemory
@@ -931,6 +942,122 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                       ],
                     ),
                   ),
+                  Builder(
+                    builder: (BuildContext context) {
+                      final int reserveMb =
+                          engine.config.llamaRamReserveMb.clamp(0, 4096);
+                      final String reserveLabel =
+                          _formatRamReserveLabel(reserveMb);
+                      final bool isLowReserve = reserveMb < 1024;
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 12,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    engine.dict
+                                        .value("gguf_ram_reserve_title"),
+                                    style: textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isLowReserve
+                                        ? colorScheme.errorContainer
+                                        : colorScheme.secondaryContainer,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    reserveLabel,
+                                    style: textTheme.labelSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: isLowReserve
+                                          ? colorScheme.onErrorContainer
+                                          : colorScheme.onSecondaryContainer,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${engine.dict.value("gguf_ram_reserve_desc")} ($reserveLabel)',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Slider(
+                              key: const ValueKey<String>(
+                                'gguf_ram_reserve_slider',
+                              ),
+                              value: reserveMb.toDouble(),
+                              min: 0,
+                              max: 4096,
+                              divisions: 16,
+                              label: reserveLabel,
+                              onChanged: (double value) {
+                                HapticFeedback.selectionClick();
+                                engine.setLlamaRamReserveMb(value.round());
+                              },
+                            ),
+                            if (isLowReserve) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                key: const ValueKey<String>(
+                                  'gguf_ram_reserve_low_warning_box',
+                                ),
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colorScheme.errorContainer,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      Icons.warning_amber_rounded,
+                                      size: 18,
+                                      color: colorScheme.onErrorContainer,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        engine.dict.value(
+                                          "gguf_ram_reserve_low_warning",
+                                        ),
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: colorScheme.onErrorContainer,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 20,
@@ -1207,6 +1334,9 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                           preset.approxBytes,
                           nCtx: engine.llamaContextSize,
                           kvCacheType: engine.llamaKvCacheType,
+                          ramReserveMb: engine.config.llamaRamReserveMb,
+                          npuMode: engine.config.llamaUseNpu &&
+                              (llama.deviceInfo?.isTensorG6 ?? false),
                         );
 
                         return Padding(

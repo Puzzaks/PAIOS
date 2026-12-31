@@ -818,5 +818,9 @@
     "metered_download_title": "Download over cellular / metered network?",
     "metered_download_desc": "Gemini Nano is ~3–4 GB and Google AICore usually waits for Wi-Fi. Download anyway?",
     "metered_download_roaming_desc": "You are on a roaming / metered network. Gemini Nano is ~3–4 GB and AICore usually waits for Wi-Fi. Continue anyway?",
-    "download_anyway": "Download anyway"
+    "download_anyway": "Download anyway",
+    "gguf_device_free_ram": "Free RAM",
+    "gguf_ram_reserve_title": "RAM Stability Reserve",
+    "gguf_ram_reserve_desc": "Keep unused RAM free for Android, keyboard (IME), and smooth UI",
+    "gguf_ram_reserve_low_warning": "Warning: Leaving under 1 GB (or 0 MB) free may cause keyboard crashes, 5 FPS lag, or Android killing background apps."
 }

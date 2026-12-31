@@ -818,5 +818,9 @@
     "metered_download_title": "Über Mobilfunk / getaktetes Netzwerk herunterladen?",
     "metered_download_desc": "Gemini Nano ist ca. 3–4 GB groß und Google AICore wartet normalerweise auf WLAN. Trotzdem herunterladen?",
     "metered_download_roaming_desc": "Du befindest dich in einem Roaming- / getakteten Netzwerk. Gemini Nano ist ca. 3–4 GB groß und AICore wartet normalerweise auf WLAN. Trotzdem fortfahren?",
-    "download_anyway": "Trotzdem herunterladen"
+    "download_anyway": "Trotzdem herunterladen",
+    "gguf_device_free_ram": "Freier RAM",
+    "gguf_ram_reserve_title": "RAM-Stabilitätsreserve",
+    "gguf_ram_reserve_desc": "Ungenutzten RAM für Android, Tastatur (IME) und eine flüssige Oberfläche freihalten",
+    "gguf_ram_reserve_low_warning": "Warnung: Weniger als 1 GB (oder 0 MB) freier RAM kann zu Tastaturabstürzen, 5-FPS-Rucklern oder dem Beenden von Hintergrund-Apps durch Android führen."
 }

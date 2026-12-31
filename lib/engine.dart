@@ -977,6 +977,11 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       } else {
         _demoModeEnabled = shouldAutoEnableDemoMode;
       }
+      final rawRamReserve = box.get('llama_ram_reserve_mb', defaultValue: 1536);
+      config.llamaRamReserveMb = (rawRamReserve is int
+              ? rawRamReserve
+              : int.tryParse(rawRamReserve?.toString() ?? '') ?? 1536)
+          .clamp(0, 4096);
     } else {
       _demoModeEnabled = shouldAutoEnableDemoMode;
     }

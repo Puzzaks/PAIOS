@@ -592,6 +592,9 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
       file.sizeBytes,
       nCtx: engine.llamaContextSize,
       kvCacheType: engine.llamaKvCacheType,
+      ramReserveMb: engine.config.llamaRamReserveMb,
+      npuMode: engine.config.llamaUseNpu &&
+          (llama.deviceInfo?.isTensorG6 ?? false),
     );
 
     return Padding(
@@ -821,6 +824,9 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                     f.sizeBytes,
                     nCtx: engine.llamaContextSize,
                     kvCacheType: engine.llamaKvCacheType,
+                    ramReserveMb: engine.config.llamaRamReserveMb,
+                    npuMode: engine.config.llamaUseNpu &&
+                        (llama.deviceInfo?.isTensorG6 ?? false),
                   ) !=
                   RamFitLevel.mayOom,
             )
