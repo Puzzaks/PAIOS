@@ -40,16 +40,16 @@ PAIOS puts fast, private, **100% offline AI** in your pocket — with zero manda
 
 ### Key Features
 
-- **Dual On-Device Engines — AI Core & Local GGUF (`v1.11.0`)**
-  - **Google AICore (Default)**: Switch between Stable (`gemini-nano-v3`) and Preview/Beta (`gemini-nano-v4`) with native Thinking mode, live thoughts, and TTFT / `tok/s` stats. → [AI Core Guide](https://github.com/Puzzaks/PAIOS/wiki/AI-Core)
-  - **Local GGUF Engine (`llama.cpp`)**: Run **Qwen, Gemma, Llama, LFM2.5 MoE, and RWKV-6/7** locally on ARM64 CPU, opt-in **Vulkan GPU** (`GGML_VULKAN`) with configurable GPU layer offload, or experimental Pixel 11 **Tensor G6 NPU** (no root). Includes **KV cache quantization** (`F16` / `Q8_0` / `Q4_0`), up to **65,536-token context**, built-in **HuggingFace GGUF Explorer**, and local `.gguf` import. → [Local GGUF & Vulkan Guide](https://github.com/Puzzaks/PAIOS/wiki/Local-GGUF-and-Vulkan-Engine)
+- **Dual On-Device Engines — Local GGUF & Android AI Core (`v1.11.100`)**
+  - **Local GGUF Engine (`llama.cpp`)**: Run **Qwen 2.5/3, Gemma 3/4, Llama 3.2, LFM2.5 MoE, and RWKV-6/7** locally on any ARM64 Android 13+ device via ARM64 CPU, opt-in **Vulkan GPU** (`GGML_VULKAN`, `25%–100%` layer offload), or experimental zero-root Pixel 11 **Tensor G6 NPU** (powered by [`pixel-tensor-npu`](https://github.com/xThr45hx-npu/pixel-tensor-npu)). Includes toggleable **Thinking Mode**, **KV cache quantization** (`F16`/`Q8_0`/`Q4_0`), up to **65,536-token context**, pinned instructions (`n_keep`), persistent KV/RWKV state caching, native GBNF grammar, screen-locked background inference, **HuggingFace GGUF Explorer** with split-GGUF & FIFO download queue, and local `.gguf` import. → [Local GGUF & Vulkan Guide](https://github.com/Puzzaks/PAIOS/wiki/Local-GGUF-and-Vulkan-Engine)
+  - **Android AI Core (Gemini Nano)**: On supported Pixel/flagship devices, switch in one tap between Stable (`gemini-nano-v3`), Preview/Beta (`gemini-nano-v4`), and your Local GGUF models with live thoughts and TTFT / `tok/s` stats. → [AI Core Guide](https://github.com/Puzzaks/PAIOS/wiki/AI-Core)
 - **Android System Assistant, Vision & Bubbles**
-  - Set PAIOS as your system Digital Assistant with on-demand screen context, camera/gallery image attachments, and Play-Store-safe **Floating Chat Bubbles** over any app. → [System Assistant & Overlay Guide](https://github.com/Puzzaks/PAIOS/wiki/System-Assistant-Overlay)
+  - Set PAIOS as your system Digital Assistant with full **Local GGUF & AICore parity**, on-demand screen context, camera/gallery image attachments, live Stop button, and Play-Store-safe **Floating Chat Bubbles** over any app. → [System Assistant & Overlay Guide](https://github.com/Puzzaks/PAIOS/wiki/System-Assistant-Overlay)
 - **Extensions, M3x Mesh & Remote MCP**
   - Chain tools across local apps via **M3x Mesh IPC** ([PTK](https://github.com/Puzzaks/PTK), Air Raid Alerts, Speech Services) plus bundled/opt-in modules (Docs, Device Info, Wikipedia, SearXNG, Open-Meteo). → [M3x Mesh & Extensions Guide](https://github.com/Puzzaks/PAIOS/wiki/M3x-Mesh-and-Extensions)
-  - Connect **Remote MCP Servers** (Streamable HTTP with `@server` mentions and presets) and use proactive **"Ask Google Gemini"** cloud handoff whenever on-device models hit a knowledge cutoff. → [Remote MCP & Cloud Handoff Guide](https://github.com/Puzzaks/PAIOS/wiki/Remote-MCP-and-Cloud-Handoff)
+  - Connect **Remote MCP Servers** (Streamable HTTP with `@server` mentions, OAuth 2.0 PKCE, and presets) and use proactive cloud handoff whenever on-device models hit a knowledge cutoff. → [Remote MCP & Cloud Handoff Guide](https://github.com/Puzzaks/PAIOS/wiki/Remote-MCP-and-Cloud-Handoff)
 - **Local AI Server, Offline Web UI & Eval Suite**
-  - Turn your phone into an **OpenAI-compatible LAN API** (`:11435`, `/v1/chat/completions`, `/v1/models`) with a bundled offline Flutter Web UI, ambient OLED lockscreen dashboard, and local model evaluation suite. → [Local AI Server & Eval Suite Guide](https://github.com/Puzzaks/PAIOS/wiki/Local-AI-Server-and-Eval-Suite)
+  - Turn your phone into a Bearer-protected **OpenAI-compatible LAN API** (`:11435`, `/v1/chat/completions`, `/v1/models`, `reasoning_content`) with a bundled offline Flutter Web UI (live Model Switcher & Thinking toggle), ambient OLED lockscreen dashboard, and local model evaluation suite. → [Local AI Server & Eval Suite Guide](https://github.com/Puzzaks/PAIOS/wiki/Local-AI-Server-and-Eval-Suite)
 - **Material 3 Expressive & Multilingual**
   - Built on published [`m3x`](https://pub.dev/packages/m3x) packages with dedicated Storage Settings, 23-page offline GenAI Docs Explorer, transparent [System Prompt](assets/prompts/system_default.md), and **6 languages** (`EN`, `UK`, `ZH-Hant`, `ZH-Hans`, `DE`, `TR`).
 
@@ -89,6 +89,8 @@ This is an independent, third-party app and is not officially affiliated with, e
 *Note: Versions prior to `1.1.2` used a legacy package ID and are no longer supported — see the [FAQ](https://github.com/Puzzaks/PAIOS/wiki/FAQ).*
 
 ### Credits
-Huge thanks to @kekko7072 for inspiring this project with [this plugin](https://github.com/kekko7072/flutter_local_ai)!<br>
+Huge thanks to `@kekko7072` for inspiring this project with [`flutter_local_ai`](https://github.com/kekko7072/flutter_local_ai)!<br>
+[`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp) for powering PAIOS's universal offline Local GGUF CPU & Vulkan engine!<br>
+`@xThr45hx` / [`xThr45hx-npu/pixel-tensor-npu`](https://github.com/xThr45hx-npu/pixel-tensor-npu) (and [`Tensor_G6-NPU-kernels`](https://huggingface.co/xThr45hx/Tensor_G6-NPU-kernels)) for zero-root Pixel 11 Tensor G6 NPU acceleration!<br>
 [Google Antigravity](https://antigravity.google/) for AI reviews and suggestions during development!<br>
 And to the Armed Forces of Ukraine for keeping me safe. [Stand with Ukraine](https://war.ukraine.ua/support-ukraine/)!
