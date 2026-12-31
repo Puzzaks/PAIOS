@@ -1121,7 +1121,9 @@ class PaiosLlamaPlugin :
                 }
 
                 val (freeStorageBytes, totalStorageBytes) = readStorageStats()
-                val (totalRamBytes, availRamBytes, _) = readMemoryInfo()
+                val memSnap = readMemorySnapshot(appContext)
+                val totalRamBytes = (memSnap["totalRamBytes"] as? Long) ?: 0L
+                val availRamBytes = (memSnap["availRamBytes"] as? Long) ?: 0L
 
                 val breakdown = mapOf<String, Any>(
                     "ggufModelsBytes" to ggufModelsBytes,
