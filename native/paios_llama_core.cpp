@@ -389,6 +389,9 @@ PAIOS_API const char * paios_init_backend(
         set_env_var("G4_TRANSPORT", "tachyon");
         set_env_var("G4NPU_KERNELS", kernelDir.c_str());
         set_env_var("G4NPU_ALLOW_CPU", "1");
+        set_env_var("G4NPU_EXPERT_CLIENTS", "0");
+        set_env_var("G4NPU_MIF", "0");
+        set_env_var("G4NPU_TPU_HZ", "0");
         g_npu_requested = true;
         g_npu_requested_mode = 2;
     } else {

@@ -96,6 +96,26 @@ jobs:
           LLAMA_DIR="$(pwd)/native_work/llama.cpp"
           if [ -f "${NPU_DIR}/g4/backends/ggml/wire_g4npu.sh" ]; then
             bash "${NPU_DIR}/g4/backends/ggml/wire_g4npu.sh" "${LLAMA_DIR}"
+            python3 - <<'PY_G4'
+          from pathlib import Path
+          g4_cpp = Path("native_work/llama.cpp/ggml/src/ggml-g4npu/ggml-g4npu.cpp")
+          if g4_cpp.exists():
+              src = g4_cpp.read_text()
+              # Android APK shared-library safety: NEVER run g4_main_env() in a
+              # __attribute__((constructor)) (it calls execve("/proc/self/exe")
+              # on dlopen and SIGKILLs the Android app process on boot!).
+              src = src.replace(
+                  '__attribute__((constructor)) void g4npu_env(int, char ** argv) { g4_main_env(argv); }',
+                  '// Disabled for Android APK shared library (prevents execve SIGKILL on dlopen)'
+              )
+              # Never terminate the host Android app process from no_npu().
+              src = src.replace(
+                  'fflush(stderr); _exit(1);',
+                  'fflush(stderr); return;'
+              )
+              g4_cpp.write_text(src)
+              print("Patched ggml-g4npu.cpp for Android APK dlopen safety")
+          PY_G4
           fi
           cd native_work/llama.cpp
           git apply ../pixel-tensor-npu/llama/patches/mmap-no-prefetch.patch || true
