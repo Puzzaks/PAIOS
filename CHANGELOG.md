@@ -1,5 +1,6 @@
 ## Update 1.12.2 ([1.12.2] - 2026-12-31) — Pre-Release
 #### Tensor G4 & G6 NPU Reliability + Split-GGUF Shard Recovery
+- **Low-RAM Pre-Load Cache Flush (`engine_llama.dart`, `PaiosLlamaPlugin.kt`)**: Automatically clears Flutter's image caches and hints ART GC right before native GGUF model allocation to maximize available headroom on 6 GB devices.
 - **Pixel 9 Pro Tensor G4 NPU Full APK Fix (`paios_llama_core.cpp`, `build-native-llama.yml`, `PaiosLlamaRuntime.kt`, `AndroidManifest.xml`)**:
   - Fixed `G4NPU` silently failing to register (`backends=Vulkan(1),CPU(1), npu=false`) caused by `GGML_DISABLE_G4NPU=1` on first boot permanently excluding `G4NPU` from `ggml_backend_registry`, plus patched `ggml-g4npu` `ready()` and `allow_cpu()` to evaluate dynamically instead of caching `false` forever.
   - Added `<uses-native-library android:name="libedgetpu_litert.so" android:required="false" />` (`targetSdk 36`), bundled standalone ARM64 **`libg4_helper.so`** (`G4_HELPER_EXE` + `LD_LIBRARY_PATH=/system/lib64:/vendor/lib64`) so non-root Tachyon MoE spawns 6 helper clients cleanly instead of `execve("/proc/self/exe")`, enabled `G4NPU_EXPERTS=rot` + `G4NPU_MIN_FREE_MB=3500` (patching low-memory `GGML_ABORT` to a graceful fallback), and strengthened G4 kernel verification (`manifest.txt` downloaded last + `lfm2moe_d1.bin` & `fx_expert_m16.dgc0` checks).

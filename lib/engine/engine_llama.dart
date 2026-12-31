@@ -335,6 +335,14 @@ extension AIEngineLlama on AIEngine {
           );
         }
       }
+      // Flush Flutter image caches right before allocating native GGUF buffers
+      // to maximize free headroom on low-RAM devices (e.g. 6 GB phones).
+      try {
+        md.PaintingBinding.instance.imageCache.clear();
+        md.PaintingBinding.instance.imageCache.clearLiveImages();
+      } catch (e) {
+        debugPrint('[PAIOS] Pre-load image cache flush skipped: $e');
+      }
       final ok = await llamaService.loadModel(
         path,
         nCtx: llamaContextSize,

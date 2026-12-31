@@ -900,6 +900,8 @@ class PaiosLlamaPlugin :
             try {
                 val npuMode = resolveNpuMode(useNpu)
                 val targetKernelsDir = resolveKernelsDirForMode(npuMode)
+                // Reclaim unreachable ART heap objects before native GGUF allocation on low-RAM devices.
+                Runtime.getRuntime().gc()
                 val memBefore = readMemorySnapshot(appContext)
                 val json = PaiosLlamaRuntime.loadModelSync(
                     context = appContext,
