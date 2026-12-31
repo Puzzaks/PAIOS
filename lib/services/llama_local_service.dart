@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../parts/gemini.dart';
+import 'llama_ffi_bridge.dart';
 
 class LlamaDeviceInfo {
   final String abi;
@@ -660,8 +661,12 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<LlamaStorageBreakdown?> getStorageBreakdown() async {
-    if (!_isAndroidPlatform) return null;
+    if (!_supportsLocalLlama) return null;
     try {
+      if (_isWindowsPlatform) {
+        final raw = await LlamaFfiBridge.instance.getStorageBreakdown();
+        return LlamaStorageBreakdown.fromMap(raw);
+      }
       final raw = await _methodChannel
           .invokeMapMethod<dynamic, dynamic>('getStorageBreakdown');
       if (raw != null) {
@@ -740,6 +745,19 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  static bool get _isWindowsPlatform {
+    if (kIsWeb) return false;
+    try {
+      if (Platform.environment.containsKey('FLUTTER_TEST')) return false;
+      return Platform.isWindows;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool get _supportsLocalLlama =>
+      _isAndroidPlatform || _isWindowsPlatform;
+
   void _safeNotifyListeners() {
     if (!_disposed) {
       notifyListeners();
@@ -747,8 +765,18 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<bool> initBackend({bool enableG6Npu = false}) async {
-    if (!_isAndroidPlatform) return false;
+    if (!_supportsLocalLlama) return false;
     try {
+      if (_isWindowsPlatform) {
+        final res = await LlamaFfiBridge.instance.initBackend(
+          enableG6Npu: false,
+        );
+        final bool ok = res['ok'] == true;
+        final rawInfo = await LlamaFfiBridge.instance.getDeviceInfo();
+        _deviceInfo = LlamaDeviceInfo.fromMap(rawInfo);
+        _safeNotifyListeners();
+        return ok;
+      }
       final res = await _methodChannel.invokeMethod<dynamic>(
         'initBackend',
         <String, dynamic>{
@@ -774,7 +802,42 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<void> refreshStatus() async {
-    if (!_isAndroidPlatform) return;
+    if (!_supportsLocalLlama) return;
+    if (_isWindowsPlatform) {
+      try {
+        final rawInfo = await LlamaFfiBridge.instance.getDeviceInfo();
+        _deviceInfo = LlamaDeviceInfo.fromMap(rawInfo);
+      } catch (e) {
+        _lastError = e.toString();
+      }
+
+      if (_deviceInfo != null &&
+          _deviceInfo!.backends.isEmpty &&
+          !_isLoadingModel &&
+          !_backendInitializedOnce) {
+        _backendInitializedOnce = true;
+        try {
+          await initBackend(enableG6Npu: false);
+        } catch (e) {
+          debugPrint('[LlamaLocalService] Auto initBackend (Windows) failed: $e');
+        }
+      }
+
+      try {
+        final rawModels = await LlamaFfiBridge.instance.listLocalModels();
+        final parsed = rawModels
+            .map((m) => LocalGgufModel.fromMap(m))
+            .where((m) => m.path.isNotEmpty)
+            .toList(growable: false);
+        _localModels = groupLocalModels(parsed);
+      } catch (e) {
+        _lastError = e.toString();
+      }
+
+      _safeNotifyListeners();
+      return;
+    }
+
     try {
       final rawInfo =
           await _methodChannel.invokeMapMethod<dynamic, dynamic>('getDeviceInfo');
@@ -832,8 +895,8 @@ class LlamaLocalService extends ChangeNotifier {
     int gpuLayerPercent = 100,
     int nThreads = 0,
   }) async {
-    if (!_isAndroidPlatform) {
-      _lastError = 'Local GGUF inference is only available on Android.';
+    if (!_supportsLocalLlama) {
+      _lastError = 'Local GGUF inference is only available on Android and Windows.';
       _log('error', 'GGUF: Load failed: $_lastError');
       _safeNotifyListeners();
       return false;
@@ -864,19 +927,30 @@ class LlamaLocalService extends ChangeNotifier {
     );
     bool ok = false;
     try {
-      final res = await _methodChannel.invokeMethod<dynamic>(
-        'loadModel',
-        <String, dynamic>{
-          'modelPath': path,
-          'nCtx': nCtx,
-          'nThreads': effectiveThreads,
-          'nThreadsBatch': effectiveThreads,
-          'useNpu': effectiveUseNpu,
-          'useGpu': useGpu,
-          'kvCacheType': kvTypeInt,
-          'gpuLayerPercent': clampedGpuLayers,
-        },
-      );
+      final dynamic res = _isWindowsPlatform
+          ? await LlamaFfiBridge.instance.loadModel(
+              modelPath: path,
+              nCtx: nCtx,
+              nThreads: effectiveThreads,
+              nThreadsBatch: effectiveThreads,
+              useNpu: false,
+              useGpu: useGpu,
+              kvCacheType: kvTypeInt,
+              gpuLayerPercent: clampedGpuLayers,
+            )
+          : await _methodChannel.invokeMethod<dynamic>(
+              'loadModel',
+              <String, dynamic>{
+                'modelPath': path,
+                'nCtx': nCtx,
+                'nThreads': effectiveThreads,
+                'nThreadsBatch': effectiveThreads,
+                'useNpu': effectiveUseNpu,
+                'useGpu': useGpu,
+                'kvCacheType': kvTypeInt,
+                'gpuLayerPercent': clampedGpuLayers,
+              },
+            );
       if (res is bool) {
         ok = res;
       } else if (res is Map) {
@@ -925,9 +999,13 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<void> unloadModel() async {
-    if (!_isAndroidPlatform) return;
+    if (!_supportsLocalLlama) return;
     try {
-      await _methodChannel.invokeMethod<dynamic>('unloadModel');
+      if (_isWindowsPlatform) {
+        await LlamaFfiBridge.instance.unloadModel();
+      } else {
+        await _methodChannel.invokeMethod<dynamic>('unloadModel');
+      }
       _log('info', 'GGUF: Unloaded model');
     } on MissingPluginException {
       return;
@@ -941,7 +1019,11 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<void> cancelGeneration() async {
-    if (!_isAndroidPlatform) return;
+    if (!_supportsLocalLlama) return;
+    if (_isWindowsPlatform) {
+      LlamaFfiBridge.instance.cancelGeneration();
+      return;
+    }
     try {
       await _methodChannel.invokeMethod<dynamic>('cancel');
     } on MissingPluginException {
@@ -981,20 +1063,25 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<String> formatChat(List<Map<String, String>> messages) async {
-    if (!_isAndroidPlatform) {
+    if (!_supportsLocalLlama) {
       return _fallbackFormatChat(messages);
     }
     final roles = messages.map((m) => m['role'] ?? 'user').toList(growable: false);
     final contents =
         messages.map((m) => m['content'] ?? '').toList(growable: false);
     try {
-      final formatted = await _methodChannel.invokeMethod<String>(
-        'formatChat',
-        <String, dynamic>{
-          'roles': roles,
-          'contents': contents,
-        },
-      );
+      final String? formatted = _isWindowsPlatform
+          ? await LlamaFfiBridge.instance.formatChat(
+              roles: roles,
+              contents: contents,
+            )
+          : await _methodChannel.invokeMethod<String>(
+              'formatChat',
+              <String, dynamic>{
+                'roles': roles,
+                'contents': contents,
+              },
+            );
       if (formatted != null && formatted.isNotEmpty) {
         return formatted;
       }
@@ -1012,10 +1099,13 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<bool> saveSessionState(String chatId) async {
-    if (!_isAndroidPlatform || !isModelLoaded || chatId.trim().isEmpty) {
+    if (!_supportsLocalLlama || !isModelLoaded || chatId.trim().isEmpty) {
       return false;
     }
     try {
+      if (_isWindowsPlatform) {
+        return await LlamaFfiBridge.instance.saveSessionState(chatId.trim());
+      }
       final res = await _methodChannel.invokeMethod<dynamic>(
         'saveSessionState',
         <String, dynamic>{'chatId': chatId.trim()},
@@ -1032,10 +1122,13 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<bool> loadSessionState(String chatId) async {
-    if (!_isAndroidPlatform || !isModelLoaded || chatId.trim().isEmpty) {
+    if (!_supportsLocalLlama || !isModelLoaded || chatId.trim().isEmpty) {
       return false;
     }
     try {
+      if (_isWindowsPlatform) {
+        return await LlamaFfiBridge.instance.loadSessionState(chatId.trim());
+      }
       final res = await _methodChannel.invokeMethod<dynamic>(
         'loadSessionState',
         <String, dynamic>{'chatId': chatId.trim()},
@@ -1215,6 +1308,83 @@ class LlamaLocalService extends ChangeNotifier {
     return sanitizeModelOutput(stripped).trim();
   }
 
+  Stream<Map<String, dynamic>> _windowsGenerateRawEvents({
+    required String prompt,
+    required int maxTokens,
+    required double temperature,
+    required int topK,
+    required int nKeep,
+    required int seqId,
+    required String grammar,
+  }) async* {
+    yield const <String, dynamic>{'status': 'Loading'};
+    final stopwatch = Stopwatch()..start();
+    final sb = StringBuffer();
+    int streamedTokenCount = 0;
+
+    await for (final ev in LlamaFfiBridge.instance.generateStream(
+      prompt: prompt,
+      maxTokens: maxTokens,
+      temperature: temperature,
+      topK: topK,
+      nKeep: nKeep,
+      seqId: seqId,
+      grammar: grammar,
+    )) {
+      final type = ev['type']?.toString() ?? '';
+      if (type == 'prefill') {
+        yield <String, dynamic>{
+          'status': 'Loading',
+          'prefillProcessed': (ev['done'] as num?)?.toInt() ?? 0,
+          'prefillTotal': (ev['total'] as num?)?.toInt() ?? 0,
+        };
+      } else if (type == 'token') {
+        final piece = (ev['piece'] ?? '').toString();
+        final reportedCount = (ev['tokenCount'] as num?)?.toInt() ?? 0;
+        streamedTokenCount =
+            reportedCount > streamedTokenCount ? reportedCount : (streamedTokenCount + 1);
+        sb.write(piece);
+        final elapsedMs =
+            stopwatch.elapsedMilliseconds > 0 ? stopwatch.elapsedMilliseconds : 1;
+        yield <String, dynamic>{
+          'status': 'Streaming',
+          'response': <String, dynamic>{
+            'chunk': piece,
+            'text': sb.toString(),
+            'tokenCount': streamedTokenCount,
+            'generationTimeMs': elapsedMs,
+          },
+        };
+      } else if (type == 'done') {
+        final totalTokens = (ev['totalTokens'] as num?)?.toInt() ?? 0;
+        final finalTokenCount =
+            totalTokens > 0 ? totalTokens : streamedTokenCount;
+        final ttftMs = (ev['ttftMs'] as num?)?.toInt() ?? 0;
+        final decodeTps = (ev['decodeTps'] as num?)?.toDouble() ?? 0.0;
+        final finishReason = (ev['finishReason'] ?? '').toString().trim();
+        final elapsedMs =
+            stopwatch.elapsedMilliseconds > 0 ? stopwatch.elapsedMilliseconds : 1;
+        yield <String, dynamic>{
+          'status': 'Done',
+          'response': <String, dynamic>{
+            'text': sb.toString(),
+            'tokenCount': finalTokenCount,
+            'generationTimeMs': elapsedMs,
+            'ttftMs': ttftMs,
+            'tps': decodeTps,
+            'reason': finishReason.isNotEmpty ? finishReason : 'stop',
+          },
+        };
+      } else if (type == 'error') {
+        final msg = (ev['message'] ?? 'Unknown native error').toString();
+        yield <String, dynamic>{
+          'status': 'Error',
+          'error': msg,
+        };
+      }
+    }
+  }
+
   Stream<AiEvent> generateTextEvents({
     required String prompt,
     int maxTokens = 1024,
@@ -1226,8 +1396,8 @@ class LlamaLocalService extends ChangeNotifier {
     bool parseThinkingTags = true,
     bool startsInsideThink = false,
   }) async* {
-    if (!_isAndroidPlatform) {
-      const err = 'Local GGUF inference is only available on Android.';
+    if (!_supportsLocalLlama) {
+      const err = 'Local GGUF inference is only available on Android and Windows.';
       _log('error', 'GGUF: Generation error: $err');
       yield AiEvent(
         status: AiEventStatus.error,
@@ -1242,19 +1412,28 @@ class LlamaLocalService extends ChangeNotifier {
       _lastDoneGenTimeMs = null;
       _lastDoneTokenCount = null;
     }
-    final arguments = <String, dynamic>{
-      'prompt': prompt,
-      'maxTokens': maxTokens,
-      'temperature': temperature,
-      'topK': topK,
-      'nKeep': nKeep,
-      'seqId': seqId,
-      'grammar': grammar,
-    };
+    final Stream<dynamic> rawStream = _isWindowsPlatform
+        ? _windowsGenerateRawEvents(
+            prompt: prompt,
+            maxTokens: maxTokens,
+            temperature: temperature,
+            topK: topK,
+            nKeep: nKeep,
+            seqId: seqId,
+            grammar: grammar,
+          )
+        : _eventChannel.receiveBroadcastStream(<String, dynamic>{
+            'prompt': prompt,
+            'maxTokens': maxTokens,
+            'temperature': temperature,
+            'topK': topK,
+            'nKeep': nKeep,
+            'seqId': seqId,
+            'grammar': grammar,
+          });
     String lastEmittedText = '';
     try {
-      await for (final dynamic event
-          in _eventChannel.receiveBroadcastStream(arguments)) {
+      await for (final dynamic event in rawStream) {
         if (event is Map) {
           final aiEvent = AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
           if (event['status'] == 'Loading' && event['prefillTotal'] != null) {
@@ -1354,7 +1533,7 @@ class LlamaLocalService extends ChangeNotifier {
     int maxTokens = 256,
     double temperature = 0.3,
   }) async {
-    if (!_isAndroidPlatform || !isModelLoaded) return '';
+    if (!_supportsLocalLlama || !isModelLoaded) return '';
     final messages = <Map<String, String>>[
       if (instructions.trim().isNotEmpty)
         {'role': 'system', 'content': instructions},
@@ -2150,21 +2329,28 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<String?> importLocalGguf() async {
-    if (!_isAndroidPlatform) return null;
+    if (!_supportsLocalLlama) return null;
     _lastError = null;
     try {
-      final res = await _methodChannel.invokeMethod<dynamic>('pickGgufFile');
       String? path;
-      if (res is String && res.trim().isNotEmpty) {
-        path = res.trim();
-      } else if (res is Map) {
-        final p = res['path']?.toString().trim();
-        if (p != null && p.isNotEmpty) {
-          path = p;
+      if (_isWindowsPlatform) {
+        final picked = await LlamaFfiBridge.instance.pickGgufFile();
+        if (picked != null && picked.trim().isNotEmpty) {
+          path = picked.trim();
         }
-        final err = res['error']?.toString();
-        if (path == null && err != null && err.isNotEmpty) {
-          _lastError = err;
+      } else {
+        final res = await _methodChannel.invokeMethod<dynamic>('pickGgufFile');
+        if (res is String && res.trim().isNotEmpty) {
+          path = res.trim();
+        } else if (res is Map) {
+          final p = res['path']?.toString().trim();
+          if (p != null && p.isNotEmpty) {
+            path = p;
+          }
+          final err = res['error']?.toString();
+          if (path == null && err != null && err.isNotEmpty) {
+            _lastError = err;
+          }
         }
       }
       if (path != null) {
@@ -2197,7 +2383,7 @@ class LlamaLocalService extends ChangeNotifier {
   }
 
   Future<bool> deleteLocalModel(String path) async {
-    if (!_isAndroidPlatform) return false;
+    if (!_supportsLocalLlama) return false;
     final Set<String> pathsToDelete = <String>{path};
 
     // Include all known sibling shards from _localModels.
@@ -2259,11 +2445,14 @@ class LlamaLocalService extends ChangeNotifier {
     try {
       bool anyDeleted = false;
       for (final targetPath in pathsToDelete) {
-        final res = await _methodChannel.invokeMethod<dynamic>(
-          'deleteLocalModel',
-          <String, dynamic>{'path': targetPath},
-        );
-        if (res == true) {
+        final bool deleted = _isWindowsPlatform
+            ? await LlamaFfiBridge.instance.deleteLocalModel(targetPath)
+            : (await _methodChannel.invokeMethod<dynamic>(
+                  'deleteLocalModel',
+                  <String, dynamic>{'path': targetPath},
+                ) ==
+                true);
+        if (deleted) {
           anyDeleted = true;
         }
       }
