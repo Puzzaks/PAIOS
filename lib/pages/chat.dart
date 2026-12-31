@@ -8,6 +8,8 @@ import 'package:geminilocal/services/chat_bubble_service.dart';
 import 'package:geminilocal/services/cloud_handoff_service.dart';
 import 'package:geminilocal/services/web_image_picker.dart';
 import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:geminilocal/pages/widgets/mcp_mention_strip.dart';
+import 'package:geminilocal/pages/widgets/voice_status_pill.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'support/elements.dart';
 
@@ -162,163 +164,6 @@ class ChatPageState extends State<ChatPage> {
     }
   }
 
-  static final RegExp _mentionTokenPattern = RegExp(r'(?:^|\s)@([^\s@]*)$');
-
-  String _slugifyMentionToken(String raw) {
-    return raw
-        .trim()
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
-        .replaceAll(RegExp(r'^-+|-+$'), '');
-  }
-
-  void _insertMcpMention(
-    PaiosChatController engine, {
-    required int mentionStart,
-    required int cursor,
-    required ({String id, String name, String description}) server,
-  }) {
-    final String text = engine.prompt.text;
-    if (mentionStart < 0 || cursor < mentionStart || cursor > text.length) {
-      return;
-    }
-    final String trimmedName = server.name.trim();
-    final String mentionHandle =
-        trimmedName.isEmpty || RegExp(r'\s').hasMatch(trimmedName)
-            ? server.id
-            : trimmedName;
-    final String insertion = '@$mentionHandle ';
-    final String nextText = text.replaceRange(mentionStart, cursor, insertion);
-    final int nextCursor = mentionStart + insertion.length;
-    HapticFeedback.selectionClick();
-    engine.prompt.value = TextEditingValue(
-      text: nextText,
-      selection: TextSelection.collapsed(offset: nextCursor),
-    );
-    if (!_promptFocusNode.hasFocus) {
-      _promptFocusNode.requestFocus();
-    }
-  }
-
-  Widget _buildMcpMentionStrip(
-    BuildContext context,
-    PaiosChatController engine,
-    ColorScheme scheme,
-    TextTheme textTheme,
-    bool isCompactHeight,
-    bool aiCoreUnavailable,
-  ) {
-    if (aiCoreUnavailable ||
-        engine.isLoading ||
-        engine.isGenerating ||
-        engine.isContinuing) {
-      return const SizedBox.shrink();
-    }
-    final List<({String id, String name, String description})> targets =
-        engine.enabledMcpMentionTargets;
-    if (targets.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: engine.prompt,
-      builder: (context, value, _) {
-        final TextSelection selection = value.selection;
-        if (!selection.isValid || !selection.isCollapsed) {
-          return const SizedBox.shrink();
-        }
-        final int cursor = selection.baseOffset;
-        final String text = value.text;
-        if (cursor <= 0 || cursor > text.length) {
-          return const SizedBox.shrink();
-        }
-        final String prefix = text.substring(0, cursor);
-        final RegExpMatch? match = _mentionTokenPattern.firstMatch(prefix);
-        if (match == null) {
-          return const SizedBox.shrink();
-        }
-
-        final String query = match.group(1) ?? '';
-        final int mentionStart = cursor - query.length - 1;
-        if (mentionStart < 0 || text[mentionStart] != '@') {
-          return const SizedBox.shrink();
-        }
-
-        final String normalizedQuery = query.toLowerCase();
-        final String slugQuery = _slugifyMentionToken(query);
-        final List<({String id, String name, String description})> matches =
-            normalizedQuery.isEmpty
-                ? targets
-                : targets.where((server) {
-                    final String idLower = server.id.toLowerCase();
-                    final String nameLower = server.name.toLowerCase();
-                    final String nameSlug = _slugifyMentionToken(server.name);
-                    return idLower.contains(normalizedQuery) ||
-                        nameLower.contains(normalizedQuery) ||
-                        nameSlug.contains(normalizedQuery) ||
-                        (slugQuery.isNotEmpty && nameSlug.contains(slugQuery));
-                  }).toList(growable: false);
-
-        if (matches.isEmpty) {
-          return const SizedBox.shrink();
-        }
-
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            isCompactHeight ? 2 : 4,
-            16,
-            0,
-          ),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: SingleChildScrollView(
-              key: const ValueKey<String>('chat_mcp_mention_strip'),
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (int i = 0; i < matches.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 8),
-                    ActionChip(
-                      key: ValueKey<String>(
-                        'chat_mcp_mention_chip_${matches[i].id}',
-                      ),
-                      avatar: Icon(
-                        Icons.hub_outlined,
-                        size: 16,
-                        color: scheme.onSecondaryContainer,
-                      ),
-                      label: Text('@${matches[i].name}'),
-                      labelStyle: textTheme.labelMedium?.copyWith(
-                        color: scheme.onSecondaryContainer,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      tooltip: matches[i].description.trim().isNotEmpty
-                          ? matches[i].description
-                          : null,
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      backgroundColor:
-                          scheme.secondaryContainer.withValues(alpha: 0.65),
-                      side: BorderSide(color: scheme.outlineVariant),
-                      onPressed: () => _insertMcpMention(
-                        engine,
-                        mentionStart: mentionStart,
-                        cursor: cursor,
-                        server: matches[i],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   ({int processed, int total})? _activeLlamaPrefill(
     PaiosChatController engine,
   ) {
@@ -383,141 +228,6 @@ class ChatPageState extends State<ChatPage> {
               ? (totalTokens / (totalMs / 1000)).toStringAsFixed(2)
               : "0",
         );
-  }
-
-  Widget _buildVoiceStatusPill(
-    BuildContext context,
-    PaiosChatController engine,
-    ColorScheme scheme,
-    TextTheme textTheme,
-    bool isCompactHeight,
-  ) {
-    if (!engine.isSpeechAvailable ||
-        (!engine.isVoiceListening && !engine.isVoiceSpeaking)) {
-      return const SizedBox.shrink();
-    }
-
-    final bool listening = engine.isVoiceListening;
-    final double normalizedRms =
-        ((engine.voiceRmsDb + 2.0) / 12.0).clamp(0.18, 1.0);
-    const List<double> barScales = <double>[0.45, 0.8, 1.0, 0.72, 0.5];
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        isCompactHeight ? 16 : 20,
-        isCompactHeight ? 4 : 8,
-        isCompactHeight ? 16 : 20,
-        0,
-      ),
-      child: Material(
-        key: ValueKey<String>(
-          listening ? 'voice_listening_pill' : 'voice_speaking_pill',
-        ),
-        color: listening
-            ? scheme.primaryContainer
-            : scheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          child: Row(
-            children: [
-              if (listening) ...[
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    for (final scale in barScales)
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 90),
-                        margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                        width: 3,
-                        height: (6 + (16 * normalizedRms * scale))
-                            .clamp(6.0, 22.0),
-                        decoration: BoxDecoration(
-                          color: scheme.onPrimaryContainer,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    engine.dict.value('voice_listening'),
-                    style: textTheme.labelLarge?.copyWith(
-                      color: scheme.onPrimaryContainer,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey<String>('voice_cancel_btn'),
-                  icon: Icon(
-                    Icons.close_rounded,
-                    size: 20,
-                    color: scheme.onPrimaryContainer,
-                  ),
-                  tooltip: MaterialLocalizations.of(context).cancelButtonLabel,
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    engine.cancelVoiceInput();
-                  },
-                ),
-                IconButton(
-                  key: const ValueKey<String>('voice_stop_listening_btn'),
-                  icon: Icon(
-                    Icons.stop_circle_rounded,
-                    size: 22,
-                    color: scheme.onPrimaryContainer,
-                  ),
-                  tooltip: engine.dict.value('voice_input'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    engine.stopVoiceInput();
-                  },
-                ),
-              ] else ...[
-                Icon(
-                  Icons.volume_up_rounded,
-                  size: 20,
-                  color: scheme.onSecondaryContainer,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    engine.dict.value('voice_speaking'),
-                    style: textTheme.labelLarge?.copyWith(
-                      color: scheme.onSecondaryContainer,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                TextButton.icon(
-                  key: const ValueKey<String>('voice_stop_speaking_pill_btn'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: scheme.onSecondaryContainer,
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: const Icon(Icons.stop_circle_rounded, size: 18),
-                  label: Text(engine.dict.value('voice_stop_speaking')),
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    engine.stopSpeaking();
-                  },
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   Widget? _buildAppBarLeading(
@@ -1378,20 +1088,15 @@ class ChatPageState extends State<ChatPage> {
                                   ),
                                 ),
                               ),
-                            _buildVoiceStatusPill(
-                              context,
-                              engine,
-                              scheme,
-                              textTheme,
-                              isCompactHeight,
+                            VoiceStatusPill(
+                              engine: engine,
+                              isCompactHeight: isCompactHeight,
                             ),
-                            _buildMcpMentionStrip(
-                              context,
-                              engine,
-                              scheme,
-                              textTheme,
-                              isCompactHeight,
-                              aiCoreUnavailable,
+                            McpMentionStrip(
+                              engine: engine,
+                              promptFocusNode: _promptFocusNode,
+                              isCompactHeight: isCompactHeight,
+                              aiCoreUnavailable: aiCoreUnavailable,
                             ),
                             Padding(
                               padding: isCompactHeight

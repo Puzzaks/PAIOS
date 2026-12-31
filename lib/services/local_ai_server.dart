@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:geminilocal/engine.dart';
 import 'package:geminilocal/services/llama_local_service.dart';
+import 'package:geminilocal/utils/think_tag_parser.dart';
 
 part 'local_ai_eval_trace.dart';
 part 'local_ai_openai_codec.dart';

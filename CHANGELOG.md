@@ -1,3 +1,8 @@
+## Update 1.12.0 ([1.12.0] - 2026-12-31) — In Development
+#### Architecture & Maintainability
+- **Modularized Core Codebase (`#95`)**: Decomposed `lib/engine.dart` (`11,338 → 1,145` lines, `-89.9%`) into 10 domain `part` files under `lib/engine/`, split `extensions.dart`, `elements.dart`, `local_ai_server.dart`, and `chat.dart` composer widgets, unified 5 duplicated think-tag/control-token parsers into `lib/utils/think_tag_parser.dart` with unit tests, deduplicated `chats.dart` model selector chips, and upgraded 24 silent `catch (_) {}` blocks with diagnostic logging.
+- **Live SWR Feeds, Credits & Dependencies**: Added GitHub-hosted SWR feed schemas (`assets/data/news.json` for `#151`, `assets/data/mcp_directory.json` for `#121`), added `llama.cpp`, `pixel-tensor-npu`, and `Tensor_G6-NPU-kernels` to in-app Resources & `README.md`, fixed `cancelGeneration()` during active tool execution, and merged Dependabot updates (Gradle 9.9.4, Firebase BOM 35.3.0, Play Services Tasks 18.4.1, GitHub Actions v7).
+
 ## Update 1.11.100 ([1.11.100] - 2026-12-30) — Public Release (Standalone Upgrade from v1.10)
 #### Major New Features
 - **Local GGUF Engine (`llama.cpp`) & Universal Android Support**: Run open-weight GGUF models (Llama 3.2, Gemma 3/4, Qwen 2.5/3, RWKV-7, LFM2.5, etc.) 100% offline directly on-device alongside Google AICore (Gemini Nano v3/v4) — unlocking PAIOS even on devices without Google AICore.

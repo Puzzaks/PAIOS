@@ -1,0 +1,400 @@
+part of '../engine.dart';
+
+extension AIEngineLlama on AIEngine {
+  // Local llama.cpp / GGUF inference backend controls (AICore remains default)
+  String get inferenceBackend => config.inferenceBackend;
+  bool get isLlamaBackend => config.inferenceBackend == 'llama_cpp';
+  String get llamaModelPath => config.llamaModelPath;
+  bool get llamaUseNpu => config.llamaUseNpu;
+  bool get llamaUseGpu => config.llamaUseGpu;
+  int get llamaContextSize => config.llamaContextSize;
+  String get llamaKvCacheType => config.llamaKvCacheType;
+  int get llamaGpuLayerPercent => config.llamaGpuLayerPercent;
+  int get llamaThreads => config.llamaThreads;
+
+  Future<void> _exitDemoModeForLocalGguf() async {
+    if (!_demoModeEnabled) return;
+    _demoModeEnabled = false;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put('demo_mode_enabled', false);
+    }
+    if (modelInfo['isDemoMode'] == true) {
+      modelInfo = {};
+    }
+    notifyRemoteConfigChanged('model');
+  }
+
+  Future<void> setInferenceBackend(String backend) async {
+    final normalized = AppConfig.normalizeInferenceBackend(backend);
+    config.inferenceBackend = normalized;
+    await config.saveLlamaConfig();
+    if (normalized == 'llama_cpp') {
+      pendingImageBytes = null;
+      pendingImageName = null;
+      await _exitDemoModeForLocalGguf();
+      _isInitialAiCoreProbing = false;
+      await llamaService.refreshStatus();
+      if (llamaModelPath.isNotEmpty && !llamaService.isModelLoaded) {
+        await llamaService.loadModel(
+          llamaModelPath,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+      if (llamaService.isModelLoaded) {
+        isAvailable = true;
+        isInitialized = true;
+        isError = false;
+      }
+    } else {
+      if (llamaService.isModelLoaded) {
+        await llamaService.unloadModel();
+      }
+    }
+    notifyRemoteConfigChanged('model');
+    _notify();
+  }
+
+  Future<void> setLlamaUseNpu(bool value) async {
+    config.llamaUseNpu = value;
+    if (value) {
+      config.llamaUseGpu = false;
+    }
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: value,
+          useGpu: llamaUseGpu && !value,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<void> setLlamaUseGpu(bool value) async {
+    config.llamaUseGpu = value;
+    if (value) {
+      config.llamaUseNpu = false;
+    }
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: value && !llamaUseNpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<void> setLlamaKvCacheType(String value) async {
+    config.llamaKvCacheType = AppConfig.normalizeLlamaKvCacheType(value);
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
+          kvCacheType: config.llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<void> setLlamaGpuLayerPercent(int value) async {
+    config.llamaGpuLayerPercent = value.clamp(0, 100);
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: config.llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<void> setLlamaThreads(int value) async {
+    config.llamaThreads = value < 0 ? 0 : value;
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: config.llamaThreads,
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<void> setLlamaContextSize(int nCtx) async {
+    config.llamaContextSize = nCtx.clamp(512, 65536);
+    await config.saveLlamaConfig();
+    if (llamaService.isModelLoaded) {
+      final path = llamaService.loadedModelPath ?? llamaModelPath;
+      if (path.isNotEmpty) {
+        await llamaService.loadModel(
+          path,
+          nCtx: config.llamaContextSize,
+          useNpu: llamaUseNpu,
+          useGpu: llamaUseGpu && !llamaUseNpu,
+          kvCacheType: llamaKvCacheType,
+          gpuLayerPercent: llamaGpuLayerPercent,
+          nThreads: llamaThreads,
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<bool> loadLlamaModel(String path) async {
+    if (_isTurnBusy || isGenerating) {
+      await cancelGeneration();
+    }
+    isSwitchingModelConfig = true;
+    isError = false;
+    _notify();
+    try {
+      final ok = await llamaService.loadModel(
+        path,
+        nCtx: llamaContextSize,
+        useNpu: llamaUseNpu,
+        useGpu: llamaUseGpu && !llamaUseNpu,
+        kvCacheType: llamaKvCacheType,
+        gpuLayerPercent: llamaGpuLayerPercent,
+        nThreads: llamaThreads,
+      );
+      if (ok) {
+        config.llamaModelPath = path;
+        config.inferenceBackend = 'llama_cpp';
+        pendingImageBytes = null;
+        pendingImageName = null;
+        await config.saveLlamaConfig();
+        await _exitDemoModeForLocalGguf();
+        _isInitialAiCoreProbing = false;
+        isAvailable = true;
+        isInitialized = true;
+        isError = false;
+        status = "";
+        notifyRemoteConfigChanged('model');
+      }
+      return ok;
+    } finally {
+      isSwitchingModelConfig = false;
+      if (!_disposed) {
+        _notify();
+      }
+    }
+  }
+
+  Future<void> unloadLlamaModel() async {
+    await llamaService.unloadModel();
+    _notify();
+  }
+
+  List<Map<String, String>> _buildLlamaChatHistory({int? maxTurns}) {
+    if (ignoreContext || chatData.context.isEmpty) {
+      return const <Map<String, String>>[];
+    }
+    final int effectiveMaxTurns = maxTurns ??
+        (llamaContextSize >= 16384 ? 48 : (llamaContextSize >= 8192 ? 24 : 12));
+    final int maxMessages = effectiveMaxTurns * 2;
+    final int startIdx = chatData.context.length > maxMessages
+        ? chatData.context.length - maxMessages
+        : 0;
+    final history = <Map<String, String>>[];
+    for (int i = startIdx; i < chatData.context.length; i++) {
+      final entry = chatData.context[i];
+      if (entry is! Map) continue;
+      final content = (entry['message'] ?? '').toString().trim();
+      if (content.isEmpty) continue;
+      final rawUser = (entry['user'] ?? '').toString().trim().toLowerCase();
+      if (rawUser == 'system' && content.startsWith('[TOOL RESULT:')) {
+        if (_isSynthesizing && i == chatData.context.length - 1) {
+          continue;
+        }
+        final capped = content.length > 1600
+            ? Prompt.boundHeadAtBoundary(content, 1600, appendEllipsis: true)
+            : content;
+        history.add({'role': 'assistant', 'content': capped});
+        continue;
+      }
+      final role = rawUser == 'user' ? 'user' : 'assistant';
+      history.add({'role': role, 'content': content});
+    }
+    return history;
+  }
+
+  Stream<AiEvent> _streamActiveBackend({
+    required String prompt,
+    required GenerationConfig config,
+    required bool stream,
+    Uint8List? imageBytes,
+    String? imagePath,
+    String? imageBase64,
+    bool downsample = true,
+    String? systemInstructions,
+    List<Map<String, String>>? chatHistory,
+  }) {
+    if (!isLlamaBackend) {
+      return gemini.generateTextEvents(
+        prompt: prompt,
+        config: config,
+        stream: stream,
+        imageBytes: imageBytes,
+        imagePath: imagePath,
+        imageBase64: imageBase64,
+        downsample: downsample,
+      );
+    }
+    return _streamLlamaBackend(
+      prompt: prompt,
+      config: config,
+      systemInstructions: systemInstructions,
+      chatHistory: chatHistory,
+    );
+  }
+
+  Stream<AiEvent> _streamLlamaBackend({
+    required String prompt,
+    required GenerationConfig config,
+    String? systemInstructions,
+    List<Map<String, String>>? chatHistory,
+  }) async* {
+    if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
+      await llamaService.loadModel(
+        llamaModelPath,
+        nCtx: llamaContextSize,
+        useNpu: llamaUseNpu,
+        useGpu: llamaUseGpu && !llamaUseNpu,
+        kvCacheType: llamaKvCacheType,
+        gpuLayerPercent: llamaGpuLayerPercent,
+        nThreads: llamaThreads,
+      );
+    }
+    if (!llamaService.isModelLoaded) {
+      yield AiEvent(
+        status: AiEventStatus.error,
+        error: llamaService.lastError ??
+            _dictValueOrFallback('gguf_no_model_loaded', 'No GGUF model loaded.'),
+      );
+      return;
+    }
+
+    final effectiveSystem =
+        (systemInstructions ?? _lastLlamaSystemInstructions).trim();
+    final history = chatHistory ?? _buildLlamaChatHistory();
+    final messages = <Map<String, String>>[
+      if (effectiveSystem.isNotEmpty)
+        {'role': 'system', 'content': effectiveSystem},
+      ...history,
+      {'role': 'user', 'content': prompt},
+    ];
+    String formattedPrompt = await llamaService.formatChat(messages);
+    final bool supportsThink = llamaService.supportsThinking;
+    final bool shouldThink = supportsThink && config.enableThinking;
+    final String trimmedFormattedPrompt = formattedPrompt.trimRight();
+    final bool promptEndsWithStandardThink =
+        trimmedFormattedPrompt.endsWith('<think>');
+    final bool promptEndsWithGemmaChannelThought =
+        trimmedFormattedPrompt.endsWith('<|channel>thought');
+    final bool promptEndsWithThink =
+        promptEndsWithStandardThink || promptEndsWithGemmaChannelThought;
+    if (supportsThink && !shouldThink) {
+      if (promptEndsWithGemmaChannelThought) {
+        formattedPrompt = '$formattedPrompt<channel|>\n';
+      } else if (promptEndsWithStandardThink) {
+        formattedPrompt = '$formattedPrompt</think>\n';
+      } else {
+        formattedPrompt = '$formattedPrompt<think>\n</think>\n';
+      }
+    }
+    final int contextDefaultMaxTok = (llamaContextSize ~/ 2).clamp(1024, 4096);
+    final int maxTok = config.maxTokens ??
+        (tokens > contextDefaultMaxTok ? tokens : contextDefaultMaxTok);
+    final double temp = config.temperature ?? temperature;
+    final int maxKeep = llamaContextSize ~/ 3;
+    final int nKeep = effectiveSystem.isNotEmpty
+        ? (effectiveSystem.length / 4)
+            .round()
+            .clamp(64, maxKeep < 64 ? 64 : maxKeep)
+        : 0;
+    yield* llamaService.generateTextEvents(
+      prompt: formattedPrompt,
+      maxTokens: maxTok,
+      temperature: temp,
+      nKeep: nKeep,
+      seqId: 0,
+      parseThinkingTags: true,
+      startsInsideThink: shouldThink && promptEndsWithThink,
+    );
+  }
+
+  Future<String> _generateInternalInferenceActive({
+    required String prompt,
+    String? instructions,
+    Uint8List? imageBytes,
+    int maxTokens = 192,
+    double temperature = 0.2,
+  }) async {
+    if (isLlamaBackend) {
+      if (!llamaService.isModelLoaded ||
+          (imageBytes != null && imageBytes.isNotEmpty)) {
+        return '';
+      }
+      return llamaService.generateInternalInference(
+        instructions: instructions ?? '',
+        prompt: prompt,
+        maxTokens: maxTokens,
+        temperature: temperature,
+      );
+    }
+    return gemini.generateInternalInference(
+      prompt: prompt,
+      instructions: instructions,
+      imageBytes: imageBytes,
+      maxTokens: maxTokens,
+      temperature: temperature,
+    );
+  }
+
+}

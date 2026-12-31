@@ -241,149 +241,18 @@ bool _looksLikeInternalToolJson(String text) {
       t.contains('"tool_calls"');
 }
 
-const List<String> _leakedControlTokens = <String>[
-  '<untrusted tool output>',
-  '</untrusted tool output>',
-  '<|im_end|>',
-  '<end_of_turn>',
-  '<|eot_id|>',
-  '<channel|>',
-  '<|channel>',
-];
-
 /// Splits `<think>...</think>`, `<thought>...</thought>`, and Gemma 4
 /// `<|channel>thought...<channel|>` blocks out of cumulative model output
 /// while stripping leaked wrapper/control tokens. When [isFinal] is false
 /// (streaming), partial opening/closing/control tag prefixes at the tail
 /// (e.g. `<`, `<th`, `</thi`, `<|channel`, `<channel|`, `<|im_`) are held
 /// back so raw tags never flash to clients.
+///
+/// Delegates to [splitThinkTags] in `package:geminilocal/utils/think_tag_parser.dart`.
 ({String content, String reasoning}) _splitThinkTags(
   String fullText, {
   required bool isFinal,
 }) {
-  if (fullText.isEmpty) {
-    return (content: '', reasoning: '');
-  }
-  final contentBuf = StringBuffer();
-  final reasoningBuf = StringBuffer();
-  bool inThink = false;
-  bool sawThinkTag = false;
-  int i = 0;
-
-  while (i < fullText.length) {
-    final lt = fullText.indexOf('<', i);
-    if (lt == -1) {
-      if (inThink) {
-        reasoningBuf.write(fullText.substring(i));
-      } else {
-        contentBuf.write(fullText.substring(i));
-      }
-      break;
-    }
-
-    if (lt > i) {
-      if (inThink) {
-        reasoningBuf.write(fullText.substring(i, lt));
-      } else {
-        contentBuf.write(fullText.substring(i, lt));
-      }
-    }
-
-    final remLower = fullText.substring(lt).toLowerCase();
-    if (!inThink) {
-      if (remLower.startsWith('<think>')) {
-        inThink = true;
-        sawThinkTag = true;
-        i = lt + 7;
-        continue;
-      }
-      if (remLower.startsWith('<thought>')) {
-        inThink = true;
-        sawThinkTag = true;
-        i = lt + 9;
-        continue;
-      }
-      if (remLower.startsWith('<|channel>thought')) {
-        inThink = true;
-        sawThinkTag = true;
-        i = lt + 17;
-        continue;
-      }
-      if (!isFinal &&
-          ('<think>'.startsWith(remLower) ||
-              '<thought>'.startsWith(remLower) ||
-              '<|channel>thought'.startsWith(remLower))) {
-        break;
-      }
-      int matchedControlLen = 0;
-      bool holdBackControl = false;
-      for (final token in _leakedControlTokens) {
-        if (remLower.startsWith(token)) {
-          matchedControlLen = token.length;
-          break;
-        }
-        if (!isFinal && token.startsWith(remLower)) {
-          holdBackControl = true;
-        }
-      }
-      if (matchedControlLen > 0) {
-        i = lt + matchedControlLen;
-        continue;
-      }
-      if (holdBackControl) {
-        break;
-      }
-      contentBuf.write('<');
-      i = lt + 1;
-    } else {
-      if (remLower.startsWith('</think>')) {
-        inThink = false;
-        i = lt + 8;
-        continue;
-      }
-      if (remLower.startsWith('</thought>')) {
-        inThink = false;
-        i = lt + 10;
-        continue;
-      }
-      if (remLower.startsWith('<channel|>')) {
-        inThink = false;
-        i = lt + 10;
-        continue;
-      }
-      if (!isFinal &&
-          ('</think>'.startsWith(remLower) ||
-              '</thought>'.startsWith(remLower) ||
-              '<channel|>'.startsWith(remLower))) {
-        break;
-      }
-      int matchedControlLen = 0;
-      bool holdBackControl = false;
-      for (final token in _leakedControlTokens) {
-        if (remLower.startsWith(token)) {
-          matchedControlLen = token.length;
-          break;
-        }
-        if (!isFinal && token.startsWith(remLower)) {
-          holdBackControl = true;
-        }
-      }
-      if (matchedControlLen > 0) {
-        i = lt + matchedControlLen;
-        continue;
-      }
-      if (holdBackControl) {
-        break;
-      }
-      reasoningBuf.write('<');
-      i = lt + 1;
-    }
-  }
-
-  final rawContent = contentBuf.toString();
-  final rawReasoning = reasoningBuf.toString();
-  return (
-    content: sawThinkTag ? rawContent.trimLeft() : rawContent,
-    reasoning: rawReasoning.trimLeft(),
-  );
+  final parsed = splitThinkTags(fullText, isFinal: isFinal);
+  return (content: parsed.answer, reasoning: parsed.thought);
 }

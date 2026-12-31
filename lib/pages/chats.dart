@@ -73,6 +73,81 @@ class ChatsPageState extends State<ChatsPage> {
     return engine.dict.value("loading");
   }
 
+  Widget _buildModelSelectorChip(
+    PaiosChatController engine,
+    ColorScheme scheme, {
+    required VoidCallback? onPressed,
+  }) {
+    final bool isDemoBadgeActive = _isDemoBadgeActive(engine);
+    return ActionChip(
+      tooltip: engine.dict.value("model_selector_title"),
+      onPressed: onPressed,
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  if (isDemoBadgeActive)
+                    WidgetSpan(
+                      alignment: PlaceholderAlignment.middle,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Icon(
+                          Icons.science_rounded,
+                          size: 14,
+                          color: scheme.onTertiaryContainer,
+                        ),
+                      ),
+                    ),
+                  TextSpan(
+                    text: _modelVersionChipLabel(engine),
+                  ),
+                ],
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: isDemoBadgeActive
+                  ? TextStyle(
+                      color: scheme.onTertiaryContainer,
+                      fontWeight: FontWeight.w600,
+                    )
+                  : null,
+            ),
+          ),
+          const SizedBox(width: 2),
+          if (engine.isSwitchingModelConfig)
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+              ),
+            )
+          else
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 16,
+              color: isDemoBadgeActive ? scheme.onTertiaryContainer : null,
+            ),
+        ],
+      ),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 5),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      backgroundColor: isDemoBadgeActive
+          ? scheme.tertiaryContainer
+          : scheme.surfaceContainerHigh,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Colors.transparent),
+      ),
+    );
+  }
+
   Future<void> _openRemoteModelSelectorModal(
     BuildContext context,
     RemotePaiosController remote,
@@ -805,169 +880,26 @@ class ChatsPageState extends State<ChatsPage> {
                 Flexible(
                   child: Padding(
                     padding: const EdgeInsets.only(left: 10),
-                    child: supportsNativeSettingsPages
-                        ? ActionChip(
-                            tooltip: engine.dict.value("model_selector_title"),
-                            onPressed: engine.isSwitchingModelConfig
-                                ? null
-                                : () {
-                                    openModelSelectorModal(context, engine);
-                                  },
-                            label: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text.rich(
-                                    TextSpan(
-                                      children: [
-                                        if (_isDemoBadgeActive(engine))
-                                          WidgetSpan(
-                                            alignment:
-                                                PlaceholderAlignment.middle,
-                                            child: Padding(
-                                              padding: const EdgeInsets.only(
-                                                  right: 4),
-                                              child: Icon(
-                                                Icons.science_rounded,
-                                                size: 14,
-                                                color:
-                                                    scheme.onTertiaryContainer,
-                                              ),
-                                            ),
-                                          ),
-                                        TextSpan(
-                                          text: _modelVersionChipLabel(engine),
-                                        ),
-                                      ],
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: _isDemoBadgeActive(engine)
-                                        ? TextStyle(
-                                            color: scheme.onTertiaryContainer,
-                                            fontWeight: FontWeight.w600,
-                                          )
-                                        : null,
-                                  ),
-                                ),
-                                const SizedBox(width: 2),
-                                if (engine.isSwitchingModelConfig)
-                                  const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                else
-                                  Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    size: 16,
-                                    color: _isDemoBadgeActive(engine)
-                                        ? scheme.onTertiaryContainer
-                                        : null,
-                                  ),
-                              ],
-                            ),
-                            labelPadding:
-                                const EdgeInsets.symmetric(horizontal: 5),
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            backgroundColor: _isDemoBadgeActive(engine)
-                                ? scheme.tertiaryContainer
-                                : scheme.surfaceContainerHigh,
-                            surfaceTintColor: Colors.transparent,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
-                              side: const BorderSide(color: Colors.transparent),
-                            ),
-                          )
-                        : ActionChip(
-                            tooltip: engine.dict.value("model_selector_title"),
-                            onPressed: (engine is RemotePaiosController &&
-                                    !engine.isSwitchingModelConfig &&
-                                    !engine.isRemoteDisconnected)
-                                ? () {
-                                    _openRemoteModelSelectorModal(
-                                      context,
-                                      engine,
-                                    );
-                                  }
-                                : null,
-                            label: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text.rich(
-                                    TextSpan(
-                                      children: [
-                                        if (_isDemoBadgeActive(engine))
-                                          WidgetSpan(
-                                            alignment:
-                                                PlaceholderAlignment.middle,
-                                            child: Padding(
-                                              padding: const EdgeInsets.only(
-                                                right: 4,
-                                              ),
-                                              child: Icon(
-                                                Icons.science_rounded,
-                                                size: 14,
-                                                color:
-                                                    scheme.onTertiaryContainer,
-                                              ),
-                                            ),
-                                          ),
-                                        TextSpan(
-                                          text: _modelVersionChipLabel(engine),
-                                        ),
-                                      ],
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: _isDemoBadgeActive(engine)
-                                        ? TextStyle(
-                                            color: scheme.onTertiaryContainer,
-                                            fontWeight: FontWeight.w600,
-                                          )
-                                        : null,
-                                  ),
-                                ),
-                                const SizedBox(width: 2),
-                                if (engine.isSwitchingModelConfig)
-                                  const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                else
-                                  Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    size: 16,
-                                    color: _isDemoBadgeActive(engine)
-                                        ? scheme.onTertiaryContainer
-                                        : null,
-                                  ),
-                              ],
-                            ),
-                            labelPadding:
-                                const EdgeInsets.symmetric(horizontal: 5),
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            backgroundColor: _isDemoBadgeActive(engine)
-                                ? scheme.tertiaryContainer
-                                : scheme.surfaceContainerHigh,
-                            surfaceTintColor: Colors.transparent,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
-                              side: const BorderSide(color: Colors.transparent),
-                            ),
-                          ),
+                    child: _buildModelSelectorChip(
+                      engine,
+                      scheme,
+                      onPressed: supportsNativeSettingsPages
+                          ? (engine.isSwitchingModelConfig
+                              ? null
+                              : () {
+                                  openModelSelectorModal(context, engine);
+                                })
+                          : ((engine is RemotePaiosController &&
+                                  !engine.isSwitchingModelConfig &&
+                                  !engine.isRemoteDisconnected)
+                              ? () {
+                                  _openRemoteModelSelectorModal(
+                                    context,
+                                    engine,
+                                  );
+                                }
+                              : null),
+                    ),
                   ),
                 ),
               ],

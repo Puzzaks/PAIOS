@@ -64,7 +64,9 @@ class ChatRepository {
           return File(box.path!).parent.path;
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ChatRepository] Failed to resolve Hive storage dir: $e');
+    }
     return Directory.systemTemp.path;
   }
 
@@ -116,7 +118,11 @@ class ChatRepository {
             if (decoded is List) {
               allMessages.addAll(decoded);
             }
-          } catch (_) {}
+          } catch (e) {
+            debugPrint(
+              '[ChatRepository] Failed to decode chat history for image purge ($chatID): $e',
+            );
+          }
         } else if (rawHistory is List) {
           allMessages.addAll(rawHistory);
         }
@@ -540,7 +546,11 @@ class ChatRepository {
             await _persistChatsMap();
             notifyEngine();
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint(
+            '[ChatRepository] Background title generation failed for $chatID: $e',
+          );
+        }
       }());
     }
 
@@ -604,7 +614,11 @@ class ChatRepository {
             await _persistChatsMap();
             updated = true;
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint(
+            '[ChatRepository] Failed to update image description in history ($chatId): $e',
+          );
+        }
       } else if (rawHistory is List && applyToList(rawHistory)) {
         await _persistChatsMap();
         updated = true;
@@ -670,7 +684,9 @@ class ChatRepository {
           }
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // Best-effort cleanup of uncommitted turn image/directory.
+    }
   }
 
   /// Scans `<appDataDir>/chat_images/chat_<id>` post-boot and removes folders
@@ -702,8 +718,12 @@ class ChatRepository {
         if (chatId.isEmpty || activeIds.contains(chatId)) continue;
         try {
           await entity.delete(recursive: true);
-        } catch (_) {}
+        } catch (_) {
+          // Best-effort cleanup of orphaned chat image directory.
+        }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ChatRepository] Failed to scan orphaned chat images: $e');
+    }
   }
 }

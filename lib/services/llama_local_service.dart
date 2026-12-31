@@ -753,7 +753,9 @@ class LlamaLocalService extends ChangeNotifier {
       _backendInitializedOnce = true;
       try {
         await initBackend(enableG6Npu: false);
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('[LlamaLocalService] Auto initBackend failed: $e');
+      }
     }
 
     try {
@@ -902,7 +904,9 @@ class LlamaLocalService extends ChangeNotifier {
       return;
     } on UnsupportedError {
       return;
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[LlamaLocalService] cancelGeneration failed: $e');
+    }
   }
 
   Future<void> setServerKeepAlive(bool enabled) async {
@@ -916,7 +920,9 @@ class LlamaLocalService extends ChangeNotifier {
       return;
     } on UnsupportedError {
       return;
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[LlamaLocalService] setServerKeepAlive failed: $e');
+    }
   }
 
   static String _fallbackFormatChat(List<Map<String, String>> messages) {
@@ -952,8 +958,11 @@ class LlamaLocalService extends ChangeNotifier {
       // Fallback below.
     } on UnsupportedError {
       // Fallback below.
-    } catch (_) {
+    } catch (e) {
       // Fallback below.
+      debugPrint(
+        '[LlamaLocalService] formatChat native call failed, using fallback: $e',
+      );
     }
     return _fallbackFormatChat(messages);
   }
@@ -1832,12 +1841,16 @@ class LlamaLocalService extends ChangeNotifier {
     } catch (e) {
       try {
         await sink?.close();
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort cleanup of download sink.
+      }
       try {
         if (partFile != null && await partFile.exists()) {
           await partFile.delete();
         }
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort cleanup of partial download file.
+      }
       if (_downloadCancelled) {
         _log('warning', 'GGUF: Download cancelled ($name)');
       } else {
@@ -1848,7 +1861,9 @@ class LlamaLocalService extends ChangeNotifier {
     } finally {
       try {
         client?.close();
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort cleanup of HTTP client.
+      }
       if (client != null && identical(_activeHttpClient, client)) {
         _activeHttpClient = null;
       }
@@ -2028,7 +2043,9 @@ class LlamaLocalService extends ChangeNotifier {
       }
       try {
         await sub.cancel();
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort cleanup of native download stream subscription.
+      }
       if (identical(_nativeDownloadCompleter, completer)) {
         _nativeDownloadCompleter = null;
       }
@@ -2060,7 +2077,9 @@ class LlamaLocalService extends ChangeNotifier {
     _activeHttpClient = null;
     try {
       client?.close();
-    } catch (_) {}
+    } catch (_) {
+      // Best-effort cleanup of HTTP client on cancel.
+    }
     final part = _activePartFile;
     _activePartFile = null;
     if (part != null) {
@@ -2069,7 +2088,9 @@ class LlamaLocalService extends ChangeNotifier {
           if (await part.exists()) {
             await part.delete();
           }
-        } catch (_) {}
+        } catch (_) {
+          // Best-effort cleanup of partial download file on cancel.
+        }
       }());
     }
     _isDownloading = false;
@@ -2371,7 +2392,9 @@ class LlamaLocalService extends ChangeNotifier {
     } finally {
       try {
         client.close();
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort cleanup of HTTP client.
+      }
       if (identical(_activeHttpClient, client)) {
         _activeHttpClient = null;
       }

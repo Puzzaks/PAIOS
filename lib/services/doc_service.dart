@@ -161,7 +161,8 @@ class DocService with ChangeNotifier {
         await cacheDir.create(recursive: true);
       }
       return cacheDir;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[DocService] Failed to resolve cache directory: $e');
       return null;
     }
   }
@@ -231,8 +232,9 @@ class DocService with ChangeNotifier {
       if (decoded is List) {
         manifestList = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       }
-    } catch (_) {
+    } catch (e) {
       // Use fallback manifest on read error
+      debugPrint('[DocService] Failed to load docs manifest, using fallback: $e');
     }
 
     final cacheDir = await _getCacheDirectory();
@@ -262,7 +264,9 @@ class DocService with ChangeNotifier {
               lastUpdated = await cacheFile.lastModified();
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('[DocService] Failed to read disk cache for $id: $e');
+        }
       }
 
       // Tier 1: Bundled Asset (if not in disk cache)
@@ -273,7 +277,9 @@ class DocService with ChangeNotifier {
               : (bundledAsset ?? assetPath);
           content = await rootBundle.loadString(loadPath);
           isOfflineFallback = true;
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('[DocService] Failed to load bundled asset for $id: $e');
+        }
       }
 
       // Offline placeholder content if not yet cached
@@ -372,7 +378,11 @@ class DocService with ChangeNotifier {
                 try {
                   final cacheFile = File('${cacheDir.path}/${page.id}.md.txt');
                   await cacheFile.writeAsString(body);
-                } catch (_) {}
+                } catch (e) {
+                  debugPrint(
+                    '[DocService] Failed to write disk cache for ${page.id}: $e',
+                  );
+                }
               }
 
               _pages[page.id] = page.copyWith(
@@ -384,8 +394,9 @@ class DocService with ChangeNotifier {
               notifyListeners();
             }
           }
-        } catch (_) {
+        } catch (e) {
           // Silently preserve Tier 1 or Tier 2
+          debugPrint('[DocService] Remote sync failed for ${page.id}: $e');
         }
       }
     } finally {
@@ -416,7 +427,9 @@ class DocService with ChangeNotifier {
           if (await cacheFile.exists()) {
             await cacheFile.delete();
           }
-        } catch (_) {}
+        } catch (_) {
+          // Best-effort cleanup of stale cache file before refresh.
+        }
       }
 
       final client = customHttpClient ?? http.Client();
@@ -435,7 +448,11 @@ class DocService with ChangeNotifier {
                 try {
                   final cacheFile = File('${cacheDir.path}/$id.md.txt');
                   await cacheFile.writeAsString(body);
-                } catch (_) {}
+                } catch (e) {
+                  debugPrint(
+                    '[DocService] Failed to write disk cache for $id: $e',
+                  );
+                }
               }
 
               _pages[id] = page.copyWith(
@@ -447,7 +464,9 @@ class DocService with ChangeNotifier {
               success = true;
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('[DocService] Remote refresh failed for $id: $e');
+        }
       }
 
       if (!success) {
@@ -456,7 +475,11 @@ class DocService with ChangeNotifier {
         if (page.bundledAsset != null) {
           try {
             content = await rootBundle.loadString(page.bundledAsset!);
-          } catch (_) {}
+          } catch (e) {
+            debugPrint(
+              '[DocService] Failed to load bundled fallback asset for $id: $e',
+            );
+          }
         }
         if (content.isEmpty) {
           content = page.content;

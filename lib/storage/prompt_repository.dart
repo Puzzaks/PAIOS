@@ -36,7 +36,11 @@ class PromptRepository {
     if (storedUserPrompts != null) {
       try {
         userPrompts = Map<String, dynamic>.from(jsonDecode(storedUserPrompts));
-      } catch (_) {}
+      } catch (e) {
+        debugPrint(
+          '[PromptRepository] Failed to decode user_prompts from Hive: $e',
+        );
+      }
     }
 
     // ── 2. Load Default Prompts Immediately: Bundled baseline + Hive Cache ──
@@ -93,7 +97,11 @@ class PromptRepository {
               await box.put("cached_prompt_$key", bundled);
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint(
+            '[PromptRepository] Failed to load bundled asset for $key: $e',
+          );
+        }
       }
       if (content == null || content.isEmpty) {
         try {
@@ -108,7 +116,11 @@ class PromptRepository {
     // ── 4. Scan SAF directory for new .md files to import ───────────────────
     try {
       await _importFromDirectory().timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    } catch (e) {
+      debugPrint(
+        '[PromptRepository] SAF directory import timed out or failed: $e',
+      );
+    }
 
     // ── 5. Opt-In Non-Blocking Background GitHub Refresh (Release Mode) ─────
     final bool shouldAutoSync = autoSync ??
@@ -193,7 +205,11 @@ class PromptRepository {
                 onlineIndex[key]["content"] = promptBody;
                 await box?.put("cached_prompt_$key", promptBody);
               }
-            } catch (_) {}
+            } catch (e) {
+              debugPrint(
+                '[PromptRepository] Failed to fetch remote prompt $key: $e',
+              );
+            }
           }());
         }
         await Future.wait(tasks);
@@ -395,7 +411,9 @@ class PromptRepository {
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[PromptRepository] Failed to list SAF directory files: $e');
+    }
 
     final desiredBase = FileAccessService.nameToFilename(name);
     final bool canReuseOldFilename = oldFilename != null &&
@@ -458,7 +476,11 @@ class PromptRepository {
         if (prefs.getString('defaultPromptId') == id) {
           await prefs.setString('defaultPromptId', 'system_default');
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint(
+          '[PromptRepository] Failed to reset defaultPromptId in SharedPreferences: $e',
+        );
+      }
     }
 
     if (filename != null) {
