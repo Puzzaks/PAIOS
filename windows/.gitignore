@@ -15,3 +15,6 @@ x86/
 *.[Cc]ache
 # but keep track of directories ending in .cache
 !*.[Cc]ache/
+
+# Locally fetched native llama.cpp DLL (built by GitHub Actions)
+paios_llama.dll
