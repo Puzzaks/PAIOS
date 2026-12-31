@@ -82,6 +82,16 @@ class ChatPageState extends State<ChatPage> {
     }
   }
 
+  bool _supportsImageAttachment(PaiosChatController engine) {
+    if (!_isLlamaBackend(engine)) return true;
+    try {
+      final dynamic dynEngine = engine;
+      return dynEngine.llamaService?.supportsVision == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -96,7 +106,7 @@ class ChatPageState extends State<ChatPage> {
           if (unavailable ||
               engine.isLoading ||
               engine.isContinuing ||
-              _isLlamaBackend(engine)) {
+              !_supportsImageAttachment(engine)) {
             return;
           }
           engine.pendingImageBytes = image.bytes;
@@ -106,7 +116,7 @@ class ChatPageState extends State<ChatPage> {
           if (!mounted) return;
           if (isDragging) {
             final engine = readChatController(context);
-            if (_isLlamaBackend(engine)) {
+            if (!_supportsImageAttachment(engine)) {
               if (_isDraggingImage) {
                 setState(() {
                   _isDraggingImage = false;
@@ -149,7 +159,8 @@ class ChatPageState extends State<ChatPage> {
       return KeyEventResult.handled;
     }
     if (engine.prompt.text.trim().isNotEmpty ||
-        (!_isLlamaBackend(engine) && engine.pendingImageBytes != null)) {
+        (_supportsImageAttachment(engine) &&
+            engine.pendingImageBytes != null)) {
       HapticFeedback.lightImpact();
       engine.generateStream();
     }
@@ -312,6 +323,7 @@ class ChatPageState extends State<ChatPage> {
                 statusCodeVal == 0 ||
                 statusCodeVal?.toString() == "0");
         final bool isLlamaBackend = _isLlamaBackend(engine);
+        final bool supportsImageAttachment = _supportsImageAttachment(engine);
         final bool isLlamaActive = () {
           if (kIsWeb) return false;
           try {
@@ -835,7 +847,7 @@ class ChatPageState extends State<ChatPage> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (!isLlamaBackend &&
+                            if (supportsImageAttachment &&
                                 engine.pendingImageBytes != null)
                               Padding(
                                 padding:
@@ -1297,10 +1309,10 @@ class ChatPageState extends State<ChatPage> {
                                 readOnly: !isCurrentRoute || aiCoreUnavailable,
                                 decoration: InputDecoration(
                                   isDense: true,
-                                  contentPadding: isLlamaBackend
+                                  contentPadding: !supportsImageAttachment
                                       ? const EdgeInsets.fromLTRB(16, 12, 8, 12)
                                       : null,
-                                  prefixIcon: isLlamaBackend
+                                  prefixIcon: !supportsImageAttachment
                                       ? null
                                       : IconButton(
                                           icon: const Icon(
@@ -1437,7 +1449,7 @@ class ChatPageState extends State<ChatPage> {
                     ],
                   ),
                 ),
-                    if (kIsWeb && _isDraggingImage && !isLlamaBackend)
+                    if (kIsWeb && _isDraggingImage && supportsImageAttachment)
                       Positioned.fill(
                         child: IgnorePointer(
                           child: Padding(

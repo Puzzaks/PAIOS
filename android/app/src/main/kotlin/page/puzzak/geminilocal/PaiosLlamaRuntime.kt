@@ -2,6 +2,7 @@ package page.puzzak.geminilocal
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import java.io.BufferedInputStream
@@ -49,10 +50,19 @@ object PaiosLlamaRuntime {
     var backendInitialized: Boolean = false
 
     @Volatile
+    var initializedNpuMode: Int = -1
+
+    @Volatile
     var loadedModelPath: String? = null
 
     @Volatile
     var loadedModelDesc: String? = null
+
+    @Volatile
+    var loadedMmprojPath: String? = null
+
+    @Volatile
+    var loadedSupportsVision: Boolean = false
 
     @Volatile
     var loadedNCtxTrain: Int = 0
@@ -62,6 +72,9 @@ object PaiosLlamaRuntime {
 
     @Volatile
     var loadedUseNpu: Boolean = false
+
+    @Volatile
+    var loadedNpuMode: Int = 0
 
     @Volatile
     var loadedUseGpu: Boolean = false
@@ -139,20 +152,97 @@ object PaiosLlamaRuntime {
         }
     }
 
+    // ── Tensor SoC & NPU Kernel Helpers ───────────────────────────────────────
+
+    fun isTensorG6Device(): Boolean {
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
+        val board = Build.BOARD ?: ""
+        val deviceModel = Build.MODEL ?: ""
+        return socModel.contains("G6", ignoreCase = true) ||
+            board.contains("santafe", ignoreCase = true) ||
+            board.contains("laguna", ignoreCase = true) ||
+            board.contains("malibu", ignoreCase = true) ||
+            deviceModel.contains("Pixel 11", ignoreCase = true)
+    }
+
+    fun isTensorG4Device(): Boolean {
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
+        val hardware = Build.HARDWARE ?: ""
+        val board = Build.BOARD ?: ""
+        val device = Build.DEVICE ?: ""
+        val deviceModel = Build.MODEL ?: ""
+        val fields = listOf(socModel, hardware, board, device, deviceModel)
+        val markers = listOf(
+            "gs401",
+            "zuma pro",
+            "zumapro",
+            "tokay",
+            "caiman",
+            "komodo",
+            "comet",
+            "tegu",
+            "pixel 9"
+        )
+        return fields.any { field ->
+            markers.any { marker -> field.contains(marker, ignoreCase = true) }
+        }
+    }
+
+    fun getG6KernelsDir(context: Context): File =
+        File(context.applicationContext.filesDir, "npu_kernels/g6")
+
+    fun getG4KernelsDir(context: Context): File =
+        File(context.applicationContext.filesDir, "g4npu_kernels")
+
+    fun areG6KernelsInstalled(context: Context): Boolean {
+        val dir = getG6KernelsDir(context)
+        return dir.exists() && (
+            File(dir, "manifest.txt").exists() ||
+                File(dir, "kernels.manifest").exists() ||
+                dir.walkTopDown().any { it.isFile && it.name.endsWith(".bin") }
+            )
+    }
+
+    fun areG4KernelsInstalled(context: Context): Boolean =
+        File(getG4KernelsDir(context), "manifest.txt").exists()
+
+    fun resolveNpuMode(context: Context, useNpu: Boolean): Int = when {
+        !useNpu -> 0
+        isTensorG6Device() && areG6KernelsInstalled(context) -> 1
+        isTensorG4Device() && areG4KernelsInstalled(context) -> 2
+        else -> 0
+    }
+
+    private fun resolveKernelsDirForMode(appCtx: Context, npuMode: Int, overrideDir: File?): File =
+        (overrideDir ?: if (npuMode == 2) getG4KernelsDir(appCtx) else getG6KernelsDir(appCtx)).apply {
+            mkdirs()
+        }
+
+    private fun resolvePackCacheDirForMode(appCtx: Context, npuMode: Int): File =
+        File(appCtx.cacheDir, if (npuMode == 2) "g4npu" else "g6npu").apply { mkdirs() }
+
     // ── Native Lifecycle Helpers (call on nativeExecutor) ─────────────────────
 
-    fun initBackendSync(context: Context, enableG6Npu: Boolean): JSONObject {
+    fun initBackendSync(context: Context, enableG6Npu: Boolean): JSONObject =
+        initBackendSync(context, resolveNpuMode(context, enableG6Npu))
+
+    fun initBackendSync(
+        context: Context,
+        npuMode: Int = 0,
+        kernelsDir: File? = null
+    ): JSONObject {
         val appCtx = context.applicationContext
-        val kernelsDir = File(appCtx.filesDir, "npu_kernels/g6").apply { mkdirs() }
-        val packCacheDir = File(appCtx.cacheDir, "g6npu").apply { mkdirs() }
+        val effectiveKernelsDir = resolveKernelsDirForMode(appCtx, npuMode, kernelsDir)
+        val packCacheDir = resolvePackCacheDirForMode(appCtx, npuMode)
         val raw = PaiosLlamaBridge.nativeInitBackend(
-            kernelsDir.absolutePath,
+            effectiveKernelsDir.absolutePath,
             packCacheDir.absolutePath,
-            enableG6Npu
+            npuMode
         )
         val json = JSONObject(raw)
         if (json.optBoolean("ok", false)) {
             backendInitialized = true
+            initializedNpuMode = npuMode
             npuActive = json.optBoolean("npu_active", false)
             gpuActive = json.optBoolean("gpu_active", gpuActive)
             if (json.has("vulkan_available")) {
@@ -172,22 +262,49 @@ object PaiosLlamaRuntime {
         useNpu: Boolean,
         useGpu: Boolean,
         kvCacheType: Int,
-        gpuLayerPercent: Int
+        gpuLayerPercent: Int,
+        mmprojPath: String = ""
+    ): JSONObject = loadModelSync(
+        context = context,
+        modelPath = modelPath,
+        nCtx = nCtx,
+        nThreads = nThreads,
+        nThreadsBatch = nThreadsBatch,
+        npuMode = resolveNpuMode(context, useNpu),
+        useGpu = useGpu,
+        kvCacheType = kvCacheType,
+        gpuLayerPercent = gpuLayerPercent,
+        mmprojPath = mmprojPath
+    )
+
+    fun loadModelSync(
+        context: Context,
+        modelPath: String,
+        nCtx: Int,
+        nThreads: Int,
+        nThreadsBatch: Int,
+        npuMode: Int = 0,
+        useGpu: Boolean = false,
+        kvCacheType: Int = 0,
+        gpuLayerPercent: Int = 100,
+        mmprojPath: String = "",
+        kernelsDir: File? = null
     ): JSONObject {
         val appCtx = context.applicationContext
         acquireInferenceKeepAlive(appCtx, "Loading local AI model…")
         try {
-            val kernelsDir = File(appCtx.filesDir, "npu_kernels/g6").apply { mkdirs() }
-            val packCacheDir = File(appCtx.cacheDir, "g6npu").apply { mkdirs() }
-            if (!backendInitialized) {
+            val effectiveKernelsDir = resolveKernelsDirForMode(appCtx, npuMode, kernelsDir)
+            val packCacheDir = resolvePackCacheDirForMode(appCtx, npuMode)
+            if (!backendInitialized || initializedNpuMode != npuMode) {
                 val initRaw = PaiosLlamaBridge.nativeInitBackend(
-                    kernelsDir.absolutePath,
+                    effectiveKernelsDir.absolutePath,
                     packCacheDir.absolutePath,
-                    useNpu
+                    npuMode
                 )
                 val initJson = JSONObject(initRaw)
                 if (initJson.optBoolean("ok", false)) {
                     backendInitialized = true
+                    initializedNpuMode = npuMode
                     if (initJson.has("vulkan_available")) {
                         vulkanAvailable = initJson.optBoolean("vulkan_available", false)
                     }
@@ -203,10 +320,11 @@ object PaiosLlamaRuntime {
                 nCtx,
                 nThreads,
                 nThreadsBatch,
-                useNpu,
+                npuMode,
                 useGpu,
                 kvCacheType,
-                gpuLayerPercent
+                gpuLayerPercent,
+                mmprojPath
             )
             val json = JSONObject(raw)
             if (json.optBoolean("ok", false)) {
@@ -214,7 +332,15 @@ object PaiosLlamaRuntime {
                 loadedModelDesc = json.optString("model_desc", "")
                 loadedNCtxTrain = json.optInt("n_ctx_train", 0)
                 loadedSupportsThinking = detectGgufSupportsThinking(modelPath, loadedModelDesc)
-                loadedUseNpu = useNpu
+                loadedSupportsVision = json.optBoolean("supports_vision", false)
+                val parsedMmproj = json.optString("mmproj_path", "").trim()
+                loadedMmprojPath = when {
+                    parsedMmproj.isNotEmpty() -> parsedMmproj
+                    loadedSupportsVision && mmprojPath.isNotBlank() -> mmprojPath
+                    else -> null
+                }
+                loadedNpuMode = npuMode
+                loadedUseNpu = npuMode != 0
                 loadedUseGpu = useGpu
                 loadedNCtx = nCtx
                 loadedKvCacheType = kvCacheType
@@ -248,9 +374,12 @@ object PaiosLlamaRuntime {
     fun clearLoadedState() {
         loadedModelPath = null
         loadedModelDesc = null
+        loadedMmprojPath = null
+        loadedSupportsVision = false
         loadedNCtxTrain = 0
         loadedSupportsThinking = false
         loadedUseNpu = false
+        loadedNpuMode = 0
         loadedUseGpu = false
         npuActive = false
         gpuActive = false
@@ -293,19 +422,25 @@ object PaiosLlamaRuntime {
 
     private fun isMatchingModelLoaded(
         modelPath: String,
-        useNpu: Boolean,
+        npuMode: Int,
         useGpu: Boolean,
         nCtx: Int,
         kvCacheType: Int,
         gpuLayerPercent: Int,
-        nThreads: Int
+        nThreads: Int,
+        mmprojPath: String = ""
     ): Boolean {
         val currentPath = loadedModelPath ?: return false
         val samePath = currentPath == modelPath || runCatching {
             File(currentPath).canonicalPath == File(modelPath).canonicalPath
         }.getOrDefault(false)
         if (!samePath) return false
-        return loadedUseNpu == useNpu &&
+        val currentMmproj = loadedMmprojPath.orEmpty()
+        val sameMmproj = currentMmproj == mmprojPath || (currentMmproj.isNotEmpty() && mmprojPath.isNotEmpty() && runCatching {
+            File(currentMmproj).canonicalPath == File(mmprojPath).canonicalPath
+        }.getOrDefault(false))
+        return sameMmproj &&
+            loadedNpuMode == npuMode &&
             loadedUseGpu == useGpu &&
             loadedNCtx == nCtx &&
             loadedKvCacheType == kvCacheType &&
@@ -377,13 +512,17 @@ object PaiosLlamaRuntime {
         }
         val nThreads = rawThreads.coerceAtLeast(0)
 
-        if (isMatchingModelLoaded(modelPath, useNpu, useGpu, nCtx, kvCacheType, gpuLayerPercent, nThreads)) {
+        val mmprojPath = (prefs.getString("flutter.llamaMmprojPath", null)
+            ?: prefs.getString("llamaMmprojPath", null))?.trim().orEmpty()
+        val npuMode = resolveNpuMode(appCtx, useNpu)
+
+        if (isMatchingModelLoaded(modelPath, npuMode, useGpu, nCtx, kvCacheType, gpuLayerPercent, nThreads, mmprojPath)) {
             return true
         }
 
         return try {
             nativeExecutor.submit(Callable<Boolean> {
-                if (isMatchingModelLoaded(modelPath, useNpu, useGpu, nCtx, kvCacheType, gpuLayerPercent, nThreads)) {
+                if (isMatchingModelLoaded(modelPath, npuMode, useGpu, nCtx, kvCacheType, gpuLayerPercent, nThreads, mmprojPath)) {
                     return@Callable true
                 }
                 val json = loadModelSync(
@@ -392,10 +531,11 @@ object PaiosLlamaRuntime {
                     nCtx = nCtx,
                     nThreads = nThreads,
                     nThreadsBatch = 0,
-                    useNpu = useNpu,
+                    npuMode = npuMode,
                     useGpu = useGpu,
                     kvCacheType = kvCacheType,
-                    gpuLayerPercent = gpuLayerPercent
+                    gpuLayerPercent = gpuLayerPercent,
+                    mmprojPath = mmprojPath
                 )
                 json.optBoolean("ok", false)
             }).get()
@@ -426,6 +566,7 @@ object PaiosLlamaRuntime {
         nKeep: Int = 0,
         seqId: Int = 0,
         grammar: String = "",
+        imagePath: String = "",
         keepAliveLabel: String = "Generating local AI response…",
         callback: PaiosLlamaBridge.StreamCallback
     ): Future<*> {
@@ -448,7 +589,8 @@ object PaiosLlamaRuntime {
                     callback = callback,
                     nKeep = nKeep,
                     seqId = seqId,
-                    grammar = grammar
+                    grammar = grammar,
+                    imagePath = imagePath
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "Error during nativeGenerateStream", t)

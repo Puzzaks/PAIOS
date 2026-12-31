@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -20,6 +21,8 @@
 #include "llama.h"
 #include "ggml-backend.h"
 #include "gguf.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -40,9 +43,13 @@ std::mutex g_log_mutex;
 std::string g_last_llama_error;
 llama_model * g_model = nullptr;
 llama_context * g_ctx = nullptr;
+mtmd_context * g_mtmd_ctx = nullptr;
 std::string g_loaded_path;
+std::string g_loaded_mmproj_path;
+bool g_supports_vision = false;
 bool g_backend_initialized = false;
 bool g_npu_requested = false;
+int g_npu_requested_mode = 0;
 bool g_npu_active = false;
 bool g_gpu_active = false;
 std::vector<llama_token> g_cached_tokens;
@@ -118,6 +125,10 @@ void paios_llama_log_cb(ggml_log_level level, const char * text, void * /* user_
 }
 
 void unload_locked() {
+    if (g_mtmd_ctx) {
+        mtmd_free(g_mtmd_ctx);
+        g_mtmd_ctx = nullptr;
+    }
     if (g_ctx) {
         llama_free(g_ctx);
         g_ctx = nullptr;
@@ -127,6 +138,8 @@ void unload_locked() {
         g_model = nullptr;
     }
     g_loaded_path.clear();
+    g_loaded_mmproj_path.clear();
+    g_supports_vision = false;
     g_cached_tokens.clear();
     g_sys_checkpoint_state.clear();
     g_sys_checkpoint_tokens.clear();
@@ -158,13 +171,43 @@ std::string json_escape(const std::string & s) {
     return out;
 }
 
+bool contains_icase(const char * haystack, const char * needle) {
+    if (!haystack || !needle || needle[0] == '\0') return false;
+    const size_t nLen = std::strlen(needle);
+    for (const char * p = haystack; *p != '\0'; ++p) {
+        size_t k = 0;
+        while (k < nLen && p[k] != '\0' &&
+               std::tolower(static_cast<unsigned char>(p[k])) ==
+                   std::tolower(static_cast<unsigned char>(needle[k]))) {
+            ++k;
+        }
+        if (k == nLen) return true;
+    }
+    return false;
+}
+
 bool has_g6npu_backend() {
     const size_t n = ggml_backend_reg_count();
     for (size_t i = 0; i < n; ++i) {
         ggml_backend_reg_t reg = ggml_backend_reg_get(i);
         if (!reg) continue;
         const char * name = ggml_backend_reg_name(reg);
-        if (name && (std::strstr(name, "G6NPU") != nullptr || std::strstr(name, "g6npu") != nullptr)) {
+        if (contains_icase(name, "g6npu")) {
+            if (ggml_backend_reg_dev_count(reg) > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool has_g4npu_backend() {
+    const size_t n = ggml_backend_reg_count();
+    for (size_t i = 0; i < n; ++i) {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        if (!reg) continue;
+        const char * name = ggml_backend_reg_name(reg);
+        if (contains_icase(name, "g4npu")) {
             if (ggml_backend_reg_dev_count(reg) > 0) {
                 return true;
             }
@@ -179,7 +222,7 @@ bool has_vulkan_backend() {
         ggml_backend_reg_t reg = ggml_backend_reg_get(i);
         if (!reg) continue;
         const char * name = ggml_backend_reg_name(reg);
-        if (name && (std::strstr(name, "Vulkan") != nullptr || std::strstr(name, "vulkan") != nullptr)) {
+        if (contains_icase(name, "vulkan")) {
             if (ggml_backend_reg_dev_count(reg) > 0) {
                 return true;
             }
@@ -205,8 +248,12 @@ std::string list_backends() {
     return res;
 }
 
-std::vector<ggml_backend_dev_t> select_devices(bool npuMode, bool gpuMode) {
-    std::vector<ggml_backend_dev_t> devs;
+std::vector<ggml_backend_dev_t> select_devices(int npuMode, bool gpuMode) {
+    std::vector<ggml_backend_dev_t> g6Devs;
+    std::vector<ggml_backend_dev_t> g4Devs;
+    std::vector<ggml_backend_dev_t> vulkanDevs;
+    std::vector<ggml_backend_dev_t> cpuDevs;
+
     const size_t nReg = ggml_backend_reg_count();
     for (size_t i = 0; i < nReg; ++i) {
         ggml_backend_reg_t reg = ggml_backend_reg_get(i);
@@ -218,30 +265,36 @@ std::vector<ggml_backend_dev_t> select_devices(bool npuMode, bool gpuMode) {
             if (!dev) continue;
             const char * devName = ggml_backend_dev_name(dev);
             const char * name = devName ? devName : (regName ? regName : "");
-            const bool isNpu =
-                (std::strstr(name, "G6NPU") != nullptr || std::strstr(name, "g6npu") != nullptr) ||
-                (regName && (std::strstr(regName, "G6NPU") != nullptr || std::strstr(regName, "g6npu") != nullptr));
-            const bool isVulkan =
-                (std::strstr(name, "Vulkan") != nullptr || std::strstr(name, "vulkan") != nullptr) ||
-                (regName && (std::strstr(regName, "Vulkan") != nullptr || std::strstr(regName, "vulkan") != nullptr));
+            const bool isG6Npu = contains_icase(name, "g6npu") || contains_icase(regName, "g6npu");
+            const bool isG4Npu = contains_icase(name, "g4npu") || contains_icase(regName, "g4npu");
+            const bool isVulkan = contains_icase(name, "vulkan") || contains_icase(regName, "vulkan");
             const bool isCpu =
                 (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) ||
                 (std::strstr(name, "CPU") != nullptr);
 
-            if (npuMode) {
-                if (isNpu && !isVulkan) {
-                    devs.push_back(dev);
-                }
-            } else if (gpuMode) {
-                if (isVulkan && !isNpu) {
-                    devs.push_back(dev);
-                }
-            } else {
-                if (isCpu && !isNpu && !isVulkan) {
-                    devs.push_back(dev);
-                }
+            if (isG6Npu && !isVulkan) {
+                g6Devs.push_back(dev);
+            } else if (isG4Npu && !isVulkan) {
+                g4Devs.push_back(dev);
+            } else if (isVulkan && !isG6Npu && !isG4Npu) {
+                vulkanDevs.push_back(dev);
+            } else if (isCpu && !isG6Npu && !isG4Npu && !isVulkan) {
+                cpuDevs.push_back(dev);
             }
         }
+    }
+
+    std::vector<ggml_backend_dev_t> devs;
+    if (npuMode == 1) {
+        devs.insert(devs.end(), g6Devs.begin(), g6Devs.end());
+        devs.insert(devs.end(), cpuDevs.begin(), cpuDevs.end());
+    } else if (npuMode == 2) {
+        devs.insert(devs.end(), g4Devs.begin(), g4Devs.end());
+        devs.insert(devs.end(), cpuDevs.begin(), cpuDevs.end());
+    } else if (gpuMode) {
+        devs.insert(devs.end(), vulkanDevs.begin(), vulkanDevs.end());
+    } else {
+        devs.insert(devs.end(), cpuDevs.begin(), cpuDevs.end());
     }
     devs.push_back(nullptr);
     return devs;
@@ -309,12 +362,13 @@ PAIOS_API const char * paios_init_backend(
     std::lock_guard<std::mutex> lock(g_mutex);
     const std::string kernelDir = kernel_dir ? kernel_dir : "";
     const std::string packCacheDir = pack_cache_dir ? pack_cache_dir : "";
-    const bool enableNpu = (enable_g6npu != 0);
 
     set_env_var("LLAMA_MMAP_NO_PREFETCH", "1");
 
-    if (enableNpu && !kernelDir.empty()) {
+    if (enable_g6npu == 1 && !kernelDir.empty()) {
         unset_env_var("GGML_DISABLE_G6NPU");
+        set_env_var("GGML_DISABLE_G4NPU", "1");
+        set_env_var("G4NPU_DISABLE", "1");
         set_env_var("G6_TRANSPORT", "tachyon");
         set_env_var("G6_NOLOCK", "1");
         set_env_var("G6NPU_KERNELS", kernelDir.c_str());
@@ -327,9 +381,22 @@ PAIOS_API const char * paios_init_backend(
         set_env_var("G6NPU_ATTN_SEG", "1024");
         set_env_var("G6NPU_PACK_THREADS", "3");
         g_npu_requested = true;
+        g_npu_requested_mode = 1;
+    } else if (enable_g6npu == 2 && !kernelDir.empty()) {
+        unset_env_var("GGML_DISABLE_G4NPU");
+        unset_env_var("G4NPU_DISABLE");
+        set_env_var("GGML_DISABLE_G6NPU", "1");
+        set_env_var("G4_TRANSPORT", "tachyon");
+        set_env_var("G4NPU_KERNELS", kernelDir.c_str());
+        set_env_var("G4NPU_ALLOW_CPU", "1");
+        g_npu_requested = true;
+        g_npu_requested_mode = 2;
     } else {
         set_env_var("GGML_DISABLE_G6NPU", "1");
+        set_env_var("GGML_DISABLE_G4NPU", "1");
+        set_env_var("G4NPU_DISABLE", "1");
         g_npu_requested = false;
+        g_npu_requested_mode = 0;
     }
 
     if (!g_backend_initialized) {
@@ -338,16 +405,21 @@ PAIOS_API const char * paios_init_backend(
         g_backend_initialized = true;
     }
 
-    g_npu_active = g_npu_requested && has_g6npu_backend();
+    const bool g6npuAvailable = has_g6npu_backend();
+    const bool g4npuAvailable = has_g4npu_backend();
+    g_npu_active = (g_npu_requested_mode == 1 && g6npuAvailable) ||
+                   (g_npu_requested_mode == 2 && g4npuAvailable);
     const bool vulkanAvailable = has_vulkan_backend();
     const std::string backends = list_backends();
-    LOGI("Backend initialized: npu_requested=%d npu_active=%d vulkan_available=%d backends=%s",
-         g_npu_requested ? 1 : 0, g_npu_active ? 1 : 0, vulkanAvailable ? 1 : 0, backends.c_str());
+    LOGI("Backend initialized: npu_mode=%d npu_requested=%d npu_active=%d g4npu_available=%d vulkan_available=%d backends=%s",
+         g_npu_requested_mode, g_npu_requested ? 1 : 0, g_npu_active ? 1 : 0,
+         g4npuAvailable ? 1 : 0, vulkanAvailable ? 1 : 0, backends.c_str());
 
     std::ostringstream oss;
     oss << "{\"ok\":true"
         << ",\"npu_requested\":" << (g_npu_requested ? "true" : "false")
         << ",\"npu_active\":" << (g_npu_active ? "true" : "false")
+        << ",\"g4npu_available\":" << (g4npuAvailable ? "true" : "false")
         << ",\"gpu_active\":" << (g_gpu_active ? "true" : "false")
         << ",\"vulkan_available\":" << (vulkanAvailable ? "true" : "false")
         << ",\"backends\":\"" << json_escape(backends) << "\"}";
@@ -362,11 +434,13 @@ PAIOS_API const char * paios_load_model(
     int32_t use_npu,
     int32_t use_gpu,
     int32_t kv_cache_type,
-    int32_t gpu_layer_percent
+    int32_t gpu_layer_percent,
+    const char * mmproj_path
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     clear_last_llama_error();
     const std::string modelPath = model_path ? model_path : "";
+    const std::string mmprojPath = mmproj_path ? mmproj_path : "";
     if (modelPath.empty()) {
         return paios_dup_string("{\"ok\":false,\"error\":\"Empty model path\"}");
     }
@@ -374,6 +448,13 @@ PAIOS_API const char * paios_load_model(
     if (!g_backend_initialized) {
         set_env_var("LLAMA_MMAP_NO_PREFETCH", "1");
         if (use_npu == 0) {
+            set_env_var("GGML_DISABLE_G6NPU", "1");
+            set_env_var("GGML_DISABLE_G4NPU", "1");
+            set_env_var("G4NPU_DISABLE", "1");
+        } else if (use_npu == 1) {
+            set_env_var("GGML_DISABLE_G4NPU", "1");
+            set_env_var("G4NPU_DISABLE", "1");
+        } else if (use_npu == 2) {
             set_env_var("GGML_DISABLE_G6NPU", "1");
         }
         llama_log_set(paios_llama_log_cb, nullptr);
@@ -385,9 +466,15 @@ PAIOS_API const char * paios_load_model(
 
     llama_model_params mparams = llama_model_default_params();
     const bool vulkanAvailable = has_vulkan_backend();
-    const bool npuMode = (use_npu != 0) && has_g6npu_backend();
-    const bool gpuMode = !npuMode && (use_gpu != 0) && vulkanAvailable;
-    if (npuMode) {
+    int npuMode = 0;
+    if (use_npu == 1 && has_g6npu_backend()) {
+        npuMode = 1;
+    } else if (use_npu == 2 && has_g4npu_backend()) {
+        npuMode = 2;
+    }
+    const bool npuActive = (npuMode != 0);
+    const bool gpuMode = !npuActive && (use_gpu != 0) && vulkanAvailable;
+    if (npuActive) {
         mparams.n_gpu_layers = 999;
     } else if (gpuMode) {
         if (gpu_layer_percent >= 100) {
@@ -401,7 +488,7 @@ PAIOS_API const char * paios_load_model(
     } else {
         mparams.n_gpu_layers = 0;
     }
-    mparams.use_extra_bufts = !npuMode;
+    mparams.use_extra_bufts = !npuActive;
 
     std::vector<ggml_backend_dev_t> selectedDevices = select_devices(npuMode, gpuMode);
     if (selectedDevices.size() > 1) {
@@ -409,10 +496,11 @@ PAIOS_API const char * paios_load_model(
     }
     const std::string selectedDevStr = format_device_list(selectedDevices);
 
-    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu=%d, gpu=%d, vulkan_avail=%d, kv_cache=%d, gpu_layers=%d, devices=[%s])",
+    LOGI("Loading GGUF: %s (ctx=%d, threads=%d/%d, npu_mode=%d, gpu=%d, vulkan_avail=%d, kv_cache=%d, gpu_layers=%d, devices=[%s], mmproj=%s)",
          modelPath.c_str(), n_ctx, n_threads, n_threads_batch,
-         npuMode ? 1 : 0, gpuMode ? 1 : 0, vulkanAvailable ? 1 : 0,
-         static_cast<int>(kv_cache_type), mparams.n_gpu_layers, selectedDevStr.c_str());
+         npuMode, gpuMode ? 1 : 0, vulkanAvailable ? 1 : 0,
+         static_cast<int>(kv_cache_type), mparams.n_gpu_layers, selectedDevStr.c_str(),
+         mmprojPath.empty() ? "<none>" : mmprojPath.c_str());
 
     g_model = llama_model_load_from_file(modelPath.c_str(), mparams);
     if (!g_model) {
@@ -428,7 +516,7 @@ PAIOS_API const char * paios_load_model(
     }
 
     const int hwCores = std::max(2, static_cast<int>(std::thread::hardware_concurrency()));
-    const int autoThreads = npuMode ? 1 : std::clamp(hwCores / 2, 2, 6);
+    const int autoThreads = npuActive ? 1 : std::clamp(hwCores / 2, 2, 6);
     const uint32_t nCtxTrain = static_cast<uint32_t>(std::max<int32_t>(0, llama_model_n_ctx_train(g_model)));
     uint32_t requestedCtx = n_ctx > 0 ? static_cast<uint32_t>(n_ctx) : 4096u;
     if (nCtxTrain > 0 && requestedCtx > nCtxTrain) {
@@ -440,13 +528,18 @@ PAIOS_API const char * paios_load_model(
     cparams.n_ctx = requestedCtx;
     cparams.n_batch = gpuMode ? 128 : 512;
     cparams.n_ubatch = gpuMode ? 128 : 512;
+    if (!mmprojPath.empty()) {
+        cparams.n_batch = std::max<uint32_t>(cparams.n_batch, 512);
+        cparams.n_ubatch = std::max<uint32_t>(cparams.n_ubatch, 512);
+    }
     cparams.n_seq_max = 2;
     cparams.kv_unified = true;
     cparams.n_threads = n_threads > 0 ? std::min(static_cast<int>(n_threads), hwCores) : autoThreads;
     cparams.n_threads_batch = n_threads_batch > 0 ? std::min(static_cast<int>(n_threads_batch), hwCores) : cparams.n_threads;
-    cparams.flash_attn_type = npuMode ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
-    LOGI("Context params: n_ctx=%u (train=%u), n_seq_max=%u, kv_unified=%d, threads=%d/%d (hwCores=%d)",
-         cparams.n_ctx, nCtxTrain, cparams.n_seq_max, cparams.kv_unified ? 1 : 0, cparams.n_threads, cparams.n_threads_batch, hwCores);
+    cparams.flash_attn_type = npuActive ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    LOGI("Context params: n_ctx=%u (train=%u), n_batch=%u, n_ubatch=%u, n_seq_max=%u, kv_unified=%d, threads=%d/%d (hwCores=%d)",
+         cparams.n_ctx, nCtxTrain, cparams.n_batch, cparams.n_ubatch, cparams.n_seq_max,
+         cparams.kv_unified ? 1 : 0, cparams.n_threads, cparams.n_threads_batch, hwCores);
     if (kv_cache_type == 1) {
         cparams.type_k = GGML_TYPE_Q8_0;
         cparams.type_v = GGML_TYPE_Q8_0;
@@ -485,8 +578,28 @@ PAIOS_API const char * paios_load_model(
         }
     }
 
+    if (!mmprojPath.empty()) {
+        mtmd_context_params mctxParams = mtmd_context_params_default();
+        mctxParams.use_gpu = gpuMode;
+        mctxParams.n_threads = cparams.n_threads;
+        mctxParams.media_marker = mtmd_default_marker();
+        mctxParams.warmup = false;
+        g_mtmd_ctx = mtmd_init_from_file(mmprojPath.c_str(), g_model, mctxParams);
+        if (g_mtmd_ctx) {
+            g_supports_vision = mtmd_support_vision(g_mtmd_ctx);
+            g_loaded_mmproj_path = mmprojPath;
+            LOGI("Initialized mtmd vision projector: %s (supports_vision=%d)",
+                 mmprojPath.c_str(), g_supports_vision ? 1 : 0);
+        } else {
+            g_supports_vision = false;
+            g_loaded_mmproj_path.clear();
+            LOGW("Failed to initialize mtmd context from mmproj '%s'; continuing in text-only mode",
+                 mmprojPath.c_str());
+        }
+    }
+
     g_loaded_path = modelPath;
-    g_npu_active = npuMode;
+    g_npu_active = npuActive;
     g_gpu_active = gpuMode;
     g_cached_tokens.clear();
     g_sys_checkpoint_state.clear();
@@ -500,9 +613,11 @@ PAIOS_API const char * paios_load_model(
         << ",\"model_desc\":\"" << json_escape(desc) << "\""
         << ",\"n_ctx\":" << llama_n_ctx(g_ctx)
         << ",\"n_ctx_train\":" << nCtxTrain
-        << ",\"npu_active\":" << (npuMode ? "true" : "false")
+        << ",\"npu_active\":" << (npuActive ? "true" : "false")
         << ",\"gpu_active\":" << (gpuMode ? "true" : "false")
         << ",\"vulkan_available\":" << (vulkanAvailable ? "true" : "false")
+        << ",\"supports_vision\":" << (g_supports_vision ? "true" : "false")
+        << ",\"mmproj_path\":\"" << json_escape(g_loaded_mmproj_path) << "\""
         << ",\"backends\":\"" << json_escape(list_backends()) << "\"}";
     return paios_dup_string(oss.str());
 }
@@ -629,6 +744,7 @@ PAIOS_API void paios_generate_stream(
     int32_t n_keep,
     int32_t seq_id,
     const char * grammar,
+    const char * image_path,
     paios_on_token_cb on_token,
     paios_on_prefill_cb on_prefill,
     paios_on_done_cb on_done,
@@ -652,52 +768,14 @@ PAIOS_API void paios_generate_stream(
     const llama_seq_id activeSeq = (seq_id == 1) ? 1 : 0;
     const std::string promptStr = prompt ? prompt : "";
     const std::string grammarStr = grammar ? grammar : "";
+    const std::string imagePath = image_path ? image_path : "";
+    const bool hasImage = !imagePath.empty();
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
     llama_memory_t mem = llama_get_memory(g_ctx);
-
-    const int nPromptCap = static_cast<int>(promptStr.size()) + 128;
-    std::vector<llama_token> promptTokens(static_cast<size_t>(nPromptCap));
-    int nPrompt = llama_tokenize(
-        vocab, promptStr.c_str(), static_cast<int32_t>(promptStr.size()),
-        promptTokens.data(), nPromptCap, true, true
-    );
-    if (nPrompt < 0) {
-        promptTokens.resize(static_cast<size_t>(-nPrompt) + 16);
-        nPrompt = llama_tokenize(
-            vocab, promptStr.c_str(), static_cast<int32_t>(promptStr.size()),
-            promptTokens.data(), static_cast<int32_t>(promptTokens.size()), true, true
-        );
-    }
-    if (nPrompt <= 0) {
-        emitError("Failed to tokenize prompt");
-        return;
-    }
-    promptTokens.resize(static_cast<size_t>(nPrompt));
-
-    // Double-BOS guard: strip duplicate leading BOS if chat template already included one
-    const llama_token bos = llama_vocab_bos(vocab);
-    if (bos != LLAMA_TOKEN_NULL && promptTokens.size() >= 2 &&
-        promptTokens[0] == bos && promptTokens[1] == bos) {
-        promptTokens.erase(promptTokens.begin());
-        nPrompt = static_cast<int>(promptTokens.size());
-    }
 
     const int nCtx = static_cast<int>(llama_n_ctx(g_ctx));
     const int rawCtxSeq = static_cast<int>(llama_n_ctx_seq(g_ctx));
     const int nCtxSeq = (rawCtxSeq > 0) ? rawCtxSeq : nCtx;
-    const int pinnedKeep = (activeSeq == 0) ? std::clamp(static_cast<int>(n_keep), 0, nCtxSeq / 2) : 0;
-    if (nPrompt >= nCtxSeq - 32) {
-        const int targetLen = std::max(pinnedKeep + 16, nCtxSeq - 256);
-        if (nPrompt > targetLen) {
-            const int dropCount = nPrompt - targetLen;
-            const int eraseStart = std::min(pinnedKeep, nPrompt);
-            const int eraseEnd = std::min(nPrompt, eraseStart + dropCount);
-            if (eraseEnd > eraseStart) {
-                promptTokens.erase(promptTokens.begin() + eraseStart, promptTokens.begin() + eraseEnd);
-                nPrompt = static_cast<int>(promptTokens.size());
-            }
-        }
-    }
 
     auto clearSeq0 = [&]() {
         g_cached_tokens.clear();
@@ -706,91 +784,6 @@ PAIOS_API void paios_generate_stream(
         }
     };
 
-    const bool canShift = llama_memory_can_shift(mem);
-    int commonPrefix = 0;
-
-    auto tryRestoreRecurrentCheckpoint = [&]() -> bool {
-        if (canShift || g_sys_checkpoint_state.empty() || g_sys_checkpoint_tokens.empty()) {
-            return false;
-        }
-        const size_t cpLen = g_sys_checkpoint_tokens.size();
-        if (cpLen >= static_cast<size_t>(nPrompt)) {
-            return false;
-        }
-        if (!std::equal(g_sys_checkpoint_tokens.begin(), g_sys_checkpoint_tokens.end(), promptTokens.begin())) {
-            return false;
-        }
-        llama_memory_clear(mem, true);
-        const size_t restored = llama_state_seq_set_data(
-            g_ctx,
-            g_sys_checkpoint_state.data(),
-            g_sys_checkpoint_state.size(),
-            0
-        );
-        if (restored == 0) {
-            LOGW("Failed to restore recurrent system-prompt checkpoint; falling back to cold prefill");
-            g_cached_tokens.clear();
-            commonPrefix = 0;
-            return false;
-        }
-        g_cached_tokens = g_sys_checkpoint_tokens;
-        commonPrefix = static_cast<int>(cpLen);
-        LOGI("Restored recurrent system-prompt checkpoint: %d / %d tokens (%zu bytes)",
-             commonPrefix, nPrompt, restored);
-        return true;
-    };
-
-    if (activeSeq == 1) {
-        // Slot 1 (internal/title inference): preserve seq_id = 0 unless unified KV pool lacks headroom
-        llama_memory_seq_rm(mem, 1, -1, -1);
-        const int estTitleGen = (max_tokens > 0) ? std::min(static_cast<int>(max_tokens), 256) : 256;
-        if (canShift &&
-            static_cast<int>(g_cached_tokens.size()) + nPrompt + estTitleGen > nCtx) {
-            LOGW("Unified KV headroom tight for seq 1 (cached=%zu + prompt=%d + gen=%d > nCtx=%d); clearing seq 0",
-                 g_cached_tokens.size(), nPrompt, estTitleGen, nCtx);
-            llama_memory_clear(mem, true);
-            g_cached_tokens.clear();
-        }
-    } else {
-        // Slot 0 (user chat): KV Prefix Caching against g_cached_tokens
-        const int maxCommon = std::min(static_cast<int>(g_cached_tokens.size()), nPrompt - 1);
-        while (commonPrefix < maxCommon &&
-               g_cached_tokens[static_cast<size_t>(commonPrefix)] == promptTokens[static_cast<size_t>(commonPrefix)]) {
-            ++commonPrefix;
-        }
-
-        if (commonPrefix > 0) {
-            if (commonPrefix < static_cast<int>(g_cached_tokens.size())) {
-                if (!llama_memory_seq_rm(mem, 0, commonPrefix, -1)) {
-                    // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm;
-                    // try restoring the system-prompt checkpoint before falling back to a full clear.
-                    if (!tryRestoreRecurrentCheckpoint()) {
-                        llama_memory_clear(mem, true);
-                        g_cached_tokens.clear();
-                        commonPrefix = 0;
-                    }
-                } else {
-                    g_cached_tokens.resize(static_cast<size_t>(commonPrefix));
-                    LOGI("KV prefix cache hit: reused %d / %d prompt tokens", commonPrefix, nPrompt);
-                }
-            } else {
-                // Exact prefix append: skip seq_rm so RWKV recurrent state is preserved intact
-                LOGI("KV prefix cache hit (exact): reused %d / %d prompt tokens", commonPrefix, nPrompt);
-            }
-        } else {
-            if (!tryRestoreRecurrentCheckpoint()) {
-                clearSeq0();
-            }
-        }
-    }
-
-    auto tStart = std::chrono::steady_clock::now();
-
-    if (on_prefill) {
-        on_prefill(commonPrefix, nPrompt, user_data);
-    }
-
-    // Prefill only uncached suffix [commonPrefix .. nPrompt) in chunks <= n_batch for responsive progress & cancellation
     int chunk = g_gpu_active ? 128 : 256;
     const int nBatch = static_cast<int>(llama_n_batch(g_ctx));
     if (nBatch > 0) {
@@ -806,99 +799,324 @@ PAIOS_API void paios_generate_stream(
     BatchGuard batchGuard(chunk);
     llama_batch & batch = batchGuard.batch;
 
-    const int checkpointPos =
-        (activeSeq == 0 && !canShift && commonPrefix == 0 && pinnedKeep > 0 && pinnedKeep < nPrompt)
-            ? pinnedKeep
-            : -1;
+    auto tStart = std::chrono::steady_clock::now();
+    int nPast = 0;
 
-    clear_last_llama_error();
-    for (int i = commonPrefix; i < nPrompt; ) {
-        if (g_cancel.load()) {
-            if (activeSeq == 1) {
-                llama_memory_seq_rm(mem, 1, -1, -1);
-            } else {
-                clearSeq0();
-            }
-            if (on_done) {
-                on_done("cancelled", 0, 0, 0.0, user_data);
-            }
+    if (hasImage) {
+        if (!g_mtmd_ctx || !g_supports_vision) {
+            emitError("Loaded GGUF model does not have a vision projector (mmproj)");
             return;
         }
-        int stepEnd = std::min(i + chunk, nPrompt);
-        if (checkpointPos > i && stepEnd > checkpointPos) {
-            stepEnd = checkpointPos;
+
+        std::string mmPrompt = promptStr;
+        const char * mediaMarker = mtmd_default_marker();
+        if (mmPrompt.find(mediaMarker) == std::string::npos) {
+            mmPrompt = std::string(mediaMarker) + "\n" + mmPrompt;
         }
-        const int cur = stepEnd - i;
-        batch.n_tokens = cur;
-        for (int k = 0; k < cur; ++k) {
-            batch.token[k] = promptTokens[static_cast<size_t>(i + k)];
-            batch.pos[k] = i + k;
-            batch.n_seq_id[k] = 1;
-            batch.seq_id[k][0] = activeSeq;
-            batch.logits[k] = (i + k == nPrompt - 1) ? 1 : 0;
-        }
-        const int rc = llama_decode(g_ctx, batch);
-        if (rc != 0) {
-            const std::string detail = get_last_llama_error();
-            if (activeSeq == 1) {
-                llama_memory_seq_rm(mem, 1, -1, -1);
-            } else {
-                clearSeq0();
+
+        mtmd_helper_bitmap_wrapper bmpWrap = mtmd_helper_bitmap_init_from_file(
+            g_mtmd_ctx, imagePath.c_str(), false, mtmd_helper_init_opt_default()
+        );
+        struct BitmapGuard {
+            mtmd_helper_bitmap_wrapper wrap;
+            ~BitmapGuard() {
+                if (wrap.bitmap) {
+                    mtmd_bitmap_free(wrap.bitmap);
+                }
+                if (wrap.video_ctx) {
+                    mtmd_helper_video_free(wrap.video_ctx);
+                }
             }
-            LOGE("llama_decode prefill failed: rc=%d pos=%d/%d commonPrefix=%d nCtx=%d nCtxSeq=%d seq=%d detail=%s",
-                 rc, i, nPrompt, commonPrefix, nCtx, nCtxSeq, static_cast<int>(activeSeq), detail.c_str());
+        } bmpGuard{bmpWrap};
+
+        if (!bmpGuard.wrap.bitmap) {
+            emitError("Failed to load image file for vision inference");
+            return;
+        }
+
+        struct ChunksGuard {
+            mtmd_input_chunks * ptr;
+            ChunksGuard() : ptr(mtmd_input_chunks_init()) {}
+            ~ChunksGuard() {
+                if (ptr) {
+                    mtmd_input_chunks_free(ptr);
+                }
+            }
+        } chunksGuard;
+
+        if (!chunksGuard.ptr) {
+            emitError("Failed to allocate multimodal input chunks");
+            return;
+        }
+
+        mtmd_input_text text{mmPrompt.c_str(), mmPrompt.size(), true, true};
+        const mtmd_bitmap * bmpPtr = bmpGuard.wrap.bitmap;
+        const int32_t tokRc = mtmd_tokenize(g_mtmd_ctx, chunksGuard.ptr, &text, &bmpPtr, 1);
+        if (tokRc != 0) {
+            emitError("Failed to tokenize multimodal prompt (rc=" + std::to_string(tokRc) + ")");
+            return;
+        }
+
+        if (!llama_memory_seq_rm(mem, activeSeq, -1, -1)) {
+            llama_memory_clear(mem, true);
+        }
+        g_cached_tokens.clear();
+
+        const int32_t totalTokens = static_cast<int32_t>(mtmd_helper_get_n_tokens(chunksGuard.ptr));
+        if (on_prefill) {
+            on_prefill(0, totalTokens, user_data);
+        }
+
+        clear_last_llama_error();
+        llama_pos newNPast = 0;
+        const int32_t evalRc = mtmd_helper_eval_chunks(
+            g_mtmd_ctx,
+            g_ctx,
+            chunksGuard.ptr,
+            0,
+            activeSeq,
+            chunk,
+            true,
+            &newNPast
+        );
+        if (evalRc != 0) {
+            const std::string detail = get_last_llama_error();
+            if (!llama_memory_seq_rm(mem, activeSeq, -1, -1)) {
+                llama_memory_clear(mem, true);
+            }
+            LOGE("mtmd_helper_eval_chunks failed: rc=%d totalTokens=%d seq=%d detail=%s",
+                 evalRc, totalTokens, static_cast<int>(activeSeq), detail.c_str());
             std::ostringstream errOss;
-            errOss << "llama_decode failed during prompt prefill"
-                   << " (rc=" << rc
-                   << ", pos=" << i << "/" << nPrompt
-                   << ", commonPrefix=" << commonPrefix
-                   << ", nCtx=" << nCtx
-                   << ", nCtxSeq=" << nCtxSeq
-                   << ", seq=" << static_cast<int>(activeSeq) << ")";
+            errOss << "Multimodal vision prefill failed (rc=" << evalRc << ")";
             if (!detail.empty()) {
                 errOss << ": " << detail;
             }
             emitError(errOss.str());
             return;
         }
-        i = stepEnd;
+
         if (on_prefill) {
-            on_prefill(i, nPrompt, user_data);
+            on_prefill(totalTokens, totalTokens, user_data);
         }
-        if (i == checkpointPos) {
-            constexpr size_t kMaxCheckpointBytes = 64u * 1024u * 1024u;
-            const size_t stateSize = llama_state_seq_get_size(g_ctx, 0);
-            if (stateSize > 0 && stateSize <= kMaxCheckpointBytes) {
-                g_sys_checkpoint_state.resize(stateSize);
-                const size_t copied = llama_state_seq_get_data(
-                    g_ctx,
-                    g_sys_checkpoint_state.data(),
-                    stateSize,
-                    0
-                );
-                if (copied > 0) {
-                    g_sys_checkpoint_state.resize(copied);
-                    g_sys_checkpoint_tokens.assign(
-                        promptTokens.begin(),
-                        promptTokens.begin() + checkpointPos
-                    );
-                    LOGI("Saved recurrent system-prompt checkpoint: %d tokens (%zu bytes)",
-                         checkpointPos, copied);
+        nPast = static_cast<int>(newNPast);
+    } else {
+        const int nPromptCap = static_cast<int>(promptStr.size()) + 128;
+        std::vector<llama_token> promptTokens(static_cast<size_t>(nPromptCap));
+        int nPrompt = llama_tokenize(
+            vocab, promptStr.c_str(), static_cast<int32_t>(promptStr.size()),
+            promptTokens.data(), nPromptCap, true, true
+        );
+        if (nPrompt < 0) {
+            promptTokens.resize(static_cast<size_t>(-nPrompt) + 16);
+            nPrompt = llama_tokenize(
+                vocab, promptStr.c_str(), static_cast<int32_t>(promptStr.size()),
+                promptTokens.data(), static_cast<int32_t>(promptTokens.size()), true, true
+            );
+        }
+        if (nPrompt <= 0) {
+            emitError("Failed to tokenize prompt");
+            return;
+        }
+        promptTokens.resize(static_cast<size_t>(nPrompt));
+
+        // Double-BOS guard: strip duplicate leading BOS if chat template already included one
+        const llama_token bos = llama_vocab_bos(vocab);
+        if (bos != LLAMA_TOKEN_NULL && promptTokens.size() >= 2 &&
+            promptTokens[0] == bos && promptTokens[1] == bos) {
+            promptTokens.erase(promptTokens.begin());
+            nPrompt = static_cast<int>(promptTokens.size());
+        }
+
+        const int pinnedKeep = (activeSeq == 0) ? std::clamp(static_cast<int>(n_keep), 0, nCtxSeq / 2) : 0;
+        if (nPrompt >= nCtxSeq - 32) {
+            const int targetLen = std::max(pinnedKeep + 16, nCtxSeq - 256);
+            if (nPrompt > targetLen) {
+                const int dropCount = nPrompt - targetLen;
+                const int eraseStart = std::min(pinnedKeep, nPrompt);
+                const int eraseEnd = std::min(nPrompt, eraseStart + dropCount);
+                if (eraseEnd > eraseStart) {
+                    promptTokens.erase(promptTokens.begin() + eraseStart, promptTokens.begin() + eraseEnd);
+                    nPrompt = static_cast<int>(promptTokens.size());
+                }
+            }
+        }
+
+        const bool canShift = llama_memory_can_shift(mem);
+        int commonPrefix = 0;
+
+        auto tryRestoreRecurrentCheckpoint = [&]() -> bool {
+            if (canShift || g_sys_checkpoint_state.empty() || g_sys_checkpoint_tokens.empty()) {
+                return false;
+            }
+            const size_t cpLen = g_sys_checkpoint_tokens.size();
+            if (cpLen >= static_cast<size_t>(nPrompt)) {
+                return false;
+            }
+            if (!std::equal(g_sys_checkpoint_tokens.begin(), g_sys_checkpoint_tokens.end(), promptTokens.begin())) {
+                return false;
+            }
+            llama_memory_clear(mem, true);
+            const size_t restored = llama_state_seq_set_data(
+                g_ctx,
+                g_sys_checkpoint_state.data(),
+                g_sys_checkpoint_state.size(),
+                0
+            );
+            if (restored == 0) {
+                LOGW("Failed to restore recurrent system-prompt checkpoint; falling back to cold prefill");
+                g_cached_tokens.clear();
+                commonPrefix = 0;
+                return false;
+            }
+            g_cached_tokens = g_sys_checkpoint_tokens;
+            commonPrefix = static_cast<int>(cpLen);
+            LOGI("Restored recurrent system-prompt checkpoint: %d / %d tokens (%zu bytes)",
+                 commonPrefix, nPrompt, restored);
+            return true;
+        };
+
+        if (activeSeq == 1) {
+            // Slot 1 (internal/title inference): preserve seq_id = 0 unless unified KV pool lacks headroom
+            llama_memory_seq_rm(mem, 1, -1, -1);
+            const int estTitleGen = (max_tokens > 0) ? std::min(static_cast<int>(max_tokens), 256) : 256;
+            if (canShift &&
+                static_cast<int>(g_cached_tokens.size()) + nPrompt + estTitleGen > nCtx) {
+                LOGW("Unified KV headroom tight for seq 1 (cached=%zu + prompt=%d + gen=%d > nCtx=%d); clearing seq 0",
+                     g_cached_tokens.size(), nPrompt, estTitleGen, nCtx);
+                llama_memory_clear(mem, true);
+                g_cached_tokens.clear();
+            }
+        } else {
+            // Slot 0 (user chat): KV Prefix Caching against g_cached_tokens
+            const int maxCommon = std::min(static_cast<int>(g_cached_tokens.size()), nPrompt - 1);
+            while (commonPrefix < maxCommon &&
+                   g_cached_tokens[static_cast<size_t>(commonPrefix)] == promptTokens[static_cast<size_t>(commonPrefix)]) {
+                ++commonPrefix;
+            }
+
+            if (commonPrefix > 0) {
+                if (commonPrefix < static_cast<int>(g_cached_tokens.size())) {
+                    if (!llama_memory_seq_rm(mem, 0, commonPrefix, -1)) {
+                        // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm;
+                        // try restoring the system-prompt checkpoint before falling back to a full clear.
+                        if (!tryRestoreRecurrentCheckpoint()) {
+                            llama_memory_clear(mem, true);
+                            g_cached_tokens.clear();
+                            commonPrefix = 0;
+                        }
+                    } else {
+                        g_cached_tokens.resize(static_cast<size_t>(commonPrefix));
+                        LOGI("KV prefix cache hit: reused %d / %d prompt tokens", commonPrefix, nPrompt);
+                    }
                 } else {
+                    // Exact prefix append: skip seq_rm so RWKV recurrent state is preserved intact
+                    LOGI("KV prefix cache hit (exact): reused %d / %d prompt tokens", commonPrefix, nPrompt);
+                }
+            } else {
+                if (!tryRestoreRecurrentCheckpoint()) {
+                    clearSeq0();
+                }
+            }
+        }
+
+        if (on_prefill) {
+            on_prefill(commonPrefix, nPrompt, user_data);
+        }
+
+        const int checkpointPos =
+            (activeSeq == 0 && !canShift && commonPrefix == 0 && pinnedKeep > 0 && pinnedKeep < nPrompt)
+                ? pinnedKeep
+                : -1;
+
+        clear_last_llama_error();
+        for (int i = commonPrefix; i < nPrompt; ) {
+            if (g_cancel.load()) {
+                if (activeSeq == 1) {
+                    llama_memory_seq_rm(mem, 1, -1, -1);
+                } else {
+                    clearSeq0();
+                }
+                if (on_done) {
+                    on_done("cancelled", 0, 0, 0.0, user_data);
+                }
+                return;
+            }
+            int stepEnd = std::min(i + chunk, nPrompt);
+            if (checkpointPos > i && stepEnd > checkpointPos) {
+                stepEnd = checkpointPos;
+            }
+            const int cur = stepEnd - i;
+            batch.n_tokens = cur;
+            for (int k = 0; k < cur; ++k) {
+                batch.token[k] = promptTokens[static_cast<size_t>(i + k)];
+                batch.pos[k] = i + k;
+                batch.n_seq_id[k] = 1;
+                batch.seq_id[k][0] = activeSeq;
+                batch.logits[k] = (i + k == nPrompt - 1) ? 1 : 0;
+            }
+            const int rc = llama_decode(g_ctx, batch);
+            if (rc != 0) {
+                const std::string detail = get_last_llama_error();
+                if (activeSeq == 1) {
+                    llama_memory_seq_rm(mem, 1, -1, -1);
+                } else {
+                    clearSeq0();
+                }
+                LOGE("llama_decode prefill failed: rc=%d pos=%d/%d commonPrefix=%d nCtx=%d nCtxSeq=%d seq=%d detail=%s",
+                     rc, i, nPrompt, commonPrefix, nCtx, nCtxSeq, static_cast<int>(activeSeq), detail.c_str());
+                std::ostringstream errOss;
+                errOss << "llama_decode failed during prompt prefill"
+                       << " (rc=" << rc
+                       << ", pos=" << i << "/" << nPrompt
+                       << ", commonPrefix=" << commonPrefix
+                       << ", nCtx=" << nCtx
+                       << ", nCtxSeq=" << nCtxSeq
+                       << ", seq=" << static_cast<int>(activeSeq) << ")";
+                if (!detail.empty()) {
+                    errOss << ": " << detail;
+                }
+                emitError(errOss.str());
+                return;
+            }
+            i = stepEnd;
+            if (on_prefill) {
+                on_prefill(i, nPrompt, user_data);
+            }
+            if (i == checkpointPos) {
+                constexpr size_t kMaxCheckpointBytes = 64u * 1024u * 1024u;
+                const size_t stateSize = llama_state_seq_get_size(g_ctx, 0);
+                if (stateSize > 0 && stateSize <= kMaxCheckpointBytes) {
+                    g_sys_checkpoint_state.resize(stateSize);
+                    const size_t copied = llama_state_seq_get_data(
+                        g_ctx,
+                        g_sys_checkpoint_state.data(),
+                        stateSize,
+                        0
+                    );
+                    if (copied > 0) {
+                        g_sys_checkpoint_state.resize(copied);
+                        g_sys_checkpoint_tokens.assign(
+                            promptTokens.begin(),
+                            promptTokens.begin() + checkpointPos
+                        );
+                        LOGI("Saved recurrent system-prompt checkpoint: %d tokens (%zu bytes)",
+                             checkpointPos, copied);
+                    } else {
+                        g_sys_checkpoint_state.clear();
+                        g_sys_checkpoint_tokens.clear();
+                    }
+                } else if (stateSize > kMaxCheckpointBytes) {
+                    LOGW("Skipping recurrent system-prompt checkpoint: state size %zu exceeds 64MB cap", stateSize);
                     g_sys_checkpoint_state.clear();
                     g_sys_checkpoint_tokens.clear();
                 }
-            } else if (stateSize > kMaxCheckpointBytes) {
-                LOGW("Skipping recurrent system-prompt checkpoint: state size %zu exceeds 64MB cap", stateSize);
-                g_sys_checkpoint_state.clear();
-                g_sys_checkpoint_tokens.clear();
             }
         }
-    }
 
-    int nPast = nPrompt;
-    if (activeSeq == 0) {
-        g_cached_tokens = promptTokens;
+        nPast = nPrompt;
+        if (activeSeq == 0) {
+            g_cached_tokens = promptTokens;
+        }
     }
 
     auto tPrefillEnd = std::chrono::steady_clock::now();
@@ -1085,7 +1303,7 @@ PAIOS_API void paios_generate_stream(
             break;
         }
         ++nPast;
-        if (activeSeq == 0) {
+        if (activeSeq == 0 && !hasImage) {
             g_cached_tokens.push_back(tok);
         }
     }

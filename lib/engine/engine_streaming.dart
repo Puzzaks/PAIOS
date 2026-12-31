@@ -1022,9 +1022,11 @@ extension AIEngineStreaming on AIEngine {
     if (myGenId != _streamGenerationId || _disposed) return;
 
     // Capture and persist any attached image before initializing/starting stream
+    final bool llamaWithoutVision =
+        isLlamaBackend && !llamaService.supportsVision;
     final Uint8List? attachedImageBytes =
-        isLlamaBackend ? null : pendingImageBytes;
-    if (isLlamaBackend &&
+        llamaWithoutVision ? null : pendingImageBytes;
+    if (llamaWithoutVision &&
         (pendingImageBytes != null || pendingImageName != null)) {
       pendingImageBytes = null;
       pendingImageName = null;
@@ -1047,7 +1049,7 @@ extension AIEngineStreaming on AIEngine {
       _turnImageBytesForMemory = null;
       _turnImagePathForMemory = savedImagePath;
       _turnChatIdForMemory = chatData.currentChat;
-    } else if (!isLlamaBackend && hasRetryImage) {
+    } else if (!llamaWithoutVision && hasRetryImage) {
       savedImagePath = chatData.lastImagePath;
       _turnImageBytesForMemory = null;
       _turnImagePathForMemory = savedImagePath;
@@ -1194,8 +1196,8 @@ extension AIEngineStreaming on AIEngine {
       ),
       stream: true,
       imageBytes:
-          (isLlamaBackend || hasAttachedImage) ? null : attachedImageBytes,
-      imagePath: isLlamaBackend ? null : imagePath,
+          (llamaWithoutVision || hasAttachedImage) ? null : attachedImageBytes,
+      imagePath: llamaWithoutVision ? null : imagePath,
       downsample: config.downsampleImages,
     );
     lastPrompt = effectiveUserPrompt;
@@ -1921,10 +1923,12 @@ extension AIEngineStreaming on AIEngine {
         enableThinking: false,
       ),
       stream: true,
-      imageBytes: (isLlamaBackend || hasAttachedImage)
+      imageBytes: ((isLlamaBackend && !llamaService.supportsVision) ||
+              hasAttachedImage)
           ? null
           : _turnImageBytesForMemory,
-      imagePath: isLlamaBackend ? null : imagePath,
+      imagePath:
+          (isLlamaBackend && !llamaService.supportsVision) ? null : imagePath,
       downsample: config.downsampleImages,
     );
 

@@ -85,14 +85,14 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeInitBackend(
     jobject /* thiz */,
     jstring jKernelDir,
     jstring jPackCacheDir,
-    jboolean jEnableG6Npu
+    jint npuMode
 ) {
     const std::string kernelDir = jstring_to_std(env, jKernelDir);
     const std::string packCacheDir = jstring_to_std(env, jPackCacheDir);
     const char * res = paios_init_backend(
         kernelDir.c_str(),
         packCacheDir.c_str(),
-        (jEnableG6Npu == JNI_TRUE) ? 1 : 0
+        static_cast<int32_t>(npuMode)
     );
     return cstr_to_jstring_and_free(env, res);
 }
@@ -105,21 +105,24 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeLoadModel(
     jint nCtx,
     jint nThreads,
     jint nThreadsBatch,
-    jboolean useNpu,
+    jint npuMode,
     jboolean useGpu,
     jint kvCacheType,
-    jint gpuLayerPercent
+    jint gpuLayerPercent,
+    jstring jMmprojPath
 ) {
     const std::string modelPath = jstring_to_std(env, jModelPath);
+    const std::string mmprojPath = jstring_to_std(env, jMmprojPath);
     const char * res = paios_load_model(
         modelPath.c_str(),
         static_cast<int32_t>(nCtx),
         static_cast<int32_t>(nThreads),
         static_cast<int32_t>(nThreadsBatch),
-        (useNpu == JNI_TRUE) ? 1 : 0,
+        static_cast<int32_t>(npuMode),
         (useGpu == JNI_TRUE) ? 1 : 0,
         static_cast<int32_t>(kvCacheType),
-        static_cast<int32_t>(gpuLayerPercent)
+        static_cast<int32_t>(gpuLayerPercent),
+        mmprojPath.empty() ? nullptr : mmprojPath.c_str()
     );
     return cstr_to_jstring_and_free(env, res);
 }
@@ -188,7 +191,8 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
     jobject callback,
     jint nKeep,
     jint seqId,
-    jstring jGrammar
+    jstring jGrammar,
+    jstring jImagePath
 ) {
     (void)seed;
     jclass cbClass = env->GetObjectClass(callback);
@@ -213,6 +217,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
 
     const std::string prompt = jstring_to_std(env, jPrompt);
     const std::string grammar = jstring_to_std(env, jGrammar);
+    const std::string imagePath = jstring_to_std(env, jImagePath);
 
     paios_generate_stream(
         prompt.c_str(),
@@ -224,6 +229,7 @@ Java_page_puzzak_geminilocal_PaiosLlamaBridge_nativeGenerateStream(
         static_cast<int32_t>(nKeep),
         static_cast<int32_t>(seqId),
         grammar.empty() ? nullptr : grammar.c_str(),
+        imagePath.empty() ? nullptr : imagePath.c_str(),
         jni_on_token,
         jni_on_prefill,
         jni_on_done,

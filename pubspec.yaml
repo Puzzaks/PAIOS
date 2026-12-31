@@ -2,7 +2,7 @@ name: geminilocal
 description: "Local AI, on-device client"
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.12.1+26123104
+version: 1.12.1+26123105
 
 environment:
   sdk: ^3.9.2

@@ -216,8 +216,14 @@ class HfGgufFile {
   final String downloadUrl;
   final int shardCount;
   final List<String> shardFilenames;
+  final String? mmprojFilename;
+  final String? mmprojPath;
+  final int mmprojSizeBytes;
+  final String? mmprojDownloadUrl;
 
   bool get isSplit => shardCount > 1;
+  bool get hasMmproj =>
+      mmprojDownloadUrl != null && mmprojDownloadUrl!.isNotEmpty;
 
   const HfGgufFile({
     required this.filename,
@@ -227,6 +233,24 @@ class HfGgufFile {
     required this.downloadUrl,
     this.shardCount = 1,
     this.shardFilenames = const <String>[],
+    this.mmprojFilename,
+    this.mmprojPath,
+    this.mmprojSizeBytes = 0,
+    this.mmprojDownloadUrl,
+  });
+}
+
+class _MmprojCandidate {
+  final String filename;
+  final String path;
+  final int sizeBytes;
+  final String downloadUrl;
+
+  const _MmprojCandidate({
+    required this.filename,
+    required this.path,
+    required this.sizeBytes,
+    required this.downloadUrl,
   });
 }
 
@@ -551,7 +575,8 @@ class HfGgufService {
       final applyFilter =
           normalizedFilter.isNotEmpty && normalizedFilter != 'ALL';
 
-      final files = <HfGgufFile>[];
+      final mmprojCandidates = <_MmprojCandidate>[];
+      final rawSingleFiles = <HfGgufFile>[];
       final splitGroups = <String, List<_SplitShardEntry>>{};
       for (final item in decoded) {
         if (item is! Map) continue;
@@ -560,21 +585,31 @@ class HfGgufService {
         if (path.isEmpty) continue;
         final lowerPath = path.toLowerCase();
         if (!lowerPath.endsWith('.gguf')) continue;
-        if (lowerPath.contains('mmproj')) continue;
 
         final filename = path.split('/').last;
-        final quant = extractQuantization(filename);
-        if (applyFilter && quant.toUpperCase() != normalizedFilter) {
-          continue;
-        }
-
         int sizeBytes = _asInt(item['size']);
         if (sizeBytes <= 0 && item['lfs'] is Map) {
           sizeBytes = _asInt((item['lfs'] as Map)['size']);
         }
-
         final downloadUrl =
             'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(path)}';
+
+        if (lowerPath.contains('mmproj')) {
+          mmprojCandidates.add(
+            _MmprojCandidate(
+              filename: filename,
+              path: path,
+              sizeBytes: sizeBytes,
+              downloadUrl: downloadUrl,
+            ),
+          );
+          continue;
+        }
+
+        final quant = extractQuantization(filename);
+        if (applyFilter && quant.toUpperCase() != normalizedFilter) {
+          continue;
+        }
 
         final shardMatch = _splitShardRegex.firstMatch(path);
         if (shardMatch != null) {
@@ -597,7 +632,7 @@ class HfGgufService {
           }
         }
 
-        files.add(
+        rawSingleFiles.add(
           HfGgufFile(
             filename: filename,
             path: path,
@@ -609,6 +644,42 @@ class HfGgufService {
           ),
         );
       }
+
+      _MmprojCandidate? bestMmproj;
+      if (mmprojCandidates.isNotEmpty) {
+        int mmprojRank(_MmprojCandidate c) {
+          final lower = c.filename.toLowerCase();
+          if (lower.contains('bf16')) return 1;
+          if (lower.contains('f16')) return 0;
+          if (lower.contains('q8_0')) return 2;
+          if (lower.contains('f32')) return 3;
+          return 4;
+        }
+
+        mmprojCandidates.sort((a, b) {
+          final cmp = mmprojRank(a).compareTo(mmprojRank(b));
+          if (cmp != 0) return cmp;
+          return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
+        });
+        bestMmproj = mmprojCandidates.first;
+      }
+
+      final files = <HfGgufFile>[
+        for (final f in rawSingleFiles)
+          HfGgufFile(
+            filename: f.filename,
+            path: f.path,
+            sizeBytes: f.sizeBytes,
+            quantization: f.quantization,
+            downloadUrl: f.downloadUrl,
+            shardCount: f.shardCount,
+            shardFilenames: f.shardFilenames,
+            mmprojFilename: bestMmproj?.filename,
+            mmprojPath: bestMmproj?.path,
+            mmprojSizeBytes: bestMmproj?.sizeBytes ?? 0,
+            mmprojDownloadUrl: bestMmproj?.downloadUrl,
+          ),
+      ];
 
       for (final group in splitGroups.values) {
         if (group.isEmpty) continue;
@@ -631,6 +702,10 @@ class HfGgufService {
             shardFilenames: List<String>.unmodifiable(
               group.map((shard) => shard.path),
             ),
+            mmprojFilename: bestMmproj?.filename,
+            mmprojPath: bestMmproj?.path,
+            mmprojSizeBytes: bestMmproj?.sizeBytes ?? 0,
+            mmprojDownloadUrl: bestMmproj?.downloadUrl,
           ),
         );
       }

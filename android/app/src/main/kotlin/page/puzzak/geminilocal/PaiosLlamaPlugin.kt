@@ -269,7 +269,9 @@ class PaiosLlamaPlugin :
             "getDeviceInfo" -> result.success(buildDeviceInfo())
 
             "initBackend" -> {
-                val enableG6Npu = call.argument<Boolean>("enableG6Npu") ?: false
+                val enableG6Npu = call.argument<Boolean>("enableG6Npu")
+                    ?: call.argument<Boolean>("useNpu")
+                    ?: false
                 handleInitBackend(enableG6Npu, result)
             }
 
@@ -286,6 +288,7 @@ class PaiosLlamaPlugin :
                 val useGpu = call.argument<Boolean>("useGpu") ?: false
                 val kvCacheType = call.argument<Number>("kvCacheType")?.toInt() ?: 0
                 val gpuLayerPercent = call.argument<Number>("gpuLayerPercent")?.toInt() ?: 100
+                val mmprojPath = call.argument<String>("mmprojPath")?.trim().orEmpty()
                 handleLoadModel(
                     modelPath,
                     nCtx,
@@ -295,6 +298,7 @@ class PaiosLlamaPlugin :
                     useGpu,
                     kvCacheType,
                     gpuLayerPercent,
+                    mmprojPath,
                     result
                 )
             }
@@ -328,6 +332,8 @@ class PaiosLlamaPlugin :
             }
 
             "deleteNpuKernels" -> handleDeleteNpuKernels(result)
+
+            "removeG4NpuKernels" -> handleRemoveG4NpuKernels(result)
 
             "pickGgufFile" -> handlePickGgufFile(result)
 
@@ -403,6 +409,7 @@ class PaiosLlamaPlugin :
         val nKeep = (args?.get("nKeep") as? Number)?.toInt() ?: 0
         val seqId = (args?.get("seqId") as? Number)?.toInt() ?: 0
         val grammar = args?.get("grammar") as? String ?: ""
+        val imagePath = (args?.get("imagePath") as? String)?.trim() ?: ""
 
         val cancelled = AtomicBoolean(false)
         currentStreamCancelled?.set(true)
@@ -518,6 +525,7 @@ class PaiosLlamaPlugin :
             nKeep = nKeep,
             seqId = seqId,
             grammar = grammar,
+            imagePath = imagePath,
             keepAliveLabel = keepAliveLabel,
             callback = callback
         )
@@ -733,6 +741,28 @@ class PaiosLlamaPlugin :
         Pair(totalBytes, fileCount)
     }.getOrDefault(Pair(0L, 0))
 
+    private fun getG4KernelsDir(): File = File(appContext.filesDir, "g4npu_kernels")
+
+    private fun areKernelsInstalled(): Boolean =
+        kernelsDir.exists() && (
+            File(kernelsDir, "manifest.txt").exists() ||
+                File(kernelsDir, "kernels.manifest").exists() ||
+                kernelsDir.walkTopDown().any { it.isFile && it.name.endsWith(".bin") }
+            )
+
+    private fun areG4KernelsInstalled(): Boolean =
+        File(getG4KernelsDir(), "manifest.txt").exists()
+
+    private fun resolveNpuMode(useNpu: Boolean): Int = when {
+        !useNpu -> 0
+        PaiosLlamaRuntime.isTensorG6Device() && areKernelsInstalled() -> 1
+        PaiosLlamaRuntime.isTensorG4Device() && areG4KernelsInstalled() -> 2
+        else -> 0
+    }
+
+    private fun resolveKernelsDirForMode(npuMode: Int): File =
+        if (npuMode == 2) getG4KernelsDir() else kernelsDir
+
     private fun buildDeviceInfo(): Map<String, Any?> {
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
         val board = Build.BOARD ?: ""
@@ -744,18 +774,11 @@ class PaiosLlamaPlugin :
             File("/vendor/lib64/libedgetpu_litert.so").exists() ||
                 File("/system_ext/lib64/libedgetpu_litert.so").exists()
 
-        val isTensorG6 =
-            socModel.contains("G6", ignoreCase = true) ||
-                board.contains("santafe", ignoreCase = true) ||
-                board.contains("laguna", ignoreCase = true) ||
-                board.contains("malibu", ignoreCase = true) ||
-                deviceModel.contains("Pixel 11", ignoreCase = true)
-
-        val kernelsInstalled = kernelsDir.exists() && (
-            File(kernelsDir, "manifest.txt").exists() ||
-                File(kernelsDir, "kernels.manifest").exists() ||
-                kernelsDir.walkTopDown().any { it.isFile && it.name.endsWith(".bin") }
-            )
+        val isTensorG6 = PaiosLlamaRuntime.isTensorG6Device()
+        val isTensorG4 = PaiosLlamaRuntime.isTensorG4Device()
+        val kernelsInstalled = areKernelsInstalled()
+        val g4KernelsDir = getG4KernelsDir()
+        val g4KernelsInstalled = areG4KernelsInstalled()
 
         val memSnapshot = readMemorySnapshot(appContext)
         val totalRamBytes = (memSnapshot["totalRamBytes"] as? Long) ?: 0L
@@ -777,17 +800,22 @@ class PaiosLlamaPlugin :
             "board" to board,
             "hardware" to hardware,
             "isTensorG6" to isTensorG6,
+            "isTensorG4" to isTensorG4,
             "hasEdgeTpuLib" to hasEdgeTpuLib,
             "kernelsDir" to kernelsDir.absolutePath,
+            "g4KernelsDir" to g4KernelsDir.absolutePath,
             "modelsDir" to modelsDir.absolutePath,
             "packCacheDir" to packCacheDir.absolutePath,
             "kernelsInstalled" to kernelsInstalled,
+            "g4KernelsInstalled" to g4KernelsInstalled,
             "libraryLoaded" to PaiosLlamaBridge.isLibraryLoaded,
             "loadError" to PaiosLlamaBridge.loadError,
             "loadedModelPath" to PaiosLlamaRuntime.loadedModelPath,
             "loadedModelDesc" to PaiosLlamaRuntime.loadedModelDesc,
+            "loadedMmprojPath" to PaiosLlamaRuntime.loadedMmprojPath,
             "nCtxTrain" to PaiosLlamaRuntime.loadedNCtxTrain,
             "supportsThinking" to PaiosLlamaRuntime.loadedSupportsThinking,
+            "supportsVision" to PaiosLlamaRuntime.loadedSupportsVision,
             "cpuCores" to Runtime.getRuntime().availableProcessors(),
             "npuActive" to PaiosLlamaRuntime.npuActive,
             "gpuActive" to PaiosLlamaRuntime.gpuActive,
@@ -810,7 +838,7 @@ class PaiosLlamaPlugin :
 
     // ── Native Operations ─────────────────────────────────────────────────────
 
-    private fun handleInitBackend(enableG6Npu: Boolean, result: MethodChannel.Result) {
+    private fun handleInitBackend(useNpu: Boolean, result: MethodChannel.Result) {
         if (!PaiosLlamaBridge.isLibraryLoaded) {
             result.success(
                 mapOf(
@@ -823,7 +851,9 @@ class PaiosLlamaPlugin :
 
         PaiosLlamaRuntime.nativeExecutor.execute {
             try {
-                val json = PaiosLlamaRuntime.initBackendSync(appContext, enableG6Npu)
+                val npuMode = resolveNpuMode(useNpu)
+                val targetKernelsDir = resolveKernelsDirForMode(npuMode)
+                val json = PaiosLlamaRuntime.initBackendSync(appContext, npuMode, targetKernelsDir)
                 val map = LinkedHashMap(jsonObjectToMap(json))
                 if (json.has("vulkan_available")) {
                     map["vulkanAvailable"] = json.optBoolean("vulkan_available", false)
@@ -847,6 +877,7 @@ class PaiosLlamaPlugin :
         useGpu: Boolean,
         kvCacheType: Int,
         gpuLayerPercent: Int,
+        mmprojPath: String,
         result: MethodChannel.Result
     ) {
         if (!PaiosLlamaBridge.isLibraryLoaded) {
@@ -863,6 +894,8 @@ class PaiosLlamaPlugin :
 
         PaiosLlamaRuntime.nativeExecutor.execute {
             try {
+                val npuMode = resolveNpuMode(useNpu)
+                val targetKernelsDir = resolveKernelsDirForMode(npuMode)
                 val memBefore = readMemorySnapshot(appContext)
                 val json = PaiosLlamaRuntime.loadModelSync(
                     context = appContext,
@@ -870,10 +903,12 @@ class PaiosLlamaPlugin :
                     nCtx = nCtx,
                     nThreads = nThreads,
                     nThreadsBatch = nThreadsBatch,
-                    useNpu = useNpu,
+                    npuMode = npuMode,
                     useGpu = useGpu,
                     kvCacheType = kvCacheType,
-                    gpuLayerPercent = gpuLayerPercent
+                    gpuLayerPercent = gpuLayerPercent,
+                    mmprojPath = mmprojPath,
+                    kernelsDir = targetKernelsDir
                 )
                 val memAfter = readMemorySnapshot(appContext)
                 val availBeforeMB = bytesToMb((memBefore["availRamBytes"] as? Long) ?: 0L)
@@ -885,7 +920,7 @@ class PaiosLlamaPlugin :
                 val lowMem = (memAfter["lowMemory"] as? Boolean) ?: false
                 val loadOk = json.optBoolean("ok", false)
                 val memLog =
-                    "[PaiosMem] loadModel(ok=$loadOk, npu=$useNpu, gpu=$useGpu): " +
+                    "[PaiosMem] loadModel(ok=$loadOk, npuMode=$npuMode, gpu=$useGpu): " +
                         "avail=${availBeforeMB}MB -> ${availAfterMB}MB (deltaAvail=${deltaAvailMB}MB), " +
                         "appPss=${appPssBeforeMB}MB -> ${appPssAfterMB}MB (deltaPss=${deltaPssMB}MB), " +
                         "lowMem=$lowMem"
@@ -902,6 +937,8 @@ class PaiosLlamaPlugin :
                     map["nCtxTrain"] = json.optInt("n_ctx_train", 0)
                 }
                 map["supportsThinking"] = PaiosLlamaRuntime.loadedSupportsThinking
+                map["supportsVision"] = PaiosLlamaRuntime.loadedSupportsVision
+                map["loadedMmprojPath"] = PaiosLlamaRuntime.loadedMmprojPath
                 mainHandler.post { result.success(map) }
             } catch (t: Throwable) {
                 Log.e(TAG, "loadModel failed", t)
@@ -1072,6 +1109,29 @@ class PaiosLlamaPlugin :
         }
     }
 
+    private fun handleRemoveG4NpuKernels(result: MethodChannel.Result) {
+        pluginScope.launch {
+            try {
+                val g4Dir = getG4KernelsDir()
+                if (g4Dir.exists()) {
+                    g4Dir.deleteRecursively()
+                }
+                val g4CacheDir = File(appContext.cacheDir, "g4npu")
+                if (g4CacheDir.exists()) {
+                    g4CacheDir.deleteRecursively()
+                }
+                withContext(Dispatchers.Main) {
+                    result.success(true)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "removeG4NpuKernels failed", e)
+                withContext(Dispatchers.Main) {
+                    result.error("DELETE_G4_KERNELS_ERROR", e.message ?: e.javaClass.simpleName, null)
+                }
+            }
+        }
+    }
+
     private fun handleGetStorageBreakdown(result: MethodChannel.Result) {
         pluginScope.launch {
             try {
@@ -1088,8 +1148,12 @@ class PaiosLlamaPlugin :
                     }
                 }
 
-                val (npuKernelsBytes, _) = dirSizeAndCount(kernelsDir)
-                val (npuPackCacheBytes, _) = dirSizeAndCount(packCacheDir)
+                val (g6KernelsBytes, _) = dirSizeAndCount(kernelsDir)
+                val (g4KernelsBytes, _) = dirSizeAndCount(getG4KernelsDir())
+                val npuKernelsBytes = g6KernelsBytes + g4KernelsBytes
+                val (g6PackCacheBytes, _) = dirSizeAndCount(packCacheDir)
+                val (g4PackCacheBytes, _) = dirSizeAndCount(File(appContext.cacheDir, "g4npu"))
+                val npuPackCacheBytes = g6PackCacheBytes + g4PackCacheBytes
 
                 val chatImageDirs = listOfNotNull(
                     File(appContext.cacheDir, "paios_api_images"),

@@ -42,7 +42,7 @@ object PaiosLlamaBridge {
     external fun nativeInitBackend(
         kernelDir: String,
         packCacheDir: String,
-        enableG6Npu: Boolean
+        npuMode: Int
     ): String
 
     external fun nativeLoadModel(
@@ -50,10 +50,11 @@ object PaiosLlamaBridge {
         nCtx: Int,
         nThreads: Int,
         nThreadsBatch: Int,
-        useNpu: Boolean,
+        npuMode: Int,
         useGpu: Boolean,
         kvCacheType: Int,
-        gpuLayerPercent: Int
+        gpuLayerPercent: Int,
+        mmprojPath: String
     ): String
 
     external fun nativeUnloadModel()
@@ -74,7 +75,8 @@ object PaiosLlamaBridge {
         callback: Any,
         nKeep: Int,
         seqId: Int,
-        grammar: String
+        grammar: String,
+        imagePath: String
     )
 
     external fun nativeSaveSessionState(path: String): String

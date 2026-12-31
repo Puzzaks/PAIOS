@@ -323,13 +323,21 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
         final LlamaDeviceInfo? info = llama.deviceInfo;
 
         final bool isG6 = info?.isTensorG6 == true;
-        final bool kernelsInstalled = info?.kernelsInstalled == true;
+        final bool isG4 = !isG6 && info?.isTensorG4 == true;
+        final bool isNpuDevice = isG6 || isG4;
+        final bool kernelsInstalled = isG6
+            ? info?.kernelsInstalled == true
+            : (isG4 ? info?.g4KernelsInstalled == true : false);
+        final bool anyNpuActive = engine.config.llamaUseNpu &&
+            ((info?.isTensorG6 ?? false) || (info?.isTensorG4 ?? false));
         final bool gpuActive = info?.gpuActive == true;
         final bool isThermalWarm = (info?.thermalStatus ?? 0) >= 2;
         final bool showThinkingBadge =
             llama.isModelLoaded && llama.supportsThinking;
+        final bool showVisionBadge =
+            llama.isModelLoaded && llama.supportsVision;
         final bool showVulkanToggle = llama.hasVulkanBackend;
-        final bool showSecondaryVulkanBadge = isG6
+        final bool showSecondaryVulkanBadge = isNpuDevice
             ? (llama.hasVulkanBackend || gpuActive)
             : (!gpuActive && llama.hasVulkanBackend);
 
@@ -344,34 +352,39 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
             ? engine.dict.value("gguf_device_npu_ready")
             : isG6
                 ? engine.dict.value("gguf_device_npu_need_kernels")
-                : gpuActive
-                    ? engine.dict.value("gguf_vulkan_ready")
-                    : engine.dict.value("gguf_device_cpu_mode");
+                : (isG4 && kernelsInstalled)
+                    ? 'Tensor G4 NPU Ready'
+                    : isG4
+                        ? 'Tensor G4 NPU'
+                        : gpuActive
+                            ? engine.dict.value("gguf_vulkan_ready")
+                            : engine.dict.value("gguf_device_cpu_mode");
 
-        final Color badgeBg = (isG6 && kernelsInstalled)
+        final Color badgeBg = (isNpuDevice && kernelsInstalled)
             ? colorScheme.primaryContainer
-            : isG6
+            : isNpuDevice
                 ? colorScheme.tertiaryContainer
                 : gpuActive
                     ? colorScheme.secondaryContainer
                     : colorScheme.surfaceContainerHighest;
-        final Color badgeFg = (isG6 && kernelsInstalled)
+        final Color badgeFg = (isNpuDevice && kernelsInstalled)
             ? colorScheme.onPrimaryContainer
-            : isG6
+            : isNpuDevice
                 ? colorScheme.onTertiaryContainer
                 : gpuActive
                     ? colorScheme.onSecondaryContainer
                     : colorScheme.onSurfaceVariant;
-        final IconData badgeIcon = (isG6 && kernelsInstalled)
+        final IconData badgeIcon = (isNpuDevice && kernelsInstalled)
             ? Icons.bolt_rounded
-            : isG6
+            : isNpuDevice
                 ? Icons.memory_rounded
                 : gpuActive
                     ? Icons.bolt_rounded
                     : Icons.developer_board_rounded;
 
-        final bool isDownloadingKernels =
-            llama.isDownloading && llama.activeDownloadId == 'g6_kernels';
+        final bool isDownloadingKernels = llama.isDownloading &&
+            (llama.activeDownloadId == 'g6_kernels' ||
+                llama.activeDownloadId == 'g4_kernels');
         final bool isDownloadingOtherCustom = llama.isDownloading &&
             !isDownloadingKernels &&
             !LlamaLocalService.curatedPresets
@@ -550,12 +563,51 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                             );
                           },
                         ),
-                        if (showThinkingBadge || isThermalWarm) ...[
+                        if (showThinkingBadge ||
+                            showVisionBadge ||
+                            isThermalWarm) ...[
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
                             runSpacing: 6,
                             children: [
+                              if (showVisionBadge)
+                                Container(
+                                  key: const ValueKey<String>(
+                                    'gguf_vision_mode_badge',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.primaryContainer,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.visibility_outlined,
+                                        size: 14,
+                                        color: colorScheme.onPrimaryContainer,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          'Vision',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: textTheme.labelSmall?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            color:
+                                                colorScheme.onPrimaryContainer,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               if (showThinkingBadge)
                                 Container(
                                   key: const ValueKey<String>(
@@ -681,10 +733,14 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                       ],
                     ),
                   ),
-                  if (isG6) ...[
+                  if (isNpuDevice) ...[
                     CardContents.turn(
-                      title: engine.dict.value("gguf_npu_toggle"),
-                      subtitle: engine.dict.value("gguf_npu_toggle_desc"),
+                      title: isG6
+                          ? engine.dict.value("gguf_npu_toggle")
+                          : 'Tensor G4 NPU Acceleration (Experimental)',
+                      subtitle: isG6
+                          ? engine.dict.value("gguf_npu_toggle_desc")
+                          : 'Run quantized GGUF layers on Pixel 9 Tensor G4 NPU (disables Vulkan GPU).',
                       action: () {
                         HapticFeedback.selectionClick();
                         engine.setLlamaUseNpu(!engine.llamaUseNpu);
@@ -710,7 +766,10 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      engine.dict.value("gguf_kernels_title"),
+                                      isG6
+                                          ? engine.dict
+                                              .value("gguf_kernels_title")
+                                          : 'Tensor G4 NPU Kernels',
                                       style: textTheme.titleSmall?.copyWith(
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -746,14 +805,21 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                       ? null
                                       : () async {
                                           HapticFeedback.lightImpact();
-                                          await llama.deleteG6NpuKernels();
+                                          if (isG6) {
+                                            await llama.deleteG6NpuKernels();
+                                          } else {
+                                            await llama.removeG4NpuKernels();
+                                          }
                                         },
                                   icon: const Icon(
                                     Icons.delete_outline_rounded,
                                     size: 18,
                                   ),
                                   label: Text(
-                                    engine.dict.value("gguf_kernels_delete"),
+                                    isG6
+                                        ? engine.dict
+                                            .value("gguf_kernels_delete")
+                                        : 'Remove Kernels',
                                   ),
                                 )
                               else
@@ -762,8 +828,11 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                       ? null
                                       : () async {
                                           HapticFeedback.lightImpact();
-                                          final ok = await llama
-                                              .downloadG6NpuKernels();
+                                          final ok = isG6
+                                              ? await llama
+                                                  .downloadG6NpuKernels()
+                                              : await llama
+                                                  .downloadG4NpuKernels();
                                           if (!ok && context.mounted) {
                                             ScaffoldMessenger.of(context)
                                                 .showSnackBar(
@@ -782,7 +851,10 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                     size: 18,
                                   ),
                                   label: Text(
-                                    engine.dict.value("gguf_kernels_download"),
+                                    isG6
+                                        ? engine.dict
+                                            .value("gguf_kernels_download")
+                                        : 'Download G4 Kernels',
                                   ),
                                 ),
                             ],
@@ -793,7 +865,9 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                               context,
                               engine,
                               llama,
-                              title: engine.dict.value("gguf_kernels_title"),
+                              title: isG6
+                                  ? engine.dict.value("gguf_kernels_title")
+                                  : 'Tensor G4 NPU Kernels',
                               nested: true,
                             ),
                           ],
@@ -1157,6 +1231,40 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                           color: colorScheme.onSurfaceVariant,
                                         ),
                                       ),
+                                      if (model.hasVision)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color:
+                                                colorScheme.tertiaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.visibility_outlined,
+                                                size: 12,
+                                                color: colorScheme
+                                                    .onTertiaryContainer,
+                                              ),
+                                              const SizedBox(width: 3),
+                                              Text(
+                                                'Vision',
+                                                style: textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: colorScheme
+                                                      .onTertiaryContainer,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
                                       if (model.isSplit)
                                         Container(
                                           padding: const EdgeInsets.symmetric(
@@ -1335,8 +1443,7 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                           nCtx: engine.llamaContextSize,
                           kvCacheType: engine.llamaKvCacheType,
                           ramReserveMb: engine.config.llamaRamReserveMb,
-                          npuMode: engine.config.llamaUseNpu &&
-                              (llama.deviceInfo?.isTensorG6 ?? false),
+                          npuMode: anyNpuActive,
                         );
 
                         return Padding(

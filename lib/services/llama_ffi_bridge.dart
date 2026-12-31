@@ -371,6 +371,7 @@ typedef _PaiosLoadModelNative = Pointer<Uint8> Function(
   Int32 useGpu,
   Int32 kvCacheType,
   Int32 gpuLayerPercent,
+  Pointer<Uint8> mmprojPath,
 );
 typedef _PaiosLoadModelDart = Pointer<Uint8> Function(
   Pointer<Uint8> modelPath,
@@ -381,6 +382,7 @@ typedef _PaiosLoadModelDart = Pointer<Uint8> Function(
   int useGpu,
   int kvCacheType,
   int gpuLayerPercent,
+  Pointer<Uint8> mmprojPath,
 );
 
 typedef _PaiosUnloadModelNative = Void Function();
@@ -414,6 +416,7 @@ typedef _PaiosGenerateStreamNative = Void Function(
   Int32 nKeep,
   Int32 seqId,
   Pointer<Uint8> grammar,
+  Pointer<Uint8> imagePath,
   Pointer<NativeFunction<_PaiosOnTokenNative>> onToken,
   Pointer<NativeFunction<_PaiosOnPrefillNative>> onPrefill,
   Pointer<NativeFunction<_PaiosOnDoneNative>> onDone,
@@ -430,6 +433,7 @@ typedef _PaiosGenerateStreamDart = void Function(
   int nKeep,
   int seqId,
   Pointer<Uint8> grammar,
+  Pointer<Uint8> imagePath,
   Pointer<NativeFunction<_PaiosOnTokenNative>> onToken,
   Pointer<NativeFunction<_PaiosOnPrefillNative>> onPrefill,
   Pointer<NativeFunction<_PaiosOnDoneNative>> onDone,
@@ -657,7 +661,11 @@ void _llamaWorkerEntry(SendPort mainSendPort) {
           final useGpu = args['useGpu'] == true ? 1 : 0;
           final kvCacheType = (args['kvCacheType'] as int?) ?? 0;
           final gpuLayerPercent = (args['gpuLayerPercent'] as int?) ?? 100;
+          final mmprojPath = (args['mmprojPath'] ?? '').toString().trim();
           final pathPtr = _Win32Heap.toNativeUtf8(modelPath);
+          final mmprojPtr = mmprojPath.isNotEmpty
+              ? _Win32Heap.toNativeUtf8(mmprojPath)
+              : Pointer<Uint8>.fromAddress(0);
           try {
             final raw = b.consumeString(
               b.loadModel(
@@ -669,6 +677,7 @@ void _llamaWorkerEntry(SendPort mainSendPort) {
                 useGpu,
                 kvCacheType,
                 gpuLayerPercent,
+                mmprojPtr,
               ),
             );
             final parsed = _parseJsonMap(raw);
@@ -676,6 +685,7 @@ void _llamaWorkerEntry(SendPort mainSendPort) {
             replyPort.send(parsed);
           } finally {
             _Win32Heap.free(pathPtr);
+            _Win32Heap.free(mmprojPtr);
           }
           break;
 
@@ -781,10 +791,14 @@ void _llamaWorkerEntry(SendPort mainSendPort) {
           final nKeep = (args['nKeep'] as int?) ?? 0;
           final seqId = (args['seqId'] as int?) ?? 0;
           final grammar = (args['grammar'] ?? '').toString();
+          final imagePath = (args['imagePath'] ?? '').toString().trim();
 
           final promptPtr = _Win32Heap.toNativeUtf8(prompt);
           final stopPtr = _Win32Heap.toNativeUtf8(stopJoined);
           final grammarPtr = _Win32Heap.toNativeUtf8(grammar);
+          final imagePathPtr = imagePath.isNotEmpty
+              ? _Win32Heap.toNativeUtf8(imagePath)
+              : Pointer<Uint8>.fromAddress(0);
 
           final onTokenCb = NativeCallable<_PaiosOnTokenNative>.isolateLocal(
             (Pointer<Uint8> piece, int tokenCount, Pointer<Void> _) {
@@ -841,6 +855,7 @@ void _llamaWorkerEntry(SendPort mainSendPort) {
               nKeep,
               seqId,
               grammarPtr,
+              imagePathPtr,
               onTokenCb.nativeFunction,
               onPrefillCb.nativeFunction,
               onDoneCb.nativeFunction,
@@ -855,6 +870,7 @@ void _llamaWorkerEntry(SendPort mainSendPort) {
             _Win32Heap.free(promptPtr);
             _Win32Heap.free(stopPtr);
             _Win32Heap.free(grammarPtr);
+            _Win32Heap.free(imagePathPtr);
             replyPort.send(<String, dynamic>{'type': 'end'});
           }
           break;
@@ -910,6 +926,8 @@ class LlamaFfiBridge {
   String? _loadedModelDesc;
   int _loadedNCtxTrain = 0;
   bool _loadedSupportsThinking = false;
+  bool _loadedSupportsVision = false;
+  String? _loadedMmprojPath;
   String? _cachedModelsDir;
   String? _cachedStateDir;
 
@@ -1084,8 +1102,11 @@ class LlamaFfiBridge {
       'modelsDir': modelsDir,
       'backends': _backends,
       'isTensorG6': false,
+      'isTensorG4': false,
       'hasEdgeTpuLib': false,
       'kernelsInstalled': false,
+      'g4KernelsInstalled': false,
+      'g4KernelsDir': '',
       'libraryLoaded': _libraryLoaded,
       'npuActive': false,
       'loadedModelPath': _loadedModelPath,
@@ -1102,6 +1123,8 @@ class LlamaFfiBridge {
       'cpuCores': Platform.numberOfProcessors,
       'nCtxTrain': _loadedNCtxTrain,
       'supportsThinking': _loadedSupportsThinking,
+      'supportsVision': _loadedSupportsVision,
+      'loadedMmprojPath': _loadedMmprojPath,
       'appPssBytes': rssBytes,
       'appNativePssBytes': 0,
       'ramThresholdBytes': 0,
@@ -1142,6 +1165,7 @@ class LlamaFfiBridge {
     bool useGpu = false,
     int kvCacheType = 0,
     int gpuLayerPercent = 100,
+    String mmprojPath = '',
   }) async {
     if (!isSupportedPlatform) {
       return <String, dynamic>{
@@ -1164,6 +1188,7 @@ class LlamaFfiBridge {
       'useGpu': useGpu,
       'kvCacheType': kvCacheType,
       'gpuLayerPercent': gpuLayerPercent,
+      'mmprojPath': mmprojPath,
     });
 
     if (res['ok'] == true) {
@@ -1172,6 +1197,14 @@ class LlamaFfiBridge {
       _loadedNCtxTrain = (res['n_ctx_train'] as num?)?.toInt() ?? 0;
       _loadedSupportsThinking =
           _detectSupportsThinking(modelPath, _loadedModelDesc);
+      _loadedSupportsVision = res['supports_vision'] == true;
+      final rawMmproj = res['mmproj_path']?.toString().trim();
+      _loadedMmprojPath =
+          (rawMmproj != null && rawMmproj.isNotEmpty && rawMmproj != 'null')
+              ? rawMmproj
+              : (_loadedSupportsVision && mmprojPath.trim().isNotEmpty
+                  ? mmprojPath.trim()
+                  : null);
       _gpuActive = res['gpu_active'] == true;
       if (res.containsKey('vulkan_available')) {
         _vulkanAvailable = res['vulkan_available'] == true;
@@ -1203,6 +1236,8 @@ class LlamaFfiBridge {
     _loadedModelDesc = null;
     _loadedNCtxTrain = 0;
     _loadedSupportsThinking = false;
+    _loadedSupportsVision = false;
+    _loadedMmprojPath = null;
     _gpuActive = false;
   }
 
@@ -1235,6 +1270,7 @@ class LlamaFfiBridge {
     int nKeep = 0,
     int seqId = 0,
     String grammar = '',
+    String imagePath = '',
   }) {
     late final StreamController<Map<String, dynamic>> controller;
     ReceivePort? streamPort;
@@ -1290,6 +1326,7 @@ class LlamaFfiBridge {
               'nKeep': nKeep,
               'seqId': seqId,
               'grammar': grammar,
+              'imagePath': imagePath,
             },
             'replyPort': port.sendPort,
           });

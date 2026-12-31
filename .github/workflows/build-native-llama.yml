@@ -1,4 +1,4 @@
-name: Build Native llama.cpp (G6NPU + Vulkan)
+name: Build Native llama.cpp (G6NPU + G4NPU + Vulkan + MTMD)
 
 on:
   push:
@@ -51,7 +51,7 @@ jobs:
           git fetch --depth 1 origin "${{ inputs.llama_commit || 'fd27b2034905f8dadd8bd6d2cc44595f4929d391' }}"
           git checkout FETCH_HEAD
 
-      - name: Wire GGML_G6NPU & patches
+      - name: Wire GGML_G6NPU, GGML_G4NPU & patches
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -92,6 +92,11 @@ jobs:
               t = t.replace('register_backend(ggml_backend_cpu_reg());', 'register_backend(ggml_backend_cpu_reg());\n#ifdef GGML_USE_G6NPU\n        if (!getenv("GGML_DISABLE_G6NPU")) register_backend(ggml_backend_g6npu_reg());\n#endif')
               reg.write_text(t)
           PY
+          NPU_DIR="$(pwd)/native_work/pixel-tensor-npu"
+          LLAMA_DIR="$(pwd)/native_work/llama.cpp"
+          if [ -f "${NPU_DIR}/g4/backends/ggml/wire_g4npu.sh" ]; then
+            bash "${NPU_DIR}/g4/backends/ggml/wire_g4npu.sh" "${LLAMA_DIR}"
+          fi
           cd native_work/llama.cpp
           git apply ../pixel-tensor-npu/llama/patches/mmap-no-prefetch.patch || true
           git apply ../pixel-tensor-npu/llama/patches/sched-fa-offload.patch || true
@@ -111,9 +116,12 @@ jobs:
           set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
           set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
           set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+          set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
           set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
           set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
           set(GGML_G6NPU ON CACHE BOOL "" FORCE)
+          set(GGML_G4NPU ON CACHE BOOL "" FORCE)
           add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../llama.cpp llama_cpp_build)
           add_library(paios_llama SHARED
             ${CMAKE_CURRENT_SOURCE_DIR}/../../native/paios_llama_core.cpp
@@ -123,7 +131,7 @@ jobs:
             ${CMAKE_CURRENT_SOURCE_DIR}/../../native
           )
           target_compile_definitions(paios_llama PRIVATE PAIOS_LLAMA_EXPORTS)
-          target_link_libraries(paios_llama PRIVATE llama ggml log dl)
+          target_link_libraries(paios_llama PRIVATE llama ggml mtmd log dl)
           EOF
           VULKAN_FLAG="ON"
           if [ "${{ inputs.enable_vulkan }}" = "false" ]; then
@@ -190,6 +198,8 @@ jobs:
           set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
           set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
           set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+          set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
           set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
           set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
           set(GGML_G6NPU OFF CACHE BOOL "" FORCE)
@@ -202,7 +212,7 @@ jobs:
             ${CMAKE_CURRENT_SOURCE_DIR}/../../native
           )
           target_compile_definitions(paios_llama PRIVATE PAIOS_LLAMA_EXPORTS)
-          target_link_libraries(paios_llama PRIVATE llama ggml log dl)
+          target_link_libraries(paios_llama PRIVATE llama ggml mtmd log dl)
           EOF
           VULKAN_FLAG="ON"
           if [ "${{ inputs.enable_vulkan }}" = "false" ]; then
@@ -290,6 +300,8 @@ jobs:
           set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
           set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
           set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+          set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+          set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
           set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
           set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
           set(GGML_G6NPU OFF CACHE BOOL "" FORCE)
@@ -301,7 +313,7 @@ jobs:
             ${CMAKE_CURRENT_SOURCE_DIR}/../../native
           )
           target_compile_definitions(paios_llama PRIVATE PAIOS_LLAMA_EXPORTS)
-          target_link_libraries(paios_llama PRIVATE llama ggml)
+          target_link_libraries(paios_llama PRIVATE llama ggml mtmd)
           '@ | Set-Content -Path native_work/wrapper/CMakeLists.txt -Encoding UTF8
 
           $vulkanFlag = "OFF"

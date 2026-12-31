@@ -4,6 +4,8 @@ extension AIEngineLlama on AIEngine {
   // Local llama.cpp / GGUF inference backend controls (AICore remains default)
   String get inferenceBackend => config.inferenceBackend;
   bool get isLlamaBackend => config.inferenceBackend == 'llama_cpp';
+  bool get isActiveBackendVisionAvailable =>
+      isLlamaBackend ? llamaService.supportsVision : true;
   String get llamaModelPath => config.llamaModelPath;
   bool get llamaUseNpu => config.llamaUseNpu;
   bool get llamaUseGpu => config.llamaUseGpu;
@@ -77,8 +79,6 @@ extension AIEngineLlama on AIEngine {
       isError = false;
       status = '';
     } else if (normalized == 'llama_cpp') {
-      pendingImageBytes = null;
-      pendingImageName = null;
       await _exitDemoModeForLocalGguf();
       _isInitialAiCoreProbing = false;
       await llamaService.refreshStatus();
@@ -92,6 +92,10 @@ extension AIEngineLlama on AIEngine {
           gpuLayerPercent: llamaGpuLayerPercent,
           nThreads: llamaThreads,
         );
+      }
+      if (!llamaService.supportsVision) {
+        pendingImageBytes = null;
+        pendingImageName = null;
       }
       if (llamaService.isModelLoaded) {
         isAvailable = true;
@@ -283,7 +287,7 @@ extension AIEngineLlama on AIEngine {
         } catch (_) {}
       }
       final bool effectiveNpuMode =
-          config.llamaUseNpu && (llamaService.deviceInfo?.g6NpuSupported ?? false);
+          config.llamaUseNpu && (llamaService.deviceInfo?.anyNpuSupported ?? false);
       final int reserveMb = config.llamaRamReserveMb.clamp(0, 4096);
       final int reserveBytes = reserveMb * 1024 * 1024;
       final int availRamBytes = llamaService.deviceInfo?.availRamBytes ?? 0;
@@ -336,8 +340,10 @@ extension AIEngineLlama on AIEngine {
       if (ok) {
         config.llamaModelPath = path;
         config.inferenceBackend = 'llama_cpp';
-        pendingImageBytes = null;
-        pendingImageName = null;
+        if (!llamaService.supportsVision) {
+          pendingImageBytes = null;
+          pendingImageName = null;
+        }
         await config.saveLlamaConfig();
         await _exitDemoModeForLocalGguf();
         _isInitialAiCoreProbing = false;
@@ -430,6 +436,7 @@ extension AIEngineLlama on AIEngine {
         return _streamLlamaBackend(
           prompt: prompt,
           config: config,
+          imagePath: imagePath,
           systemInstructions: systemInstructions,
           chatHistory: chatHistory,
         );
@@ -450,6 +457,7 @@ extension AIEngineLlama on AIEngine {
     return _streamLlamaBackend(
       prompt: prompt,
       config: config,
+      imagePath: imagePath,
       systemInstructions: systemInstructions,
       chatHistory: chatHistory,
     );
@@ -458,6 +466,7 @@ extension AIEngineLlama on AIEngine {
   Stream<AiEvent> _streamLlamaBackend({
     required String prompt,
     required GenerationConfig config,
+    String? imagePath,
     String? systemInstructions,
     List<Map<String, String>>? chatHistory,
   }) async* {
@@ -484,11 +493,18 @@ extension AIEngineLlama on AIEngine {
     final effectiveSystem =
         (systemInstructions ?? _lastLlamaSystemInstructions).trim();
     final history = chatHistory ?? _buildLlamaChatHistory();
+    final String? trimmedImagePath = imagePath?.trim();
+    final bool attachVisionImage = trimmedImagePath != null &&
+        trimmedImagePath.isNotEmpty &&
+        llamaService.supportsVision;
+    final String userContent = attachVisionImage
+        ? (prompt.contains('<__media__>') ? prompt : '<__media__>\n$prompt')
+        : prompt;
     final messages = <Map<String, String>>[
       if (effectiveSystem.isNotEmpty)
         {'role': 'system', 'content': effectiveSystem},
       ...history,
-      {'role': 'user', 'content': prompt},
+      {'role': 'user', 'content': userContent},
     ];
     String formattedPrompt = await llamaService.formatChat(messages);
     final bool supportsThink = llamaService.supportsThinking;
@@ -527,6 +543,7 @@ extension AIEngineLlama on AIEngine {
       seqId: 0,
       parseThinkingTags: true,
       startsInsideThink: shouldThink && promptEndsWithThink,
+      imagePath: attachVisionImage ? trimmedImagePath : null,
     );
   }
 

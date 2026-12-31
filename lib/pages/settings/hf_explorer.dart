@@ -573,14 +573,23 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     final String downloadId = '${repo.id}/${file.filename}';
     final bool isDownloadingThis = llama.isDownloading &&
         (llama.activeDownloadId == downloadId ||
+            llama.activeDownloadId == '${repo.id}:${file.filename}' ||
+            (file.mmprojFilename != null &&
+                (llama.activeDownloadId == '${repo.id}/${file.mmprojFilename}' ||
+                    llama.activeDownloadId ==
+                        '${repo.id}:${file.mmprojFilename}')) ||
             file.shardFilenames.any(
-              (String s) => llama.activeDownloadId == '${repo.id}/$s',
+              (String s) =>
+                  llama.activeDownloadId == '${repo.id}/$s' ||
+                  llama.activeDownloadId == '${repo.id}:$s',
             ));
     final List<QueuedGgufDownload> queuedForFile = llama.queuedDownloads
         .where(
           (QueuedGgufDownload q) =>
               q.repoId == repo.id &&
               (q.filename == file.filename ||
+                  (file.mmprojFilename != null &&
+                      q.filename == file.mmprojFilename) ||
                   file.shardFilenames.contains(q.filename)),
         )
         .toList();
@@ -588,13 +597,16 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     final bool isLoadedThis = installed != null &&
         llama.isModelLoaded &&
         llama.loadedModelPath == installed.path;
+    final int effectiveSizeBytes =
+        file.sizeBytes + (file.hasMmproj ? file.mmprojSizeBytes : 0);
     final RamFitLevel ramFit = llama.evaluateRamFit(
-      file.sizeBytes,
+      effectiveSizeBytes,
       nCtx: engine.llamaContextSize,
       kvCacheType: engine.llamaKvCacheType,
       ramReserveMb: engine.config.llamaRamReserveMb,
       npuMode: engine.config.llamaUseNpu &&
-          (llama.deviceInfo?.isTensorG6 ?? false),
+          ((llama.deviceInfo?.isTensorG6 ?? false) ||
+              (llama.deviceInfo?.isTensorG4 ?? false)),
     );
 
     return Padding(
@@ -638,6 +650,35 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                           ),
                         ),
                       ),
+                    if (file.hasMmproj)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.tertiaryContainer,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.visibility_outlined,
+                              size: 11,
+                              color: colorScheme.onTertiaryContainer,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Vision',
+                              style: textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onTertiaryContainer,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     if (file.isSplit)
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -658,7 +699,9 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                       ),
                     if (file.sizeBytes > 0)
                       Text(
-                        engine.convertSize(file.sizeBytes, false),
+                        file.hasMmproj && file.mmprojSizeBytes > 0
+                            ? '${engine.convertSize(file.sizeBytes, false)} + ${engine.convertSize(file.mmprojSizeBytes, false)}'
+                            : engine.convertSize(file.sizeBytes, false),
                         style: textTheme.labelSmall?.copyWith(
                           color: colorScheme.primary,
                           fontWeight: FontWeight.w600,
@@ -774,6 +817,9 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                   displayName: file.filename,
                   expectedBytes: file.sizeBytes > 0 ? file.sizeBytes : null,
                   shardFilenames: file.shardFilenames,
+                  mmprojRepoPath: file.mmprojPath,
+                  mmprojFilename: file.mmprojFilename,
+                  mmprojSizeBytes: file.mmprojSizeBytes,
                 );
                 if (!context.mounted) return;
                 if (result == null &&
@@ -821,12 +867,13 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
             .where(
               (HfGgufFile f) =>
                   llama.evaluateRamFit(
-                    f.sizeBytes,
+                    f.sizeBytes + (f.hasMmproj ? f.mmprojSizeBytes : 0),
                     nCtx: engine.llamaContextSize,
                     kvCacheType: engine.llamaKvCacheType,
                     ramReserveMb: engine.config.llamaRamReserveMb,
                     npuMode: engine.config.llamaUseNpu &&
-                        (llama.deviceInfo?.isTensorG6 ?? false),
+                        ((llama.deviceInfo?.isTensorG6 ?? false) ||
+                            (llama.deviceInfo?.isTensorG4 ?? false)),
                   ) !=
                   RamFitLevel.mayOom,
             )

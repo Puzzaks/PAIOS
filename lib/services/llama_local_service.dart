@@ -18,8 +18,11 @@ class LlamaDeviceInfo {
   final String modelsDir;
   final String backends;
   final bool isTensorG6;
+  final bool isTensorG4;
   final bool hasEdgeTpuLib;
   final bool kernelsInstalled;
+  final bool g4KernelsInstalled;
+  final String? g4KernelsDir;
   final bool libraryLoaded;
   final bool npuActive;
   final String? loadedModelPath;
@@ -36,12 +39,16 @@ class LlamaDeviceInfo {
   final int cpuCores;
   final int nCtxTrain;
   final bool supportsThinking;
+  final bool supportsVision;
+  final String? loadedMmprojPath;
   final int appPssBytes;
   final int appNativePssBytes;
   final int ramThresholdBytes;
   final int swapFreeBytes;
 
   bool get g6NpuSupported => isTensorG6 && kernelsInstalled;
+  bool get g4NpuSupported => isTensorG4 && g4KernelsInstalled;
+  bool get anyNpuSupported => g6NpuSupported || g4NpuSupported;
 
   const LlamaDeviceInfo({
     required this.abi,
@@ -52,8 +59,11 @@ class LlamaDeviceInfo {
     required this.modelsDir,
     required this.backends,
     required this.isTensorG6,
+    this.isTensorG4 = false,
     required this.hasEdgeTpuLib,
     required this.kernelsInstalled,
+    this.g4KernelsInstalled = false,
+    this.g4KernelsDir,
     required this.libraryLoaded,
     required this.npuActive,
     this.loadedModelPath,
@@ -70,6 +80,8 @@ class LlamaDeviceInfo {
     this.cpuCores = 8,
     this.nCtxTrain = 0,
     this.supportsThinking = false,
+    this.supportsVision = false,
+    this.loadedMmprojPath,
     this.appPssBytes = 0,
     this.appNativePssBytes = 0,
     this.ramThresholdBytes = 0,
@@ -110,8 +122,11 @@ class LlamaDeviceInfo {
       modelsDir: (map['modelsDir'] ?? '').toString(),
       backends: (map['backends'] ?? '').toString(),
       isTensorG6: _asBool(map['isTensorG6']),
+      isTensorG4: _asBool(map['isTensorG4']),
       hasEdgeTpuLib: _asBool(map['hasEdgeTpuLib']),
       kernelsInstalled: _asBool(map['kernelsInstalled']),
+      g4KernelsInstalled: _asBool(map['g4KernelsInstalled']),
+      g4KernelsDir: _nonEmptyString(map['g4KernelsDir']),
       libraryLoaded: _asBool(map['libraryLoaded']),
       npuActive: _asBool(map['npuActive']),
       loadedModelPath: _nonEmptyString(map['loadedModelPath']),
@@ -128,6 +143,9 @@ class LlamaDeviceInfo {
       cpuCores: _asInt(map['cpuCores']) > 0 ? _asInt(map['cpuCores']) : 8,
       nCtxTrain: _asInt(map['nCtxTrain']),
       supportsThinking: _asBool(map['supportsThinking']),
+      supportsVision: _asBool(map['supportsVision'] ?? map['supports_vision']),
+      loadedMmprojPath:
+          _nonEmptyString(map['loadedMmprojPath'] ?? map['mmproj_path']),
       appPssBytes: _asInt(map['appPssBytes']),
       appNativePssBytes: _asInt(map['appNativePssBytes']),
       ramThresholdBytes: _asInt(map['ramThresholdBytes']),
@@ -215,6 +233,8 @@ class LocalGgufModel {
   final List<String> shardPaths;
   final int shardCount;
   final int expectedShardCount;
+  final String? mmprojPath;
+  final int mmprojSizeBytes;
 
   const LocalGgufModel({
     required this.name,
@@ -223,10 +243,13 @@ class LocalGgufModel {
     this.shardPaths = const <String>[],
     this.shardCount = 1,
     this.expectedShardCount = 1,
+    this.mmprojPath,
+    this.mmprojSizeBytes = 0,
   });
 
   bool get isSplit => expectedShardCount > 1;
   bool get isComplete => shardCount >= expectedShardCount;
+  bool get hasVision => mmprojPath != null && mmprojPath!.isNotEmpty;
 
   factory LocalGgufModel.fromMap(Map<dynamic, dynamic> map) {
     final rawSize = map['sizeBytes'];
@@ -235,12 +258,24 @@ class LocalGgufModel {
         : (rawSize is num
             ? rawSize.toInt()
             : int.tryParse(rawSize?.toString() ?? '') ?? 0);
+    final rawMmprojSize = map['mmprojSizeBytes'];
+    final int parsedMmprojSize = rawMmprojSize is int
+        ? rawMmprojSize
+        : (rawMmprojSize is num
+            ? rawMmprojSize.toInt()
+            : int.tryParse(rawMmprojSize?.toString() ?? '') ?? 0);
     final path = (map['path'] ?? '').toString();
+    final rawMmproj = map['mmprojPath']?.toString().trim();
     return LocalGgufModel(
       name: (map['name'] ?? '').toString(),
       path: path,
       sizeBytes: parsedSize,
       shardPaths: path.isNotEmpty ? <String>[path] : const <String>[],
+      mmprojPath:
+          (rawMmproj != null && rawMmproj.isNotEmpty && rawMmproj != 'null')
+              ? rawMmproj
+              : null,
+      mmprojSizeBytes: parsedMmprojSize,
     );
   }
 }
@@ -363,9 +398,199 @@ class LlamaLocalService extends ChangeNotifier {
     return base;
   }
 
+  static final RegExp _mmprojQuantTokenRegex = RegExp(
+    r'^(?:iq[1-4](?:_[a-z0-9]+)?|q[2-8](?:_[0-9a-z]+)?|f16|bf16|f32|fp16|fp32|int4|int8)$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _paramTokenRegex = RegExp(
+    r'^\d+(?:\.\d+)?[bm]$',
+    caseSensitive: false,
+  );
+
+  static const Set<String> _mmprojNoiseTokens = <String>{
+    'gguf',
+    'mmproj',
+    'model',
+    'models',
+    'instruct',
+    'chat',
+    'it',
+    'hf',
+    'qat',
+    'vision',
+    'projector',
+    'clip',
+    'bartowski',
+    'unsloth',
+    'lmstudio',
+    'community',
+    'quantized',
+    'ggml',
+    'org',
+    'k',
+    'm',
+    's',
+    'l',
+    'xl',
+    'xs',
+    'xxs',
+  };
+
+  static bool _isMmprojFilename(String filename) {
+    final lower = _basename(filename).toLowerCase();
+    return lower.endsWith('.gguf') && lower.contains('mmproj');
+  }
+
+  static String _repoSlug(String repoId) {
+    final trimmed = repoId.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed
+        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+  }
+
+  static Set<String> _extractModelTokens(String raw) {
+    final cleaned = raw.toLowerCase().endsWith('.gguf')
+        ? raw.substring(0, raw.length - 5).toLowerCase()
+        : raw.toLowerCase();
+    final parts = cleaned.split(RegExp(r'[^a-z0-9.]+'));
+    final tokens = <String>{};
+    for (final rawPart in parts) {
+      final part = rawPart.replaceAll(RegExp(r'^\.+|\.+$'), '');
+      if (part.isEmpty) continue;
+      if (_mmprojNoiseTokens.contains(part)) continue;
+      if (_mmprojQuantTokenRegex.hasMatch(part)) continue;
+      tokens.add(part);
+    }
+    return tokens;
+  }
+
+  static int _mmprojPrecisionRank(String filename) {
+    final lower = _basename(filename).toLowerCase();
+    if (lower.contains('bf16')) return 1;
+    if (lower.contains('f16')) return 0;
+    if (lower.contains('q8_0')) return 2;
+    if (lower.contains('f32')) return 3;
+    return 4;
+  }
+
+  static LocalGgufModel? _findCompanionMmproj(
+    LocalGgufModel model,
+    List<LocalGgufModel> dirMmprojs, {
+    required int chatModelsInDir,
+  }) {
+    if (dirMmprojs.isEmpty) return null;
+    final modelFile = _basename(model.path.isNotEmpty ? model.path : model.name);
+    final modelStem = _cleanModelDisplayName(modelFile).toLowerCase();
+    final modelTokens = _extractModelTokens(modelStem);
+    final modelParamTokens =
+        modelTokens.where(_paramTokenRegex.hasMatch).toSet();
+
+    LocalGgufModel? bestMatch;
+    int bestTier = 999;
+    double bestScore = -1.0;
+    int bestRank = 999;
+
+    for (final mm in dirMmprojs) {
+      final mmFile = _basename(mm.path.isNotEmpty ? mm.path : mm.name);
+      final mmLower = mmFile.toLowerCase();
+      final mmStem = _cleanModelDisplayName(mmFile).toLowerCase();
+      final rank = _mmprojPrecisionRank(mmFile);
+
+      int? tier;
+      double score = 0.0;
+
+      // Tier 1: Direct <model-stem>.mmproj.gguf / <model-stem>-mmproj*.gguf
+      if (mmLower == '$modelStem.mmproj.gguf' ||
+          mmLower == '$modelStem-mmproj.gguf' ||
+          mmLower == '${modelStem}_mmproj.gguf' ||
+          mmStem.startsWith('$modelStem.mmproj') ||
+          mmStem.startsWith('$modelStem-mmproj') ||
+          mmStem.startsWith('${modelStem}_mmproj')) {
+        tier = 1;
+        score = 100.0;
+      }
+
+      // Tier 2: <repo-slug>__mmproj-...gguf collision-free naming
+      if (tier == null && mmFile.contains('__')) {
+        final slugPrefix = mmFile.split('__').first.trim();
+        final slugLower = slugPrefix.toLowerCase();
+        if (slugLower.isNotEmpty &&
+            modelFile.toLowerCase().startsWith('${slugLower}__')) {
+          tier = 2;
+          score = 95.0;
+        } else {
+          final slugTokens = _extractModelTokens(slugPrefix);
+          final slugParamTokens =
+              slugTokens.where(_paramTokenRegex.hasMatch).toSet();
+          final paramConflict = modelParamTokens.isNotEmpty &&
+              slugParamTokens.isNotEmpty &&
+              modelParamTokens.intersection(slugParamTokens).isEmpty;
+          if (!paramConflict &&
+              slugTokens.isNotEmpty &&
+              modelTokens.isNotEmpty) {
+            final shared = modelTokens.intersection(slugTokens);
+            final denom = modelTokens.length < slugTokens.length
+                ? modelTokens.length
+                : slugTokens.length;
+            final ratio = denom > 0 ? shared.length / denom : 0.0;
+            if ((shared.length >= 2 && ratio >= 0.5) ||
+                (shared.length == 1 && denom == 1 && shared.first.length >= 3)) {
+              tier = 2;
+              score = shared.length * 10.0 + ratio;
+            }
+          }
+        }
+      }
+
+      // Tier 3: Shared normalized model tokens in filename
+      if (tier == null && !mmFile.contains('__')) {
+        final mmTokens = _extractModelTokens(mmStem);
+        final mmParamTokens = mmTokens.where(_paramTokenRegex.hasMatch).toSet();
+        final paramConflict = modelParamTokens.isNotEmpty &&
+            mmParamTokens.isNotEmpty &&
+            modelParamTokens.intersection(mmParamTokens).isEmpty;
+        if (!paramConflict && mmTokens.isNotEmpty && modelTokens.isNotEmpty) {
+          final shared = modelTokens.intersection(mmTokens);
+          final denom = modelTokens.length < mmTokens.length
+              ? modelTokens.length
+              : mmTokens.length;
+          final ratio = denom > 0 ? shared.length / denom : 0.0;
+          if ((shared.length >= 2 && ratio >= 0.5) ||
+              (shared.length == 1 && denom == 1 && shared.first.length >= 3)) {
+            tier = 3;
+            score = shared.length * 10.0 + ratio;
+          }
+        } else if (mmTokens.isEmpty && chatModelsInDir == 1) {
+          // Generic mmproj-F16.gguf when it's the sole model in the directory.
+          tier = 4;
+          score = 1.0;
+        }
+      }
+
+      if (tier != null) {
+        final bool isBetter = tier < bestTier ||
+            (tier == bestTier && score > bestScore) ||
+            (tier == bestTier && score == bestScore && rank < bestRank);
+        if (isBetter) {
+          bestMatch = mm;
+          bestTier = tier;
+          bestScore = score;
+          bestRank = rank;
+        }
+      }
+    }
+
+    return bestMatch;
+  }
+
   static List<LocalGgufModel> groupLocalModels(List<LocalGgufModel> rawModels) {
     if (rawModels.isEmpty) return const <LocalGgufModel>[];
     final List<LocalGgufModel> singles = <LocalGgufModel>[];
+    final Map<String, List<LocalGgufModel>> mmprojByDir =
+        <String, List<LocalGgufModel>>{};
     final Map<
             String,
             ({
@@ -377,6 +602,12 @@ class LlamaLocalService extends ChangeNotifier {
 
     for (final model in rawModels) {
       final filename = _basename(model.path.isNotEmpty ? model.path : model.name);
+      if (_isMmprojFilename(filename)) {
+        final dirKey = _dirname(model.path).toLowerCase();
+        mmprojByDir.putIfAbsent(dirKey, () => <LocalGgufModel>[]).add(model);
+        continue;
+      }
+
       final match = splitShardRegex.firstMatch(filename);
       if (match == null) {
         singles.add(
@@ -389,6 +620,8 @@ class LlamaLocalService extends ChangeNotifier {
                 : (model.path.isNotEmpty ? <String>[model.path] : const <String>[]),
             shardCount: 1,
             expectedShardCount: 1,
+            mmprojPath: model.mmprojPath,
+            mmprojSizeBytes: model.mmprojSizeBytes,
           ),
         );
         continue;
@@ -406,6 +639,8 @@ class LlamaLocalService extends ChangeNotifier {
             shardPaths: model.path.isNotEmpty ? <String>[model.path] : const <String>[],
             shardCount: 1,
             expectedShardCount: 1,
+            mmprojPath: model.mmprojPath,
+            mmprojSizeBytes: model.mmprojSizeBytes,
           ),
         );
         continue;
@@ -443,11 +678,54 @@ class LlamaLocalService extends ChangeNotifier {
           shardPaths: paths,
           shardCount: paths.length,
           expectedShardCount: group.expectedCount,
+          mmprojPath: primary.mmprojPath,
+          mmprojSizeBytes: primary.mmprojSizeBytes,
         ),
       );
     }
 
-    return List<LocalGgufModel>.unmodifiable(grouped);
+    if (mmprojByDir.isEmpty) {
+      return List<LocalGgufModel>.unmodifiable(grouped);
+    }
+
+    final Map<String, int> dirModelCounts = <String, int>{};
+    for (final m in grouped) {
+      final dirKey = _dirname(m.path).toLowerCase();
+      dirModelCounts[dirKey] = (dirModelCounts[dirKey] ?? 0) + 1;
+    }
+
+    final List<LocalGgufModel> paired = <LocalGgufModel>[];
+    for (final m in grouped) {
+      if (m.hasVision) {
+        paired.add(m);
+        continue;
+      }
+      final dirKey = _dirname(m.path).toLowerCase();
+      final dirMmprojs = mmprojByDir[dirKey] ?? const <LocalGgufModel>[];
+      final matched = _findCompanionMmproj(
+        m,
+        dirMmprojs,
+        chatModelsInDir: dirModelCounts[dirKey] ?? 1,
+      );
+      if (matched != null) {
+        paired.add(
+          LocalGgufModel(
+            name: m.name,
+            path: m.path,
+            sizeBytes: m.sizeBytes,
+            shardPaths: m.shardPaths,
+            shardCount: m.shardCount,
+            expectedShardCount: m.expectedShardCount,
+            mmprojPath: matched.path,
+            mmprojSizeBytes: matched.sizeBytes,
+          ),
+        );
+      } else {
+        paired.add(m);
+      }
+    }
+
+    return List<LocalGgufModel>.unmodifiable(paired);
   }
 
   LlamaDeviceInfo? _deviceInfo;
@@ -507,6 +785,7 @@ class LlamaLocalService extends ChangeNotifier {
       (_deviceInfo?.backends.toLowerCase().contains('vulkan') ?? false) ||
       (_deviceInfo?.vulkanAvailable ?? false);
   bool get supportsThinking => _deviceInfo?.supportsThinking ?? false;
+  bool get supportsVision => _deviceInfo?.supportsVision ?? false;
   String? get loadedModelPath => _deviceInfo?.loadedModelPath;
 
   String? get loadedModelName {
@@ -894,6 +1173,7 @@ class LlamaLocalService extends ChangeNotifier {
     String kvCacheType = 'f16',
     int gpuLayerPercent = 100,
     int nThreads = 0,
+    String? mmprojPath,
   }) async {
     if (!_supportsLocalLlama) {
       _lastError = 'Local GGUF inference is only available on Android and Windows.';
@@ -909,9 +1189,20 @@ class LlamaLocalService extends ChangeNotifier {
     _lastError = null;
     _safeNotifyListeners();
 
-    final bool effectiveUseNpu = useNpu &&
-        (_deviceInfo?.isTensorG6 ?? false) &&
-        (_deviceInfo?.kernelsInstalled ?? false);
+    String effectiveMmprojPath = mmprojPath?.trim() ?? '';
+    if (effectiveMmprojPath.isEmpty) {
+      for (final m in _localModels) {
+        if (m.path == path || m.shardPaths.contains(path)) {
+          if (m.mmprojPath != null && m.mmprojPath!.trim().isNotEmpty) {
+            effectiveMmprojPath = m.mmprojPath!.trim();
+          }
+          break;
+        }
+      }
+    }
+
+    final bool effectiveUseNpu =
+        useNpu && (_deviceInfo?.anyNpuSupported ?? false);
     final String normalizedKv = kvCacheType.trim().toLowerCase();
     final int kvTypeInt = switch (normalizedKv) {
       'q8_0' => 1,
@@ -923,7 +1214,7 @@ class LlamaLocalService extends ChangeNotifier {
     final String name = path.replaceAll('\\', '/').split('/').last;
     _log(
       'info',
-      'GGUF: Loading $name (ctx=$nCtx, npu=$effectiveUseNpu, gpu=$useGpu, kv=$kvCacheType, gpuLayers=$clampedGpuLayers%, threads=$effectiveThreads)',
+      'GGUF: Loading $name (ctx=$nCtx, npu=$effectiveUseNpu, gpu=$useGpu, kv=$kvCacheType, gpuLayers=$clampedGpuLayers%, threads=$effectiveThreads, vision=${effectiveMmprojPath.isNotEmpty})',
     );
     bool ok = false;
     try {
@@ -937,6 +1228,7 @@ class LlamaLocalService extends ChangeNotifier {
               useGpu: useGpu,
               kvCacheType: kvTypeInt,
               gpuLayerPercent: clampedGpuLayers,
+              mmprojPath: effectiveMmprojPath,
             )
           : await _methodChannel.invokeMethod<dynamic>(
               'loadModel',
@@ -949,6 +1241,7 @@ class LlamaLocalService extends ChangeNotifier {
                 'useGpu': useGpu,
                 'kvCacheType': kvTypeInt,
                 'gpuLayerPercent': clampedGpuLayers,
+                'mmprojPath': effectiveMmprojPath,
               },
             );
       if (res is bool) {
@@ -1316,6 +1609,7 @@ class LlamaLocalService extends ChangeNotifier {
     required int nKeep,
     required int seqId,
     required String grammar,
+    String? imagePath,
   }) async* {
     yield const <String, dynamic>{'status': 'Loading'};
     final stopwatch = Stopwatch()..start();
@@ -1330,6 +1624,7 @@ class LlamaLocalService extends ChangeNotifier {
       nKeep: nKeep,
       seqId: seqId,
       grammar: grammar,
+      imagePath: imagePath?.trim() ?? '',
     )) {
       final type = ev['type']?.toString() ?? '';
       if (type == 'prefill') {
@@ -1393,6 +1688,7 @@ class LlamaLocalService extends ChangeNotifier {
     int nKeep = 0,
     int seqId = 0,
     String grammar = '',
+    String? imagePath,
     bool parseThinkingTags = true,
     bool startsInsideThink = false,
   }) async* {
@@ -1412,6 +1708,7 @@ class LlamaLocalService extends ChangeNotifier {
       _lastDoneGenTimeMs = null;
       _lastDoneTokenCount = null;
     }
+    final String effectiveImagePath = imagePath?.trim() ?? '';
     final Stream<dynamic> rawStream = _isWindowsPlatform
         ? _windowsGenerateRawEvents(
             prompt: prompt,
@@ -1421,6 +1718,7 @@ class LlamaLocalService extends ChangeNotifier {
             nKeep: nKeep,
             seqId: seqId,
             grammar: grammar,
+            imagePath: effectiveImagePath,
           )
         : _eventChannel.receiveBroadcastStream(<String, dynamic>{
             'prompt': prompt,
@@ -1430,6 +1728,7 @@ class LlamaLocalService extends ChangeNotifier {
             'nKeep': nKeep,
             'seqId': seqId,
             'grammar': grammar,
+            'imagePath': effectiveImagePath,
           });
     String lastEmittedText = '';
     try {
@@ -1682,6 +1981,9 @@ class LlamaLocalService extends ChangeNotifier {
     List<int?>? shardSizes,
     String? url,
     String? hfToken,
+    String? mmprojRepoPath,
+    String? mmprojFilename,
+    int mmprojSizeBytes = 0,
   }) async {
     final trimmedRepo = repoId.trim();
     final List<QueuedGgufDownload> candidates = <QueuedGgufDownload>[];
@@ -1754,6 +2056,46 @@ class LlamaLocalService extends ChangeNotifier {
       );
     }
 
+    final String trimmedMmprojPath = mmprojRepoPath?.trim() ?? '';
+    final String trimmedMmprojName = mmprojFilename?.trim() ?? '';
+    if (trimmedMmprojPath.isNotEmpty || trimmedMmprojName.isNotEmpty) {
+      final String rawMmprojPath =
+          trimmedMmprojPath.isNotEmpty ? trimmedMmprojPath : trimmedMmprojName;
+      final String baseMmprojName = trimmedMmprojName.isNotEmpty
+          ? _basename(trimmedMmprojName)
+          : _basename(rawMmprojPath);
+      if (baseMmprojName.isNotEmpty) {
+        final String slug = _repoSlug(trimmedRepo);
+        final String collisionFreeName =
+            slug.isNotEmpty ? '${slug}__$baseMmprojName' : baseMmprojName;
+        final String mmprojUrl =
+            (rawMmprojPath.startsWith('http://') ||
+                    rawMmprojPath.startsWith('https://'))
+                ? rawMmprojPath
+                : 'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(rawMmprojPath)}';
+        final String mmprojId = trimmedRepo.isNotEmpty
+            ? '$trimmedRepo:$collisionFreeName'
+            : collisionFreeName;
+        final String baseDisplay =
+            (displayName != null && displayName.trim().isNotEmpty)
+                ? displayName.trim()
+                : _cleanModelDisplayName(filename);
+        candidates.add(
+          QueuedGgufDownload(
+            id: mmprojId,
+            repoId: trimmedRepo,
+            filename: collisionFreeName,
+            displayName: '$baseDisplay (Vision Projector)',
+            expectedBytes: mmprojSizeBytes > 0 ? mmprojSizeBytes : 0,
+            shardIndex: 1,
+            shardTotal: 1,
+            url: mmprojUrl,
+            hfToken: hfToken,
+          ),
+        );
+      }
+    }
+
     if (candidates.isEmpty) return null;
 
     final List<QueuedGgufDownload> toAdd = <QueuedGgufDownload>[];
@@ -1803,6 +2145,9 @@ class LlamaLocalService extends ChangeNotifier {
     List<String>? shardFilenames,
     List<int?>? shardSizes,
     String? hfToken,
+    String? mmprojRepoPath,
+    String? mmprojFilename,
+    int mmprojSizeBytes = 0,
   }) {
     return enqueueDownload(
       repoId: repoId,
@@ -1812,6 +2157,9 @@ class LlamaLocalService extends ChangeNotifier {
       shardFilenames: shardFilenames,
       shardSizes: shardSizes,
       hfToken: hfToken,
+      mmprojRepoPath: mmprojRepoPath,
+      mmprojFilename: mmprojFilename,
+      mmprojSizeBytes: mmprojSizeBytes,
     );
   }
 
@@ -2385,8 +2733,9 @@ class LlamaLocalService extends ChangeNotifier {
   Future<bool> deleteLocalModel(String path) async {
     if (!_supportsLocalLlama) return false;
     final Set<String> pathsToDelete = <String>{path};
+    final Set<String> candidateMmprojPaths = <String>{};
 
-    // Include all known sibling shards from _localModels.
+    // Include all known sibling shards and companion mmproj from _localModels.
     for (final model in _localModels) {
       if (model.path == path || model.shardPaths.contains(path)) {
         if (model.shardPaths.isNotEmpty) {
@@ -2394,6 +2743,23 @@ class LlamaLocalService extends ChangeNotifier {
         } else if (model.path.isNotEmpty) {
           pathsToDelete.add(model.path);
         }
+        if (model.mmprojPath != null && model.mmprojPath!.trim().isNotEmpty) {
+          candidateMmprojPaths.add(model.mmprojPath!.trim());
+        }
+      }
+    }
+
+    for (final mmPath in candidateMmprojPaths) {
+      final mmLower = mmPath.toLowerCase();
+      final bool sharedByOtherModel = _localModels.any((other) {
+        if (other.path == path || other.shardPaths.contains(path)) {
+          return false;
+        }
+        return other.mmprojPath != null &&
+            other.mmprojPath!.trim().toLowerCase() == mmLower;
+      });
+      if (!sharedByOtherModel) {
+        pathsToDelete.add(mmPath);
       }
     }
 
@@ -2647,6 +3013,204 @@ class LlamaLocalService extends ChangeNotifier {
     if (!_isAndroidPlatform) return false;
     try {
       final res = await _methodChannel.invokeMethod<dynamic>('deleteNpuKernels');
+      await refreshStatus();
+      return res == true;
+    } on MissingPluginException {
+      return false;
+    } on UnsupportedError {
+      return false;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> downloadG4NpuKernels() async {
+    if (_isDownloading) return false;
+    if (_deviceInfo == null || (_deviceInfo!.g4KernelsDir ?? '').isEmpty) {
+      await refreshStatus();
+    }
+    final g4KernelsDir = _deviceInfo?.g4KernelsDir ?? '';
+    if (g4KernelsDir.isEmpty) {
+      _lastError = 'Tensor G4 kernels directory is unavailable.';
+      _safeNotifyListeners();
+      return false;
+    }
+
+    _isDownloading = true;
+    _activeDownloadId = 'g4_kernels';
+    _activeDownloadName = 'Tensor G4 NPU Kernels';
+    _downloadProgress = 0.0;
+    _downloadReceivedBytes = 0;
+    _downloadTotalBytes = 0;
+    _resetDownloadSpeedState();
+    _downloadStatusText = '0 / 0';
+    _lastError = null;
+    _downloadCancelled = false;
+    _safeNotifyListeners();
+    _log('info', 'GGUF: Downloading Tensor G4 NPU kernels');
+
+    final client = http.Client();
+    _activeHttpClient = client;
+
+    try {
+      const modelsTreeUrl =
+          'https://huggingface.co/api/models/xThr45hx/Tensor_G4-NPU-kernels/tree/main/g4npu_kernels16?recursive=true';
+      const datasetsTreeUrl =
+          'https://huggingface.co/api/datasets/xThr45hx/Tensor_G4-NPU-kernels/tree/main/g4npu_kernels16?recursive=true';
+
+      String rawBaseUrl =
+          'https://huggingface.co/xThr45hx/Tensor_G4-NPU-kernels/resolve/main/';
+      http.Response treeResp = await client.get(Uri.parse(modelsTreeUrl));
+      if (treeResp.statusCode != 200) {
+        rawBaseUrl =
+            'https://huggingface.co/datasets/xThr45hx/Tensor_G4-NPU-kernels/resolve/main/';
+        treeResp = await client.get(Uri.parse(datasetsTreeUrl));
+      }
+
+      if (_downloadCancelled || _disposed) {
+        _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
+        return false;
+      }
+
+      if (treeResp.statusCode != 200) {
+        _lastError =
+            'Failed to list G4 NPU kernels (HTTP ${treeResp.statusCode}).';
+        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
+        return false;
+      }
+
+      final decoded = jsonDecode(treeResp.body);
+      if (decoded is! List) {
+        _lastError = 'Unexpected G4 kernel repository listing format.';
+        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
+        return false;
+      }
+
+      final filePaths = <String>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        if (item['type']?.toString() != 'file') continue;
+        final relPath = item['path']?.toString().trim() ?? '';
+        if (relPath.isEmpty) continue;
+        final segments = relPath.split('/');
+        if (segments.any((s) => s == '..' || s.isEmpty)) continue;
+        final baseLower = segments.last.toLowerCase();
+        if (baseLower == '.gitattributes' || baseLower == 'readme.md') {
+          continue;
+        }
+        filePaths.add(relPath);
+      }
+
+      if (filePaths.isEmpty) {
+        _lastError = 'No G4 kernel files found in repository.';
+        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
+        return false;
+      }
+
+      final rootDir = Directory(g4KernelsDir);
+      if (!await rootDir.exists()) {
+        await rootDir.create(recursive: true);
+      }
+
+      final int totalFiles = filePaths.length;
+      int completed = 0;
+      _downloadStatusText = '0 / $totalFiles';
+      _safeNotifyListeners();
+
+      const String treePrefix = 'g4npu_kernels16/';
+      for (final relPath in filePaths) {
+        if (_downloadCancelled || _disposed) {
+          _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
+          return false;
+        }
+
+        final String localRelPath = relPath.startsWith(treePrefix)
+            ? relPath.substring(treePrefix.length)
+            : relPath;
+        if (localRelPath.isEmpty) continue;
+
+        final encodedPath = relPath
+            .split('/')
+            .map(Uri.encodeComponent)
+            .join('/');
+        final fileUrl = Uri.parse('$rawBaseUrl$encodedPath');
+        final outFile = File(
+          '$g4KernelsDir${Platform.pathSeparator}${localRelPath.replaceAll('/', Platform.pathSeparator)}',
+        );
+        if (!await outFile.parent.exists()) {
+          await outFile.parent.create(recursive: true);
+        }
+
+        final request = http.Request('GET', fileUrl);
+        final streamed = await client.send(request);
+        if (streamed.statusCode != 200) {
+          _lastError =
+              'Failed to download G4 kernel "$relPath" (HTTP ${streamed.statusCode}).';
+          _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
+          return false;
+        }
+
+        final sink = outFile.openWrite();
+        try {
+          await for (final chunk in streamed.stream) {
+            if (_downloadCancelled || _disposed) break;
+            sink.add(chunk);
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+
+        if (_downloadCancelled || _disposed) {
+          _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
+          return false;
+        }
+
+        completed++;
+        _downloadProgress = (completed / totalFiles).clamp(0.0, 1.0);
+        _downloadStatusText = '$completed / $totalFiles';
+        _safeNotifyListeners();
+      }
+
+      _log('info', 'GGUF: Downloaded Tensor G4 NPU kernels ($totalFiles files)');
+      await refreshStatus();
+      return true;
+    } catch (e) {
+      if (_downloadCancelled) {
+        _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
+      } else {
+        _lastError = e.toString();
+        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
+      }
+      return false;
+    } finally {
+      try {
+        client.close();
+      } catch (_) {
+        // Best-effort cleanup of HTTP client.
+      }
+      if (identical(_activeHttpClient, client)) {
+        _activeHttpClient = null;
+      }
+      _isDownloading = false;
+      _activeDownloadId = null;
+      _activeDownloadName = null;
+      _activeDownloadFilename = null;
+      _resetDownloadSpeedState();
+      _safeNotifyListeners();
+      if (!_disposed) {
+        Future.microtask(_pumpDownloadQueue);
+      }
+    }
+  }
+
+  Future<bool> removeG4NpuKernels() async {
+    if (!_isAndroidPlatform) return false;
+    try {
+      final res =
+          await _methodChannel.invokeMethod<dynamic>('removeG4NpuKernels');
       await refreshStatus();
       return res == true;
     } on MissingPluginException {
