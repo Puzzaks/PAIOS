@@ -47,7 +47,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
-    implementation("com.google.android.gms:play-services-tasks:18.0.2")
+    implementation("com.google.android.gms:play-services-tasks:18.4.1")
     if (enableFirebasePlugins) {
         implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
         implementation("com.google.firebase:firebase-crashlytics")
