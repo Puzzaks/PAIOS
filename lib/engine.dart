@@ -6490,8 +6490,9 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       if (lastPrompt.isNotEmpty && !wasSynthesizing) {
         await addToContext();
         preservedTurn = true;
-      } else if (responseText.trim().isNotEmpty ||
-          currentThoughtChunk.trim().isNotEmpty) {
+      } else if (!_activeToolHandling &&
+          (responseText.trim().isNotEmpty ||
+              currentThoughtChunk.trim().isNotEmpty)) {
         await _commitSynthesisMessage(
           responseText,
           logNote: "Committed partial synthesis response on cancel",
