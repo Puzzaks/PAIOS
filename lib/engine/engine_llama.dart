@@ -392,6 +392,9 @@ extension AIEngineLlama on AIEngine {
         imagePath: imagePath,
         imageBase64: imageBase64,
         downsample: downsample,
+        sessionId: chatData.currentChat.isNotEmpty
+            ? 'paios_${chatData.currentChat}'
+            : null,
       );
     }
     return _streamLlamaBackend(

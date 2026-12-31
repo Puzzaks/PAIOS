@@ -24,6 +24,7 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.FunctionCall
 import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.common.StreamingCallback
+import com.google.mlkit.genai.prompt.GenerateContentRequest
 import com.google.mlkit.genai.prompt.GenerateContentResponse
 import com.google.mlkit.genai.prompt.PromptPrefix
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -75,6 +76,8 @@ class FlutterLocalAiPlugin(
         private const val ACTION_LEGACY_AICORE_SETTINGS = "com.google.android.aicore.action.SETTINGS"
         private const val AICORE_DEV_TILE_KEY =
             "dashboard_tile_pref_com.google.android.apps.aicore.app.settings.AiCoreSettingsActivity"
+        private const val MAX_SESSION_ID_LENGTH = 128
+        private val SESSION_ID_DISALLOWED_CHARS_REGEX = Regex("[^a-zA-Z0-9_.-]")
 
         @Volatile
         var pendingAssistantChatPayload: String? = null
@@ -1551,6 +1554,9 @@ class FlutterLocalAiPlugin(
         val callInstructions = (payload["instructions"] as? String) ?: instructions
         val topKValue = (payload["topK"] as? Number)?.toInt() ?: (configMap?.get("topK") as? Number)?.toInt()
         val seedValue = (payload["seed"] as? Number)?.toInt() ?: (configMap?.get("seed") as? Number)?.toInt()
+        val sessionIdValue = ((payload["sessionId"] as? String) ?: (configMap?.get("sessionId") as? String))
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         cancelActiveStream(emitTerminalEvent = true)
         activeStreamSink = events
@@ -1573,7 +1579,8 @@ class FlutterLocalAiPlugin(
                     enableThinking = enableThinking,
                     overrideInstructions = callInstructions,
                     topK = topKValue,
-                    seed = seedValue
+                    seed = seedValue,
+                    sessionId = sessionIdValue
                 )
                 withContext(Dispatchers.Main) {
                     if (isActive) {
@@ -1628,6 +1635,9 @@ class FlutterLocalAiPlugin(
         val callInstructions = (payload["instructions"] as? String) ?: instructions
         val topKValue = (payload["topK"] as? Number)?.toInt() ?: (configMap?.get("topK") as? Number)?.toInt()
         val seedValue = (payload["seed"] as? Number)?.toInt() ?: (configMap?.get("seed") as? Number)?.toInt()
+        val sessionIdValue = ((payload["sessionId"] as? String) ?: (configMap?.get("sessionId") as? String))
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         cancelActiveStream(emitTerminalEvent = true)
         activeStreamSink = events
@@ -1656,7 +1666,8 @@ class FlutterLocalAiPlugin(
                     enableThinking = enableThinking,
                     overrideInstructions = callInstructions,
                     topK = topKValue,
-                    seed = seedValue
+                    seed = seedValue,
+                    sessionId = sessionIdValue
                 )
                     .onEach { chunkMap ->
                         val reasonFromChunk = chunkMap["reason"] as? String
@@ -1790,6 +1801,58 @@ class FlutterLocalAiPlugin(
         return if (exactTokens != null && exactTokens > 0) exactTokens else fallback
     }
 
+    private fun sanitizeSessionId(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val replaced = SESSION_ID_DISALLOWED_CHARS_REGEX.replace(trimmed, "_")
+        val normalized = if (replaced == "." || replaced == "..") {
+            "session_${replaced.replace('.', '_')}"
+        } else {
+            replaced
+        }
+        return normalized.take(MAX_SESSION_ID_LENGTH).takeIf { it.isNotBlank() }
+    }
+
+    private fun applySessionIdToRequest(
+        baseRequest: GenerateContentRequest,
+        rawSessionId: String?
+    ): GenerateContentRequest {
+        val sanitized = sanitizeSessionId(rawSessionId) ?: return baseRequest
+        return try {
+            val contents = baseRequest.contents
+            if (contents.isEmpty()) return baseRequest
+            val builder = GenerateContentRequest.Builder(contents).apply {
+                baseRequest.systemInstruction?.let { systemInstruction = it }
+                temperature = baseRequest.temperature
+                seed = baseRequest.seed
+                topK = baseRequest.topK
+                topP = baseRequest.topP
+                candidateCount = baseRequest.candidateCount
+                maxOutputTokens = baseRequest.maxOutputTokens
+                baseRequest.promptPrefix?.let { promptPrefix = it }
+                baseRequest.cachedContextName?.let { cachedContextName = it }
+                enableThinking = baseRequest.enableThinking
+                baseRequest.dynamicTools?.takeIf { it.isNotEmpty() }?.let { dynamicTools = it }
+                sessionId = sanitized
+            }
+            val built = builder.build()
+            Log.d(TAG, "[AICoreSession] Applied sessionId=$sanitized")
+            built
+        } catch (t: Throwable) {
+            Log.w(
+                TAG,
+                "[AICoreSession] Failed to apply sessionId=$sanitized; falling back to base request: ${t.javaClass.simpleName} - ${t.message}"
+            )
+            baseRequest
+        }
+    }
+
+    private fun isSessionUnsupportedError(e: Throwable): Boolean {
+        if (e is UnsupportedOperationException || e is NoSuchMethodError) return true
+        val msg = e.message?.lowercase().orEmpty()
+        return msg.contains("session") ||
+            (msg.contains("unsupported") && msg.contains("cache"))
+    }
+
     private suspend fun generateTextAsync(
         prompt: String,
         configMap: Map<*, *>?,
@@ -1802,7 +1865,8 @@ class FlutterLocalAiPlugin(
         enableThinking: Boolean = resolveRequestedEnableThinking(),
         overrideInstructions: String? = instructions,
         topK: Int? = null,
-        seed: Int? = null
+        seed: Int? = null,
+        sessionId: String? = null
     ): Map<String, Any> = withContext(Dispatchers.IO) {
         activeGenerationCount.incrementAndGet()
         var bitmap: Bitmap? = null
@@ -1825,7 +1889,7 @@ class FlutterLocalAiPlugin(
                 null
             }
 
-            val request = PaiosModelHelper.buildRequest(
+            val baseRequest = PaiosModelHelper.buildRequest(
                 prompt = prompt,
                 instructions = overrideInstructions,
                 image = bitmap,
@@ -1839,9 +1903,24 @@ class FlutterLocalAiPlugin(
                 seed = effectiveSeed,
                 promptPrefix = promptPrefixConfig
             )
+            val request = applySessionIdToRequest(baseRequest, sessionId)
             val startTime = System.currentTimeMillis()
             val response: GenerateContentResponse = PaiosModelHelper.inferenceMutex.withLock {
-                resolved.model.generateContent(request)
+                try {
+                    resolved.model.generateContent(request)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (request !== baseRequest && isSessionUnsupportedError(e)) {
+                        Log.w(
+                            TAG,
+                            "[AICoreSession] Session caching unsupported on this AICore version; retrying without sessionId: ${e.message}"
+                        )
+                        resolved.model.generateContent(baseRequest)
+                    } else {
+                        throw e
+                    }
+                }
             }
             val generationTime = System.currentTimeMillis() - startTime
             val candidate = response.candidates.firstOrNull()
@@ -1971,7 +2050,8 @@ class FlutterLocalAiPlugin(
         enableThinking: Boolean = resolveRequestedEnableThinking(),
         overrideInstructions: String? = instructions,
         topK: Int? = null,
-        seed: Int? = null
+        seed: Int? = null,
+        sessionId: String? = null
     ): Flow<Map<String, Any>> {
         val candidateCountValue = (configMap?.get("candidates") as? Number)?.toInt()
         val maxOutputTokensValue = (configMap?.get("maxTokens") as? Number)?.toInt()
@@ -1995,7 +2075,7 @@ class FlutterLocalAiPlugin(
                 } else {
                     null
                 }
-                val request = PaiosModelHelper.buildRequest(
+                val baseRequest = PaiosModelHelper.buildRequest(
                     prompt = prompt,
                     instructions = overrideInstructions,
                     image = bitmap,
@@ -2009,6 +2089,7 @@ class FlutterLocalAiPlugin(
                     seed = effectiveSeed,
                     promptPrefix = promptPrefixConfig
                 )
+                val request = applySessionIdToRequest(baseRequest, sessionId)
 
                 PaiosModelHelper.inferenceMutex.withLock {
                     if (useThinking) {
@@ -2018,84 +2099,99 @@ class FlutterLocalAiPlugin(
                                 val textBuffer = StringBuilder()
                                 val thoughtBuffer = StringBuilder()
                                 try {
-                                    val finalResponse = resolved.model.generateContent(
-                                        request,
-                                        object : StreamingCallback {
-                                            override fun onNewThought(thought: String) {
-                                                if (thought.isEmpty()) return
-                                                val cumulativeText: String
-                                                val cumulativeThought: String
-                                                synchronized(lock) {
-                                                    thoughtBuffer.append(thought)
-                                                    cumulativeText = textBuffer.toString()
-                                                    cumulativeThought = thoughtBuffer.toString()
-                                                }
-                                                val cleanThought = PaiosModelHelper.stripControlToolTags(cumulativeThought)
-                                                val cleanChunk = PaiosModelHelper.stripControlToolTags(thought)
-                                                val generationTime = System.currentTimeMillis() - startTime
-                                                val tokenCount = PaiosModelHelper.countEstimatedTokens(cumulativeText)
-                                                trySend(
-                                                    mapOf(
-                                                        "status" to "streaming",
-                                                        "text" to cumulativeText,
-                                                        "chunk" to "",
-                                                        "thought" to cleanThought,
-                                                        "thoughtChunk" to cleanChunk,
-                                                        "generationTimeMs" to generationTime,
-                                                        "tokenCount" to tokenCount
-                                                    )
-                                                )
+                                    val callback = object : StreamingCallback {
+                                        override fun onNewThought(thought: String) {
+                                            if (thought.isEmpty()) return
+                                            val cumulativeText: String
+                                            val cumulativeThought: String
+                                            synchronized(lock) {
+                                                thoughtBuffer.append(thought)
+                                                cumulativeText = textBuffer.toString()
+                                                cumulativeThought = thoughtBuffer.toString()
                                             }
-
-                                            override fun onNewText(text: String) {
-                                                if (text.isEmpty()) return
-                                                val cumulativeText: String
-                                                val cumulativeThought: String
-                                                synchronized(lock) {
-                                                    textBuffer.append(text)
-                                                    cumulativeText = textBuffer.toString()
-                                                    cumulativeThought = thoughtBuffer.toString()
-                                                }
-                                                val cleanThought = PaiosModelHelper.stripControlToolTags(cumulativeThought)
-                                                val generationTime = System.currentTimeMillis() - startTime
-                                                val tokenCount = PaiosModelHelper.countEstimatedTokens(cumulativeText)
-                                                trySend(
-                                                    mapOf(
-                                                        "status" to "streaming",
-                                                        "text" to cumulativeText,
-                                                        "chunk" to text,
-                                                        "thought" to cleanThought,
-                                                        "generationTimeMs" to generationTime,
-                                                        "tokenCount" to tokenCount
-                                                    )
+                                            val cleanThought = PaiosModelHelper.stripControlToolTags(cumulativeThought)
+                                            val cleanChunk = PaiosModelHelper.stripControlToolTags(thought)
+                                            val generationTime = System.currentTimeMillis() - startTime
+                                            val tokenCount = PaiosModelHelper.countEstimatedTokens(cumulativeText)
+                                            trySend(
+                                                mapOf(
+                                                    "status" to "streaming",
+                                                    "text" to cumulativeText,
+                                                    "chunk" to "",
+                                                    "thought" to cleanThought,
+                                                    "thoughtChunk" to cleanChunk,
+                                                    "generationTimeMs" to generationTime,
+                                                    "tokenCount" to tokenCount
                                                 )
-                                            }
-
-                                            override fun onNewFunctionCall(functionCall: FunctionCall) {
-                                                val jsonText = PaiosModelHelper.functionCallToJsonObject(functionCall).toString()
-                                                val cumulativeText: String
-                                                val cumulativeThought: String
-                                                synchronized(lock) {
-                                                    textBuffer.append(jsonText)
-                                                    cumulativeText = textBuffer.toString()
-                                                    cumulativeThought = thoughtBuffer.toString()
-                                                }
-                                                val cleanThought = PaiosModelHelper.stripControlToolTags(cumulativeThought)
-                                                val generationTime = System.currentTimeMillis() - startTime
-                                                val tokenCount = PaiosModelHelper.countEstimatedTokens(cumulativeText)
-                                                trySend(
-                                                    mapOf(
-                                                        "status" to "streaming",
-                                                        "text" to cumulativeText,
-                                                        "chunk" to jsonText,
-                                                        "thought" to cleanThought,
-                                                        "generationTimeMs" to generationTime,
-                                                        "tokenCount" to tokenCount
-                                                    )
-                                                )
-                                            }
+                                            )
                                         }
-                                    )
+
+                                        override fun onNewText(text: String) {
+                                            if (text.isEmpty()) return
+                                            val cumulativeText: String
+                                            val cumulativeThought: String
+                                            synchronized(lock) {
+                                                textBuffer.append(text)
+                                                cumulativeText = textBuffer.toString()
+                                                cumulativeThought = thoughtBuffer.toString()
+                                            }
+                                            val cleanThought = PaiosModelHelper.stripControlToolTags(cumulativeThought)
+                                            val generationTime = System.currentTimeMillis() - startTime
+                                            val tokenCount = PaiosModelHelper.countEstimatedTokens(cumulativeText)
+                                            trySend(
+                                                mapOf(
+                                                    "status" to "streaming",
+                                                    "text" to cumulativeText,
+                                                    "chunk" to text,
+                                                    "thought" to cleanThought,
+                                                    "generationTimeMs" to generationTime,
+                                                    "tokenCount" to tokenCount
+                                                )
+                                            )
+                                        }
+
+                                        override fun onNewFunctionCall(functionCall: FunctionCall) {
+                                            val jsonText = PaiosModelHelper.functionCallToJsonObject(functionCall).toString()
+                                            val cumulativeText: String
+                                            val cumulativeThought: String
+                                            synchronized(lock) {
+                                                textBuffer.append(jsonText)
+                                                cumulativeText = textBuffer.toString()
+                                                cumulativeThought = thoughtBuffer.toString()
+                                            }
+                                            val cleanThought = PaiosModelHelper.stripControlToolTags(cumulativeThought)
+                                            val generationTime = System.currentTimeMillis() - startTime
+                                            val tokenCount = PaiosModelHelper.countEstimatedTokens(cumulativeText)
+                                            trySend(
+                                                mapOf(
+                                                    "status" to "streaming",
+                                                    "text" to cumulativeText,
+                                                    "chunk" to jsonText,
+                                                    "thought" to cleanThought,
+                                                    "generationTimeMs" to generationTime,
+                                                    "tokenCount" to tokenCount
+                                                )
+                                            )
+                                        }
+                                    }
+                                    val finalResponse = try {
+                                        resolved.model.generateContent(request, callback)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        val emittedAny = synchronized(lock) {
+                                            textBuffer.isNotEmpty() || thoughtBuffer.isNotEmpty()
+                                        }
+                                        if (!emittedAny && request !== baseRequest && isSessionUnsupportedError(e)) {
+                                            Log.w(
+                                                TAG,
+                                                "[AICoreSession] Session caching unsupported on this AICore version; retrying thinking stream without sessionId: ${e.message}"
+                                            )
+                                            resolved.model.generateContent(baseRequest, callback)
+                                        } else {
+                                            throw e
+                                        }
+                                    }
                                     val candidate = finalResponse.candidates.firstOrNull()
                                     val rawFinalText = synchronized(lock) { textBuffer.toString() }
                                         .ifEmpty {
@@ -2146,7 +2242,19 @@ class FlutterLocalAiPlugin(
                     } else {
                         val fullResponseBuilder = StringBuilder()
                         var lastFinishReason: String? = null
-                        resolved.model.generateContentStream(request)
+                        val streamFlow = resolved.model.generateContentStream(request).catch { e ->
+                            if (e is CancellationException) throw e
+                            if (fullResponseBuilder.isEmpty() && request !== baseRequest && isSessionUnsupportedError(e)) {
+                                Log.w(
+                                    TAG,
+                                    "[AICoreSession] Session caching unsupported on this AICore version; retrying stream without sessionId: ${e.message}"
+                                )
+                                resolved.model.generateContentStream(baseRequest).collect { emit(it) }
+                            } else {
+                                throw e
+                            }
+                        }
+                        streamFlow
                             .transform { chunk ->
                                 val candidate = chunk.candidates.firstOrNull()
                                 val newChunkText = candidate?.text?.takeIf { it.isNotEmpty() }

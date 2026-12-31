@@ -63,7 +63,10 @@ bool get _isAndroidPlatform {
 }
 const Duration _streamUiTickInterval = Duration(milliseconds: 40);
 
-class AIEngine extends md.ChangeNotifier implements PaiosChatController {
+class AIEngine extends md.ChangeNotifier
+    implements PaiosChatController, PaiosStreamTickProvider {
+  @override
+  final ValueNotifier<int> streamTick = ValueNotifier<int>(0);
   final gemini = GeminiNano();
   final LlamaLocalService llamaService = LlamaLocalService();
   final RemoteOpenAiService remoteApiService = RemoteOpenAiService();
@@ -416,10 +419,45 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     remoteApiService.addListener(_onRemoteApiServiceUpdated);
   }
 
+  bool _lastLlamaModelLoaded = false;
+  bool _lastLlamaLoadingModel = false;
+  bool _lastLlamaDownloading = false;
+  double _lastLlamaDownloadProgress = 0.0;
+  String? _lastLlamaError;
+  int _lastLlamaPrefillProcessed = 0;
+  int _lastLlamaPrefillTotal = 0;
+
   void _onLlamaServiceUpdated() {
-    if (!_disposed) {
-      notifyListeners();
+    if (_disposed) return;
+    final bool loaded = llamaService.isModelLoaded;
+    final bool loadingModel = llamaService.isLoadingModel;
+    final bool downloading = llamaService.isDownloading;
+    final double dlProgress = llamaService.downloadProgress;
+    final String? err = llamaService.lastError;
+    final int prefillProcessed = llamaService.prefillProcessed;
+    final int prefillTotal = llamaService.prefillTotal;
+
+    final bool structuralChanged = loaded != _lastLlamaModelLoaded ||
+        loadingModel != _lastLlamaLoadingModel ||
+        downloading != _lastLlamaDownloading ||
+        dlProgress != _lastLlamaDownloadProgress ||
+        err != _lastLlamaError;
+    final bool prefillChanged = prefillProcessed != _lastLlamaPrefillProcessed ||
+        prefillTotal != _lastLlamaPrefillTotal;
+
+    _lastLlamaModelLoaded = loaded;
+    _lastLlamaLoadingModel = loadingModel;
+    _lastLlamaDownloading = downloading;
+    _lastLlamaDownloadProgress = dlProgress;
+    _lastLlamaError = err;
+    _lastLlamaPrefillProcessed = prefillProcessed;
+    _lastLlamaPrefillTotal = prefillTotal;
+
+    if (!structuralChanged && prefillChanged && isLoading) {
+      _notifyStreamTick();
+      return;
     }
+    notifyListeners();
   }
 
   void _onRemoteApiServiceUpdated() {
@@ -889,6 +927,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
 
   // --- PaiosChatController forwarding API (implementations in part files) ---
   void _notify() => notifyListeners();
+  void _notifyStreamTick() {
+    if (_disposed) return;
+    streamTick.value++;
+  }
   @override
   Future<void> setDemoMode(bool enabled, {bool seedIfEmpty = true}) =>
       _setDemoModeImpl(enabled, seedIfEmpty: seedIfEmpty);
@@ -1204,6 +1246,7 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     }
     prompt.dispose();
     instructions.dispose();
+    streamTick.dispose();
     _statusSubscription?.cancel();
     _speechSubscription?.cancel();
     _demoSubscription?.cancel();

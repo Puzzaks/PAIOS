@@ -1,7 +1,38 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geminilocal/parts/translator.dart';
+
+class _StaticZeroListenable implements ValueListenable<int> {
+  const _StaticZeroListenable();
+
+  @override
+  int get value => 0;
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
+}
+
+/// Optional interface implemented by controllers (such as `AIEngine`) that emit
+/// high-frequency streaming token, thought-chunk, and prefill updates on a
+/// dedicated [ValueListenable] instead of notifying the entire widget tree.
+abstract interface class PaiosStreamTickProvider {
+  ValueListenable<int> get streamTick;
+}
+
+/// Uniform access to [streamTick] on any [PaiosChatController] without forcing
+/// remote/web implementations to override it.
+extension PaiosChatControllerStreamTick on PaiosChatController {
+  ValueListenable<int> get streamTick {
+    final Object self = this;
+    if (self is PaiosStreamTickProvider) {
+      return self.streamTick;
+    }
+    return const _StaticZeroListenable();
+  }
+}
 
 /// Platform-agnostic controller contract for the PAIOS chat interface.
 ///

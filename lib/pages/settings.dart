@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:geminilocal/pages/settings/feature_matrix.dart';
 import 'package:geminilocal/pages/settings/local_server.dart';
 import 'package:geminilocal/pages/settings/logs.dart';
 import 'package:geminilocal/pages/settings/prompts.dart';
@@ -37,6 +38,7 @@ enum SettingsSection {
   storage,
   logs,
   resources,
+  featureMatrix,
   github,
   docs,
 }
@@ -202,6 +204,8 @@ class SettingsPageState extends State<SettingsPage> {
         return LogsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.resources:
         return SettingsResources(embedded: embedded, onBack: onBack);
+      case SettingsSection.featureMatrix:
+        return FeatureMatrixPage(embedded: embedded, onBack: onBack);
       case SettingsSection.github:
         return GitHubExplorerPage(embedded: embedded, onBack: onBack);
       case SettingsSection.docs:
@@ -622,6 +626,18 @@ class SettingsPageState extends State<SettingsPage> {
                       selected: isSplit &&
                           activeSplitSection == SettingsSection.resources,
                       action: () => selectSection(SettingsSection.resources),
+                    ),
+                    CardContents.tapIcon(
+                      title: 'Device Capabilities & Credits',
+                      subtitle:
+                          'Runtime hardware matrix & open-source contributors',
+                      icon: Icons.developer_board_rounded,
+                      colorBG: scheme.primaryFixedDim,
+                      color: scheme.onPrimaryFixed,
+                      selected: isSplit &&
+                          activeSplitSection == SettingsSection.featureMatrix,
+                      action: () =>
+                          selectSection(SettingsSection.featureMatrix),
                     ),
                     if (_isAndroid && !_hasRequestedReview)
                       CardContents.tapIcon(

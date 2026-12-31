@@ -342,6 +342,7 @@ class GeminiNano {
     String? imagePath,
     String? imageBase64,
     bool downsample = true,
+    String? sessionId,
   }) {
     if (!_isAndroidPlatform) {
       return Stream<AiEvent>.value(
@@ -351,6 +352,7 @@ class GeminiNano {
         ),
       );
     }
+    final trimmedSessionId = sessionId?.trim();
     final arguments = {
       'method': stream ? 'generateTextStream' : 'generateText',
       'payload': {
@@ -360,6 +362,8 @@ class GeminiNano {
         if (imagePath != null) 'imagePath': imagePath,
         if (imageBase64 != null) 'imageBase64': imageBase64,
         'downsample': downsample,
+        if (trimmedSessionId != null && trimmedSessionId.isNotEmpty)
+          'sessionId': trimmedSessionId,
       }
     };
     return _eventChannel.receiveBroadcastStream(arguments).map((event) {
@@ -375,6 +379,7 @@ class GeminiNano {
     String? imagePath,
     String? imageBase64,
     bool downsample = true,
+    String? sessionId,
     Duration timeout = const Duration(seconds: 60),
   }) async {
     if (!_isAndroidPlatform) {
@@ -388,6 +393,7 @@ class GeminiNano {
       imagePath: imagePath,
       imageBase64: imageBase64,
       downsample: downsample,
+      sessionId: sessionId,
     );
     final completer = Completer<String>();
     String response = "";
@@ -440,6 +446,7 @@ class GeminiNano {
     String? imagePath,
     String? imageBase64,
     bool downsample = true,
+    String? sessionId,
   }) {
     return _getAiEvents(
       prompt: prompt,
@@ -449,6 +456,7 @@ class GeminiNano {
       imagePath: imagePath,
       imageBase64: imageBase64,
       downsample: downsample,
+      sessionId: sessionId,
     ).where((event) => event.status == AiEventStatus.streaming).map((event) => event.response!);
   }
 
@@ -460,6 +468,7 @@ class GeminiNano {
     String? imagePath,
     String? imageBase64,
     bool downsample = true,
+    String? sessionId,
   }) {
     return _getAiEvents(
       prompt: prompt,
@@ -469,6 +478,7 @@ class GeminiNano {
       imagePath: imagePath,
       imageBase64: imageBase64,
       downsample: downsample,
+      sessionId: sessionId,
     );
   }
 

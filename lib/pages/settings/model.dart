@@ -39,6 +39,14 @@ class ModelSettingsState extends State<ModelSettings> {
       context.read<AIEngine>().llamaService.refreshStatus();
     });
   }
+  bool get _isWindows {
+    if (kIsWeb) return false;
+    try {
+      return Platform.isWindows;
+    } catch (_) {
+      return false;
+    }
+  }
 
   bool get _isAndroid {
     if (kIsWeb) return false;
@@ -273,7 +281,7 @@ class ModelSettingsState extends State<ModelSettings> {
                   );
                 },
               ),
-              if (_isAndroid)
+              if (_isAndroid || _isWindows)
                 CardContents.tapIcon(
                   title: engine.dict.value("settings_model_llama_title"),
                   subtitle: engine.dict.value("settings_model_llama_desc"),

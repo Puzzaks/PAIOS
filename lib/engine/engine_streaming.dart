@@ -671,13 +671,21 @@ extension AIEngineStreaming on AIEngine {
                   (event.thought?.isNotEmpty ?? false)) {
                 _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
               }
+              final bool wasThinking =
+                  currentThoughtChunk.isNotEmpty && responseText.isEmpty;
               isLoading = true;
               streamingMessageTime = DateTime.now();
               status = _dictValueOrFallback('thinking_in_progress', 'Thinking...');
               _appendThoughtChunk(event.thought);
               cumulativeGenerationMs = _generationStopwatch.elapsedMilliseconds;
               cumulativeTokenCount = event.tokenCount;
-              genericRefresh();
+              final bool isNowThinking =
+                  currentThoughtChunk.isNotEmpty && responseText.isEmpty;
+              if (wasThinking != isNowThinking) {
+                genericRefresh();
+              } else {
+                _notifyStreamTick();
+              }
               try {
                 scrollChatlog(const Duration(milliseconds: 120));
               } catch (_) {}
@@ -775,6 +783,7 @@ extension AIEngineStreaming on AIEngine {
                   event.text.isNotEmpty) {
                 _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
               }
+              final bool hadText = responseText.isNotEmpty;
               isLoading = true;
               streamingMessageTime = DateTime.now();
               status = _dictValueOrFallback('streaming_response', 'Streaming response...');
@@ -791,7 +800,11 @@ extension AIEngineStreaming on AIEngine {
               if (submittedViaVoice) {
                 _feedVoiceStreamIncremental(event.text);
               }
-              genericRefresh();
+              if (hadText != responseText.isNotEmpty) {
+                genericRefresh();
+              } else {
+                _notifyStreamTick();
+              }
               try {
                 scrollChatlog(const Duration(milliseconds: 120));
               } catch (_) {}
@@ -1157,6 +1170,7 @@ extension AIEngineStreaming on AIEngine {
 
     bool receivedTerminalEvent = false;
     bool emittedFirstStreamTick = false;
+    bool pendingStructuralNotify = false;
     final Stopwatch uiTickStopwatch = Stopwatch()..start();
     streamingMessageTime = DateTime.now();
 
@@ -1253,6 +1267,9 @@ extension AIEngineStreaming on AIEngine {
                     (event.thought?.isNotEmpty ?? false))) {
               _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
             }
+            final bool wasThinking =
+                currentThoughtChunk.isNotEmpty && responseText.isEmpty;
+            final bool hadText = responseText.isNotEmpty;
             isLoading = true;
             streamingMessageTime = DateTime.now();
             final String? finishReason = event.response?.finishReason;
@@ -1277,11 +1294,24 @@ extension AIEngineStreaming on AIEngine {
                 );
               }
             }
+            final bool isNowThinking =
+                currentThoughtChunk.isNotEmpty && responseText.isEmpty;
+            if (wasThinking != isNowThinking ||
+                hadText != responseText.isNotEmpty) {
+              pendingStructuralNotify = true;
+            }
             if (!emittedFirstStreamTick ||
                 uiTickStopwatch.elapsed >= _streamUiTickInterval) {
+              final bool shouldFullNotify =
+                  !emittedFirstStreamTick || pendingStructuralNotify;
               emittedFirstStreamTick = true;
+              pendingStructuralNotify = false;
               uiTickStopwatch.reset();
-              genericRefresh();
+              if (shouldFullNotify) {
+                genericRefresh();
+              } else {
+                _notifyStreamTick();
+              }
               try {
                 scrollChatlog(const Duration(milliseconds: 120));
               } catch (_) {}
@@ -1819,6 +1849,7 @@ extension AIEngineStreaming on AIEngine {
     final int myGenId = ++_streamGenerationId;
     bool receivedTerminalEvent = false;
     bool emittedFirstStreamTick = false;
+    bool pendingStructuralNotify = false;
     final Stopwatch uiTickStopwatch = Stopwatch()..start();
 
     _resetTurnLifecycleFlags();
@@ -1915,6 +1946,9 @@ extension AIEngineStreaming on AIEngine {
                     (event.thought?.isNotEmpty ?? false))) {
               _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
             }
+            final bool wasThinking =
+                currentThoughtChunk.isNotEmpty && responseText.isEmpty;
+            final bool hadText = responseText.isNotEmpty;
             isLoading = true;
             streamingMessageTime = DateTime.now();
             status = _dictValueOrFallback('streaming_response', 'Streaming response...');
@@ -1938,11 +1972,24 @@ extension AIEngineStreaming on AIEngine {
                 );
               }
             }
+            final bool isNowThinking =
+                currentThoughtChunk.isNotEmpty && responseText.isEmpty;
+            if (wasThinking != isNowThinking ||
+                hadText != responseText.isNotEmpty) {
+              pendingStructuralNotify = true;
+            }
             if (!emittedFirstStreamTick ||
                 uiTickStopwatch.elapsed >= _streamUiTickInterval) {
+              final bool shouldFullNotify =
+                  !emittedFirstStreamTick || pendingStructuralNotify;
               emittedFirstStreamTick = true;
+              pendingStructuralNotify = false;
               uiTickStopwatch.reset();
-              genericRefresh();
+              if (shouldFullNotify) {
+                genericRefresh();
+              } else {
+                _notifyStreamTick();
+              }
               try {
                 scrollChatlog(const Duration(milliseconds: 120));
               } catch (_) {}
@@ -2063,6 +2110,7 @@ extension AIEngineStreaming on AIEngine {
     final int myGenId = ++_streamGenerationId;
     bool receivedTerminalEvent = false;
     bool emittedFirstStreamTick = false;
+    bool pendingStructuralNotify = false;
     final Stopwatch uiTickStopwatch = Stopwatch()..start();
     isContinuing = true;
     isGenerating = true;
@@ -2154,6 +2202,7 @@ extension AIEngineStreaming on AIEngine {
 
           case AiEventStatus.streaming:
             streamingMessageTime = DateTime.now();
+            final bool wasContinuing = isContinuing;
             final bool hasThought =
                 event.thought != null && event.thought!.trim().isNotEmpty;
             _appendThoughtChunk(event.thought);
@@ -2166,8 +2215,6 @@ extension AIEngineStreaming on AIEngine {
             }
             if (!emittedFirstStreamTick ||
                 uiTickStopwatch.elapsed >= _streamUiTickInterval) {
-              emittedFirstStreamTick = true;
-              uiTickStopwatch.reset();
               if (event.response != null) {
                 // Dynamically re-stitch cumulative response.text against _combinedResponse
                 // inside the 40ms UI throttle so multi-token overlaps are deduplicated live
@@ -2185,12 +2232,27 @@ extension AIEngineStreaming on AIEngine {
               if (hasThought || (event.response != null && responseText != _combinedResponse)) {
                 isContinuing = false;
               }
-              genericRefresh();
+              if (wasContinuing != isContinuing) {
+                pendingStructuralNotify = true;
+              }
+              final bool shouldFullNotify =
+                  !emittedFirstStreamTick || pendingStructuralNotify;
+              emittedFirstStreamTick = true;
+              pendingStructuralNotify = false;
+              uiTickStopwatch.reset();
+              if (shouldFullNotify) {
+                genericRefresh();
+              } else {
+                _notifyStreamTick();
+              }
               try {
                 scrollChatlog(const Duration(milliseconds: 120));
               } catch (_) {}
             } else if (hasThought) {
-              isContinuing = false;
+              if (isContinuing) {
+                isContinuing = false;
+                pendingStructuralNotify = true;
+              }
             }
             return;
 
@@ -3009,6 +3071,7 @@ extension AIEngineStreaming on AIEngine {
     final int myGenId = ++_streamGenerationId;
     bool receivedTerminalEvent = false;
     bool emittedFirstStreamTick = false;
+    bool pendingStructuralNotify = false;
     final Stopwatch uiTickStopwatch = Stopwatch()..start();
     final bool effectiveNoTools = forceFinalNoTools || forceCompactNoTools;
     _forcedFinalSynthesis = effectiveNoTools;
@@ -3185,6 +3248,9 @@ extension AIEngineStreaming on AIEngine {
                     (event.thought?.isNotEmpty ?? false))) {
               _firstTokenMs = _generationStopwatch.elapsedMilliseconds;
             }
+            final bool wasThinking =
+                currentThoughtChunk.isNotEmpty && responseText.isEmpty;
+            final bool hadText = responseText.isNotEmpty;
             isLoading = true;
             streamingMessageTime = DateTime.now();
             status = _dictValueOrFallback('streaming_response', 'Streaming response...');
@@ -3209,11 +3275,24 @@ extension AIEngineStreaming on AIEngine {
                 );
               }
             }
+            final bool isNowThinking =
+                currentThoughtChunk.isNotEmpty && responseText.isEmpty;
+            if (wasThinking != isNowThinking ||
+                hadText != responseText.isNotEmpty) {
+              pendingStructuralNotify = true;
+            }
             if (!emittedFirstStreamTick ||
                 uiTickStopwatch.elapsed >= _streamUiTickInterval) {
+              final bool shouldFullNotify =
+                  !emittedFirstStreamTick || pendingStructuralNotify;
               emittedFirstStreamTick = true;
+              pendingStructuralNotify = false;
               uiTickStopwatch.reset();
-              genericRefresh();
+              if (shouldFullNotify) {
+                genericRefresh();
+              } else {
+                _notifyStreamTick();
+              }
               try {
                 scrollChatlog(const Duration(milliseconds: 120));
               } catch (_) {}
