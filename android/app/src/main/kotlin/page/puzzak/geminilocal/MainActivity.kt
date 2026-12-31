@@ -164,6 +164,14 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         registerHeadlessMeshHandler(applicationContext)
 
+        if (!flutterEngine.plugins.has(PaiosShizukuPlugin::class.java)) {
+            try {
+                flutterEngine.plugins.add(PaiosShizukuPlugin())
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "Error registering PaiosShizukuPlugin", e)
+            }
+        }
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "page.puzzak.paios/mesh"

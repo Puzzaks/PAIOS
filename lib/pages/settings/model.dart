@@ -82,7 +82,10 @@ class ModelSettingsState extends State<ModelSettings> {
     final bool isLlama = engine.isLlamaBackend;
     final bool isRemoteApi = engine.isRemoteApiBackend;
     final bool isG6 = info?.isTensorG6 == true;
+    final bool isG4 = !isG6 && info?.isTensorG4 == true;
     final bool kernelsInstalled = info?.kernelsInstalled == true;
+    final bool g4KernelsInstalled = info?.g4KernelsInstalled == true;
+    final bool npuActive = info?.npuActive == true;
     final bool gpuActive = info?.gpuActive == true;
     final bool isBusy = engine.isSwitchingModelConfig || engine.isLoading;
 
@@ -97,13 +100,23 @@ class ModelSettingsState extends State<ModelSettings> {
       badgeFg = colorScheme.onTertiaryContainer;
       badgeIcon = Icons.cloud_outlined;
     } else if (isLlama) {
-      if (isG6 && kernelsInstalled) {
+      if ((isG6 && kernelsInstalled) || (npuActive && isG6)) {
         badgeLabel = engine.dict.value("gguf_device_npu_ready");
         badgeBg = colorScheme.primaryContainer;
         badgeFg = colorScheme.onPrimaryContainer;
         badgeIcon = Icons.bolt_rounded;
       } else if (isG6) {
         badgeLabel = engine.dict.value("gguf_device_npu_need_kernels");
+        badgeBg = colorScheme.tertiaryContainer;
+        badgeFg = colorScheme.onTertiaryContainer;
+        badgeIcon = Icons.memory_rounded;
+      } else if ((isG4 && g4KernelsInstalled) || (npuActive && isG4)) {
+        badgeLabel = engine.dict.value("gguf_tensor_g4_npu_badge");
+        badgeBg = colorScheme.primaryContainer;
+        badgeFg = colorScheme.onPrimaryContainer;
+        badgeIcon = Icons.bolt_rounded;
+      } else if (isG4) {
+        badgeLabel = engine.dict.value("gguf_tensor_g4_need_kernels");
         badgeBg = colorScheme.tertiaryContainer;
         badgeFg = colorScheme.onTertiaryContainer;
         badgeIcon = Icons.memory_rounded;

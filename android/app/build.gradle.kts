@@ -48,6 +48,8 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
     implementation("com.google.android.gms:play-services-tasks:18.4.1")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     if (enableFirebasePlugins) {
         implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
         implementation("com.google.firebase:firebase-crashlytics")
@@ -77,6 +79,10 @@ android {
     namespace = "page.puzzak.geminilocal"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
+
+    buildFeatures {
+        aidl = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

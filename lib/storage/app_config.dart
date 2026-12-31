@@ -8,6 +8,8 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+export 'package:geminilocal/services/shizuku_service.dart';
+
 class AppConfig {
   static const int defaultTokens = 512;
   static const String backendRemoteApi = 'remote_api';
@@ -63,6 +65,7 @@ class AppConfig {
   int llamaGpuLayerPercent = 100;
   int llamaThreads = 0;
   int llamaRamReserveMb = 1536;
+  bool shizukuAutoReclaimRam = false;
   String remoteApiActiveProfileId = '';
   String remoteApiActiveModelId = '';
   List<Map<String, dynamic>> remoteApiProfiles = <Map<String, dynamic>>[];
@@ -219,6 +222,7 @@ class AppConfig {
     await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent.clamp(0, 100));
     await box.put("llamaThreads", llamaThreads < 0 ? 0 : llamaThreads);
     await box.put("llama_ram_reserve_mb", llamaRamReserveMb.clamp(0, 4096));
+    await box.put("shizuku_auto_reclaim_ram", shizukuAutoReclaimRam);
     await syncToPrefs(
       promptContent: promptContent,
       promptTitle: promptTitle,
@@ -246,6 +250,7 @@ class AppConfig {
       await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent);
       await box.put("llamaThreads", llamaThreads);
       await box.put("llama_ram_reserve_mb", llamaRamReserveMb);
+      await box.put("shizuku_auto_reclaim_ram", shizukuAutoReclaimRam);
     }
     await syncToPrefs();
   }
@@ -340,6 +345,7 @@ class AppConfig {
         "llama_ram_reserve_mb",
         llamaRamReserveMb.clamp(0, 4096),
       );
+      await prefs.setBool("shizuku_auto_reclaim_ram", shizukuAutoReclaimRam);
       if (promptContent != null && promptContent.isNotEmpty) {
         await prefs.setString("defaultPromptContent", promptContent);
       }
@@ -453,6 +459,9 @@ class AppConfig {
             ? rawRamReserve
             : int.tryParse(rawRamReserve?.toString() ?? '') ?? 1536)
         .clamp(0, 4096);
+    shizukuAutoReclaimRam =
+        (box?.get("shizuku_auto_reclaim_ram", defaultValue: false) ?? false) ==
+            true;
     remoteApiActiveProfileId =
         (box?.get("remote_api_active_profile_id", defaultValue: "") ?? "")
             .toString()

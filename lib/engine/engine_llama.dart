@@ -343,6 +343,28 @@ extension AIEngineLlama on AIEngine {
       } catch (e) {
         debugPrint('[PAIOS] Pre-load image cache flush skipped: $e');
       }
+      if (!kIsWeb && Platform.isAndroid && config.shizukuAutoReclaimRam) {
+        try {
+          final status = await ShizukuService.instance.getStatus();
+          if (status.isReady) {
+            final res = await ShizukuService.instance.reclaimBackgroundRam();
+            final int beforeMb =
+                (res.availBeforeBytes / (1024 * 1024)).round();
+            final int afterMb = (res.availAfterBytes / (1024 * 1024)).round();
+            final int freedMb = (res.reclaimedBytes / (1024 * 1024)).round();
+            unawaited(
+              log(
+                'model',
+                res.ok ? 'info' : 'warning',
+                'Shizuku pre-load RAM reclaim: +$freedMb MB (${beforeMb}MB -> ${afterMb}MB)${res.ok ? '' : ' [error: ${res.error ?? 'unknown'}]'}',
+              ),
+            );
+            await llamaService.refreshStatus();
+          }
+        } catch (e) {
+          debugPrint('[PAIOS] Shizuku pre-load RAM reclaim skipped: $e');
+        }
+      }
       final ok = await llamaService.loadModel(
         path,
         nCtx: llamaContextSize,

@@ -1,3 +1,8 @@
+## Update 1.12.3 ([1.12.3] - 2026-12-31) — Pre-Release
+#### Optional Shizuku Power Tools & Low-RAM Headroom
+- **Optional Shizuku Integration (`#111`, `PaiosShizukuPlugin.kt`, `PaiosShizukuUserService.kt`, `IPaiosShizukuService.aidl`, `shizuku_service.dart`, `model_llama.dart`, `engine_llama.dart`)**: Added optional `dev.rikka.shizuku:api/provider:13.1.5` support with a strictly allowlisted `UserService` (`am kill-all`, `dumpsys deviceidle whitelist`, `dumpsys meminfo`, `logcat`), **Shizuku Power Tools (Optional)** section in **Local GGUF** settings with live status, 1-tap **Grant Shizuku**, **Reclaim Background RAM** (with live freed-MB readout), **Auto-reclaim RAM before loading GGUF** toggle (`shizukuAutoReclaimRam`), and 1-tap **Whitelist from Doze** (`858` verified keys across all 6 locales).
+- **Low-RAM Pre-Load Cache Flush & Tensor G4 Badge (`engine_llama.dart`, `PaiosLlamaPlugin.kt`, `model.dart`)**: Automatically flushes Flutter's image caches and hints ART GC right before native GGUF model allocation to maximize headroom on 6 GB devices (e.g., Pixel 4), and fixed Master **Model Parameters** to display the **Tensor G4 NPU** badge when active on Pixel 9.
+
 ## Update 1.12.2 ([1.12.2] - 2026-12-31) — Pre-Release
 #### Tensor G4 & G6 NPU Reliability + Split-GGUF Shard Recovery
 - **Low-RAM Pre-Load Cache Flush (`engine_llama.dart`, `PaiosLlamaPlugin.kt`)**: Automatically clears Flutter's image caches and hints ART GC right before native GGUF model allocation to maximize available headroom on 6 GB devices.
