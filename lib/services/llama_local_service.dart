@@ -1138,7 +1138,7 @@ class LlamaLocalService extends ChangeNotifier {
         !_backendInitializedOnce) {
       _backendInitializedOnce = true;
       try {
-        await initBackend(enableG6Npu: false);
+        await initBackend(enableG6Npu: _deviceInfo?.anyNpuSupported ?? false);
       } catch (e) {
         debugPrint('[LlamaLocalService] Auto initBackend failed: $e');
       }
@@ -3115,6 +3115,14 @@ class LlamaLocalService extends ChangeNotifier {
         _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
         return false;
       }
+
+      // Download manifest.txt last so it serves as an atomic completion marker.
+      filePaths.sort((a, b) {
+        final aIsManifest = a.split('/').last.toLowerCase() == 'manifest.txt';
+        final bIsManifest = b.split('/').last.toLowerCase() == 'manifest.txt';
+        if (aIsManifest == bIsManifest) return a.compareTo(b);
+        return aIsManifest ? 1 : -1;
+      });
 
       final rootDir = Directory(g4KernelsDir);
       if (!await rootDir.exists()) {

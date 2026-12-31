@@ -828,5 +828,13 @@
     "gguf_gpu_toggle_desc_desktop": "Layer für schnellere Inferenz auf deine Vulkan-kompatible GPU auslagern.",
     "chat_gguf_no_model_desc": "Noch kein lokales GGUF-Modell geladen. Öffne die lokalen GGUF-Einstellungen, um ein Modell zu laden oder herunterzuladen.",
     "chat_remote_api_unconfigured_title": "Remote-API nicht konfiguriert",
-    "chat_remote_api_unconfigured_desc": "Kein Remote-OpenAI-API-Anbieter oder Modell ausgewählt. Öffne die Einstellungen zur Konfiguration."
+    "chat_remote_api_unconfigured_desc": "Kein Remote-OpenAI-API-Anbieter oder Modell ausgewählt. Öffne die Einstellungen zur Konfiguration.",
+    "gguf_incomplete_badge": "Unvollständig ({done}/{total})",
+    "gguf_incomplete_parts": "Unvollständig: {done}/{total} Teile",
+    "gguf_resume_missing": "Fortsetzen ({count} übrig)",
+    "gguf_download_missing": "Fehlende Teile laden",
+    "gguf_retry_failed": "Erneut versuchen",
+    "gguf_download_interrupted": "Download unterbrochen",
+    "gguf_resuming_missing_toast": "Lade {missing} fehlende Teile ({skipped} bereits vorhanden)",
+    "gguf_all_shards_complete": "Alle Teile sind bereits heruntergeladen"
 }

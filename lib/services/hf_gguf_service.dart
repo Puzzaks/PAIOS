@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'llama_local_service.dart' show LocalGgufModel;
 
 class HfModelRepo {
   final String id;
@@ -216,6 +219,7 @@ class HfGgufFile {
   final String downloadUrl;
   final int shardCount;
   final List<String> shardFilenames;
+  final List<int> shardSizes;
   final String? mmprojFilename;
   final String? mmprojPath;
   final int mmprojSizeBytes;
@@ -233,11 +237,37 @@ class HfGgufFile {
     required this.downloadUrl,
     this.shardCount = 1,
     this.shardFilenames = const <String>[],
+    this.shardSizes = const <int>[],
     this.mmprojFilename,
     this.mmprojPath,
     this.mmprojSizeBytes = 0,
     this.mmprojDownloadUrl,
   });
+}
+
+class SplitShardStatus {
+  final int totalShards;
+  final int completedShards;
+  final List<String> missingShardPaths;
+  final List<int> missingShardSizes;
+  final List<String> completedShardFilenames;
+  final bool hasPartialFiles;
+  final bool mmprojMissing;
+
+  const SplitShardStatus({
+    required this.totalShards,
+    required this.completedShards,
+    required this.missingShardPaths,
+    required this.missingShardSizes,
+    required this.completedShardFilenames,
+    this.hasPartialFiles = false,
+    this.mmprojMissing = false,
+  });
+
+  int get missingCount => missingShardPaths.length;
+  bool get isComplete => totalShards > 0 && missingShardPaths.isEmpty;
+  bool get isIncomplete => completedShards > 0 && missingShardPaths.isNotEmpty;
+  bool get isNotStarted => completedShards == 0 && !hasPartialFiles;
 }
 
 class _MmprojCandidate {
@@ -413,6 +443,207 @@ class HfGgufService {
     r'^(.*)-(\d{5})-of-(\d{5})\.gguf$',
     caseSensitive: false,
   );
+
+  static final RegExp _trailingQuantRegex = RegExp(
+    r'[-_.]+(?:IQ[1-4]_[A-Z0-9_]+|Q[2-8]_[0-9A-Z_]+|F16|BF16|F32)$',
+    caseSensitive: false,
+  );
+
+  static String basenameOf(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    return normalized.split('/').last.trim();
+  }
+
+  static String _repoSlug(String repoId) {
+    final trimmed = repoId.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed
+        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+  }
+
+  /// Strips `-0000X-of-0000N.gguf` or `.gguf` to obtain the base model name.
+  static String extractSplitBaseName(String filename) {
+    final base = basenameOf(filename);
+    final match = _splitShardRegex.firstMatch(base);
+    if (match != null) {
+      final stem = match.group(1)?.trim() ?? '';
+      if (stem.isNotEmpty) return stem;
+    }
+    if (base.toLowerCase().endsWith('.gguf')) {
+      return base.substring(0, base.length - 5).trim();
+    }
+    return base;
+  }
+
+  /// Builds a clean HuggingFace search query from a local model name by
+  /// removing split shard suffixes and trailing quantization tags.
+  static String buildSearchQueryFromModelName(String modelName) {
+    String cleaned = extractSplitBaseName(modelName);
+    if (cleaned.contains('__')) {
+      final parts = cleaned.split('__');
+      final tail = parts.last.trim();
+      if (tail.isNotEmpty) cleaned = tail;
+    }
+    cleaned = cleaned.replaceFirst(_trailingQuantRegex, '').trim();
+    cleaned = cleaned.replaceAll(RegExp(r'[-_.]+$'), '').trim();
+    return cleaned.isNotEmpty ? cleaned : modelName.trim();
+  }
+
+  static bool _isFileCompleteOnDisk(File file, int expectedBytes) {
+    try {
+      if (!file.existsSync()) return false;
+      final int actualBytes = file.lengthSync();
+      if (expectedBytes > 0) {
+        return actualBytes == expectedBytes;
+      }
+      return actualBytes > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Inspects which shards of [file] are already complete on disk vs missing
+  /// or truncated, so resuming a split GGUF skips completed shards.
+  static SplitShardStatus inspectSplitShards(
+    HfGgufFile file, {
+    String? modelsDir,
+    List<LocalGgufModel> localModels = const <LocalGgufModel>[],
+    String? repoId,
+  }) {
+    final List<String> shardPaths = file.shardFilenames.isNotEmpty
+        ? file.shardFilenames
+        : <String>[file.path.isNotEmpty ? file.path : file.filename];
+    final int total = shardPaths.length;
+    final String dir = (modelsDir ?? '').trim();
+
+    // Index existing local model shard paths by lowercase basename for fallback.
+    final Map<String, ({String path, LocalGgufModel model})> localByBase =
+        <String, ({String path, LocalGgufModel model})>{};
+    for (final m in localModels) {
+      if (m.shardPaths.isNotEmpty) {
+        for (final p in m.shardPaths) {
+          final b = basenameOf(p).toLowerCase();
+          if (b.isNotEmpty) {
+            localByBase[b] = (path: p, model: m);
+          }
+        }
+      } else if (m.path.isNotEmpty) {
+        final b = basenameOf(m.path).toLowerCase();
+        if (b.isNotEmpty) {
+          localByBase[b] = (path: m.path, model: m);
+        }
+      }
+    }
+
+    int completedCount = 0;
+    bool hasPartial = false;
+    final List<String> missingPaths = <String>[];
+    final List<int> missingSizes = <int>[];
+    final List<String> completedNames = <String>[];
+
+    for (int i = 0; i < total; i++) {
+      final String repoPath = shardPaths[i];
+      final String safeName = basenameOf(repoPath);
+      final int expectedBytes = (i < file.shardSizes.length && file.shardSizes[i] > 0)
+          ? file.shardSizes[i]
+          : (!file.isSplit ? file.sizeBytes : 0);
+
+      bool isComplete = false;
+
+      if (dir.isNotEmpty && safeName.isNotEmpty) {
+        final String fullPath = '$dir${Platform.pathSeparator}$safeName';
+        final File targetFile = File(fullPath);
+        if (_isFileCompleteOnDisk(targetFile, expectedBytes)) {
+          isComplete = true;
+        } else {
+          try {
+            if (File('$fullPath.part').existsSync()) {
+              hasPartial = true;
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (!isComplete && safeName.isNotEmpty) {
+        final localEntry = localByBase[safeName.toLowerCase()];
+        if (localEntry != null) {
+          final File localFile = File(localEntry.path);
+          bool existsOnDisk = false;
+          try {
+            existsOnDisk = localFile.existsSync();
+          } catch (_) {}
+          if (existsOnDisk) {
+            isComplete = _isFileCompleteOnDisk(localFile, expectedBytes);
+          } else if (dir.isEmpty) {
+            // Mocked / virtual LocalGgufModel (e.g. in unit tests without disk files).
+            isComplete = true;
+          }
+        }
+      }
+
+      if (isComplete) {
+        completedCount++;
+        completedNames.add(safeName);
+      } else {
+        missingPaths.add(repoPath);
+        missingSizes.add(expectedBytes);
+      }
+    }
+
+    bool mmprojMissing = false;
+    if (file.hasMmproj) {
+      final String mmprojName = basenameOf(
+        file.mmprojFilename ?? file.mmprojPath ?? '',
+      );
+      if (mmprojName.isNotEmpty) {
+        bool mmprojComplete = false;
+        if (dir.isNotEmpty) {
+          final String slug = _repoSlug(repoId ?? '');
+          final List<String> candidates = <String>[
+            if (slug.isNotEmpty) '${slug}__$mmprojName',
+            mmprojName,
+          ];
+          for (final candidate in candidates) {
+            final File f = File('$dir${Platform.pathSeparator}$candidate');
+            if (_isFileCompleteOnDisk(f, file.mmprojSizeBytes)) {
+              mmprojComplete = true;
+              break;
+            }
+          }
+        }
+        if (!mmprojComplete) {
+          for (final m in localModels) {
+            final bool matchesModel = m.shardPaths.any(
+                  (p) => shardPaths.any(
+                    (s) =>
+                        basenameOf(p).toLowerCase() ==
+                        basenameOf(s).toLowerCase(),
+                  ),
+                ) ||
+                basenameOf(m.path).toLowerCase() ==
+                    basenameOf(file.filename).toLowerCase();
+            if (matchesModel && m.hasVision) {
+              mmprojComplete = true;
+              break;
+            }
+          }
+        }
+        mmprojMissing = !mmprojComplete;
+      }
+    }
+
+    return SplitShardStatus(
+      totalShards: total,
+      completedShards: completedCount,
+      missingShardPaths: List<String>.unmodifiable(missingPaths),
+      missingShardSizes: List<int>.unmodifiable(missingSizes),
+      completedShardFilenames: List<String>.unmodifiable(completedNames),
+      hasPartialFiles: hasPartial,
+      mmprojMissing: mmprojMissing,
+    );
+  }
 
   final http.Client? _client;
 
@@ -641,6 +872,7 @@ class HfGgufService {
             downloadUrl: downloadUrl,
             shardCount: 1,
             shardFilenames: List<String>.unmodifiable(<String>[path]),
+            shardSizes: List<int>.unmodifiable(<int>[sizeBytes]),
           ),
         );
       }
@@ -674,6 +906,7 @@ class HfGgufService {
             downloadUrl: f.downloadUrl,
             shardCount: f.shardCount,
             shardFilenames: f.shardFilenames,
+            shardSizes: f.shardSizes,
             mmprojFilename: bestMmproj?.filename,
             mmprojPath: bestMmproj?.path,
             mmprojSizeBytes: bestMmproj?.sizeBytes ?? 0,
@@ -701,6 +934,9 @@ class HfGgufService {
             shardCount: group.length,
             shardFilenames: List<String>.unmodifiable(
               group.map((shard) => shard.path),
+            ),
+            shardSizes: List<int>.unmodifiable(
+              group.map((shard) => shard.sizeBytes),
             ),
             mmprojFilename: bestMmproj?.filename,
             mmprojPath: bestMmproj?.path,

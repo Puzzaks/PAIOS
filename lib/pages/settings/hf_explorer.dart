@@ -7,10 +7,22 @@ import '../../services/hf_gguf_service.dart';
 import '../../services/llama_local_service.dart';
 
 class HfExplorerPage extends StatefulWidget {
-  const HfExplorerPage({super.key});
+  final String? initialQuery;
+
+  const HfExplorerPage({super.key, this.initialQuery});
 
   @override
   State<HfExplorerPage> createState() => _HfExplorerPageState();
+}
+
+class _TrackedDownload {
+  final String repoId;
+  final HfGgufFile file;
+
+  const _TrackedDownload({
+    required this.repoId,
+    required this.file,
+  });
 }
 
 class _HfExplorerPageState extends State<HfExplorerPage> {
@@ -31,16 +43,107 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
   bool _isLoadingFiles = false;
   List<HfGgufFile> _expandedFiles = const <HfGgufFile>[];
 
+  LlamaLocalService? _listeningLlama;
+  bool _wasDownloading = false;
+  final List<_TrackedDownload> _trackedDownloads = <_TrackedDownload>[];
+  final List<_TrackedDownload> _failedRecoverable = <_TrackedDownload>[];
+
   @override
   void initState() {
     super.initState();
+    final initial = widget.initialQuery?.trim();
+    if (initial != null && initial.isNotEmpty) {
+      _searchController.text = initial;
+    }
     _initAndSearch();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final llama = context.read<AIEngine>().llamaService;
+    if (!identical(_listeningLlama, llama)) {
+      _listeningLlama?.removeListener(_onLlamaChanged);
+      _listeningLlama = llama;
+      _wasDownloading = llama.isDownloading;
+      llama.addListener(_onLlamaChanged);
+    }
+  }
+
+  @override
   void dispose() {
+    _listeningLlama?.removeListener(_onLlamaChanged);
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onLlamaChanged() {
+    final llama = _listeningLlama;
+    if (llama == null || !mounted) return;
+    final bool nowDownloading = llama.isDownloading;
+    if (_wasDownloading && !nowDownloading && llama.queuedDownloads.isEmpty) {
+      _reconcileTrackedDownloads(llama);
+    }
+    _wasDownloading = nowDownloading;
+  }
+
+  void _trackDownload(String repoId, HfGgufFile file) {
+    final exists = _trackedDownloads.any(
+      (t) => t.repoId == repoId && t.file.filename == file.filename,
+    );
+    if (!exists) {
+      _trackedDownloads.add(_TrackedDownload(repoId: repoId, file: file));
+    }
+  }
+
+  void _recordFailedDownload(String repoId, HfGgufFile file) {
+    final exists = _failedRecoverable.any(
+      (t) => t.repoId == repoId && t.file.filename == file.filename,
+    );
+    if (!exists) {
+      _failedRecoverable.add(_TrackedDownload(repoId: repoId, file: file));
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _reconcileTrackedDownloads(LlamaLocalService llama) {
+    if (_trackedDownloads.isEmpty) return;
+    bool changed = false;
+    final List<_TrackedDownload> stillTracked = <_TrackedDownload>[];
+    for (final tracked in _trackedDownloads) {
+      final status = HfGgufService.inspectSplitShards(
+        tracked.file,
+        modelsDir: llama.deviceInfo?.modelsDir,
+        localModels: llama.localModels,
+        repoId: tracked.repoId,
+      );
+      if (status.isComplete) {
+        final before = _failedRecoverable.length;
+        _failedRecoverable.removeWhere(
+          (f) =>
+              f.repoId == tracked.repoId &&
+              f.file.filename == tracked.file.filename,
+        );
+        if (_failedRecoverable.length != before) changed = true;
+      } else {
+        stillTracked.add(tracked);
+        final alreadyFailed = _failedRecoverable.any(
+          (f) =>
+              f.repoId == tracked.repoId &&
+              f.file.filename == tracked.file.filename,
+        );
+        if (!alreadyFailed) {
+          _failedRecoverable.add(tracked);
+          changed = true;
+        }
+      }
+    }
+    _trackedDownloads
+      ..clear()
+      ..addAll(stillTracked);
+    if (changed && mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _initAndSearch() async {
@@ -75,6 +178,9 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
         _hasSearched = true;
         _isSearching = false;
       });
+      if (_searchController.text.trim().isNotEmpty && repos.length == 1) {
+        await _loadFilesForRepo(repos.first.id);
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -547,6 +653,317 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     );
   }
 
+  Widget _buildFailedRecoveryBanner(
+    BuildContext context,
+    AIEngine engine,
+    LlamaLocalService llama,
+  ) {
+    final List<_TrackedDownload> recoverable = _failedRecoverable.where((t) {
+      final status = HfGgufService.inspectSplitShards(
+        t.file,
+        modelsDir: llama.deviceInfo?.modelsDir,
+        localModels: llama.localModels,
+        repoId: t.repoId,
+      );
+      if (status.isComplete) return false;
+      final bool isActive = _isFileDownloading(llama, t.repoId, t.file) ||
+          _queuedForFile(llama, t.repoId, t.file).isNotEmpty;
+      return !isActive;
+    }).toList();
+
+    if (recoverable.isEmpty) return const SizedBox.shrink();
+
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: colorScheme.errorContainer.withValues(alpha: 0.75),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final _TrackedDownload item in recoverable)
+            Builder(
+              builder: (BuildContext context) {
+                final status = HfGgufService.inspectSplitShards(
+                  item.file,
+                  modelsDir: llama.deviceInfo?.modelsDir,
+                  localModels: llama.localModels,
+                  repoId: item.repoId,
+                );
+                final String subtitle = item.file.isSplit && status.isIncomplete
+                    ? engine.dict
+                        .value('gguf_incomplete_badge')
+                        .replaceAll('{done}', '${status.completedShards}')
+                        .replaceAll('{total}', '${status.totalShards}')
+                    : engine.dict.value('gguf_download_interrupted');
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 18,
+                        color: colorScheme.onErrorContainer,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              item.file.filename,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onErrorContainer,
+                              ),
+                            ),
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelSmall?.copyWith(
+                                color: colorScheme.onErrorContainer,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonal(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        onPressed: () => _enqueueFileDownload(
+                          context,
+                          engine,
+                          llama,
+                          item.repoId,
+                          item.file,
+                        ),
+                        child: Text(
+                          item.file.isSplit && status.isIncomplete
+                              ? engine.dict
+                                  .value('gguf_resume_missing')
+                                  .replaceAll('{count}', '${status.missingCount}')
+                              : engine.dict.value('gguf_retry_failed'),
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: colorScheme.onErrorContainer,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _failedRecoverable.removeWhere(
+                              (f) =>
+                                  f.repoId == item.repoId &&
+                                  f.file.filename == item.file.filename,
+                            );
+                            _trackedDownloads.removeWhere(
+                              (t) =>
+                                  t.repoId == item.repoId &&
+                                  t.file.filename == item.file.filename,
+                            );
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  bool _isFileDownloading(
+    LlamaLocalService llama,
+    String repoId,
+    HfGgufFile file,
+  ) {
+    if (!llama.isDownloading) return false;
+    final String? activeId = llama.activeDownloadId;
+    if (activeId == null || activeId.isEmpty) return false;
+    if (activeId == '$repoId/${file.filename}' ||
+        activeId == '$repoId:${file.filename}') {
+      return true;
+    }
+    if (file.mmprojFilename != null &&
+        (activeId == '$repoId/${file.mmprojFilename}' ||
+            activeId == '$repoId:${file.mmprojFilename}' ||
+            activeId.endsWith('__${file.mmprojFilename}'))) {
+      return true;
+    }
+    return file.shardFilenames.any((String s) {
+      final String base = HfGgufService.basenameOf(s);
+      return activeId == '$repoId/$s' ||
+          activeId == '$repoId:$s' ||
+          activeId == '$repoId/$base' ||
+          activeId == '$repoId:$base';
+    });
+  }
+
+  List<QueuedGgufDownload> _queuedForFile(
+    LlamaLocalService llama,
+    String repoId,
+    HfGgufFile file,
+  ) {
+    final Set<String> shardBases = file.shardFilenames
+        .map((String s) => HfGgufService.basenameOf(s).toLowerCase())
+        .toSet();
+    final String lowerFile = file.filename.toLowerCase();
+    final String? lowerMmproj = file.mmprojFilename?.toLowerCase();
+    return llama.queuedDownloads
+        .where(
+          (QueuedGgufDownload q) =>
+              q.repoId == repoId &&
+              (q.filename.toLowerCase() == lowerFile ||
+                  (lowerMmproj != null &&
+                      (q.filename.toLowerCase() == lowerMmproj ||
+                          q.filename.toLowerCase().endsWith('__$lowerMmproj'))) ||
+                  shardBases.contains(q.filename.toLowerCase())),
+        )
+        .toList();
+  }
+
+  Future<void> _enqueueFileDownload(
+    BuildContext context,
+    AIEngine engine,
+    LlamaLocalService llama,
+    String repoId,
+    HfGgufFile file,
+  ) async {
+    HapticFeedback.lightImpact();
+    final SplitShardStatus status = HfGgufService.inspectSplitShards(
+      file,
+      modelsDir: llama.deviceInfo?.modelsDir,
+      localModels: llama.localModels,
+      repoId: repoId,
+    );
+
+    if (status.isComplete && !status.mmprojMissing) {
+      await llama.refreshStatus();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(engine.dict.value('gguf_all_shards_complete')),
+          ),
+        );
+      }
+      return;
+    }
+
+    _trackDownload(repoId, file);
+    _failedRecoverable.removeWhere(
+      (f) => f.repoId == repoId && f.file.filename == file.filename,
+    );
+    if (mounted) setState(() {});
+
+    final bool wasBusy =
+        llama.isDownloading || llama.queuedDownloads.isNotEmpty;
+    final bool includeMmproj = file.hasMmproj && status.mmprojMissing;
+    final String baseDisplay = HfGgufService.extractSplitBaseName(file.filename);
+
+    String? result;
+    if (file.isSplit) {
+      final List<String> missingPaths = status.missingShardPaths;
+      final List<int> missingSizes = status.missingShardSizes;
+      if (missingPaths.length > 1) {
+        result = await llama.enqueueDownload(
+          repoId: repoId,
+          filename: file.filename,
+          displayName: baseDisplay.isNotEmpty ? baseDisplay : file.filename,
+          shardFilenames: missingPaths,
+          shardSizes: missingSizes,
+          hfToken: _hfToken,
+          mmprojRepoPath: includeMmproj ? file.mmprojPath : null,
+          mmprojFilename: includeMmproj ? file.mmprojFilename : null,
+          mmprojSizeBytes: includeMmproj ? file.mmprojSizeBytes : 0,
+        );
+      } else if (missingPaths.length == 1) {
+        final String onlyPath = missingPaths.first;
+        final int onlySize = missingSizes.isNotEmpty ? missingSizes.first : 0;
+        final String onlyFilename = HfGgufService.basenameOf(onlyPath);
+        result = await llama.enqueueDownload(
+          repoId: repoId,
+          filename: onlyPath,
+          displayName: onlyFilename,
+          expectedBytes: onlySize > 0 ? onlySize : null,
+          hfToken: _hfToken,
+          mmprojRepoPath: includeMmproj ? file.mmprojPath : null,
+          mmprojFilename: includeMmproj ? file.mmprojFilename : null,
+          mmprojSizeBytes: includeMmproj ? file.mmprojSizeBytes : 0,
+        );
+      } else if (includeMmproj) {
+        result = await llama.enqueueDownload(
+          repoId: repoId,
+          filename: file.mmprojPath ?? file.mmprojFilename!,
+          displayName:
+              '${baseDisplay.isNotEmpty ? baseDisplay : file.filename} (Vision)',
+          expectedBytes: file.mmprojSizeBytes > 0 ? file.mmprojSizeBytes : null,
+          hfToken: _hfToken,
+        );
+      }
+    } else {
+      result = await llama.enqueueDownload(
+        repoId: repoId,
+        filename: file.path.isNotEmpty ? file.path : file.filename,
+        displayName: file.filename,
+        expectedBytes: file.sizeBytes > 0 ? file.sizeBytes : null,
+        hfToken: _hfToken,
+        mmprojRepoPath: includeMmproj ? file.mmprojPath : null,
+        mmprojFilename: includeMmproj ? file.mmprojFilename : null,
+        mmprojSizeBytes: includeMmproj ? file.mmprojSizeBytes : 0,
+      );
+    }
+
+    if (!context.mounted) return;
+    if (result == null &&
+        !llama.isDownloading &&
+        llama.lastError != null &&
+        llama.lastError!.isNotEmpty) {
+      _recordFailedDownload(repoId, file);
+      final String errText = llama.lastError == 'insufficient_storage'
+          ? engine.dict.value('gguf_insufficient_storage')
+          : engine.dict.value('gguf_download_failed');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(errText)),
+      );
+    } else if (file.isSplit && status.completedShards > 0) {
+      final String msg = engine.dict
+          .value('gguf_resuming_missing_toast')
+          .replaceAll('{missing}', '${status.missingCount}')
+          .replaceAll('{skipped}', '${status.completedShards}');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
+    } else if (wasBusy) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Queued: ${file.filename}')),
+      );
+    }
+  }
+
   Widget _buildFileRow(
     BuildContext context,
     AIEngine engine,
@@ -557,44 +974,43 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
+    final Set<String> fileShardBasenames = file.shardFilenames
+        .map((String s) => HfGgufService.basenameOf(s).toLowerCase())
+        .toSet();
+    final String lowerFilename = file.filename.toLowerCase();
     LocalGgufModel? installed;
     for (final m in llama.localModels) {
-      if (m.name == file.filename ||
-          m.path.endsWith('/${file.filename}') ||
-          m.path.endsWith('\\${file.filename}') ||
-          (file.shardFilenames.isNotEmpty &&
-              (m.path.endsWith('/${file.shardFilenames.first}') ||
-                  m.path.endsWith('\\${file.shardFilenames.first}')))) {
+      final String mPathBase = HfGgufService.basenameOf(m.path).toLowerCase();
+      if (m.name.toLowerCase() == lowerFilename ||
+          mPathBase == lowerFilename ||
+          fileShardBasenames.contains(mPathBase) ||
+          m.shardPaths.any(
+            (String p) => fileShardBasenames.contains(
+              HfGgufService.basenameOf(p).toLowerCase(),
+            ),
+          )) {
         installed = m;
         break;
       }
     }
 
-    final String downloadId = '${repo.id}/${file.filename}';
-    final bool isDownloadingThis = llama.isDownloading &&
-        (llama.activeDownloadId == downloadId ||
-            llama.activeDownloadId == '${repo.id}:${file.filename}' ||
-            (file.mmprojFilename != null &&
-                (llama.activeDownloadId == '${repo.id}/${file.mmprojFilename}' ||
-                    llama.activeDownloadId ==
-                        '${repo.id}:${file.mmprojFilename}')) ||
-            file.shardFilenames.any(
-              (String s) =>
-                  llama.activeDownloadId == '${repo.id}/$s' ||
-                  llama.activeDownloadId == '${repo.id}:$s',
-            ));
-    final List<QueuedGgufDownload> queuedForFile = llama.queuedDownloads
-        .where(
-          (QueuedGgufDownload q) =>
-              q.repoId == repo.id &&
-              (q.filename == file.filename ||
-                  (file.mmprojFilename != null &&
-                      q.filename == file.mmprojFilename) ||
-                  file.shardFilenames.contains(q.filename)),
-        )
-        .toList();
+    final SplitShardStatus splitStatus = HfGgufService.inspectSplitShards(
+      file,
+      modelsDir: llama.deviceInfo?.modelsDir,
+      localModels: llama.localModels,
+      repoId: repo.id,
+    );
+    final bool isIncompleteSplit = file.isSplit &&
+        (splitStatus.isIncomplete ||
+            (installed != null && !installed.isComplete));
+    final bool isInstalledComplete = installed != null &&
+        (!file.isSplit || (installed.isComplete && splitStatus.isComplete));
+
+    final bool isDownloadingThis = _isFileDownloading(llama, repo.id, file);
+    final List<QueuedGgufDownload> queuedForFile =
+        _queuedForFile(llama, repo.id, file);
     final bool isQueuedThis = queuedForFile.isNotEmpty;
-    final bool isLoadedThis = installed != null &&
+    final bool isLoadedThis = isInstalledComplete &&
         llama.isModelLoaded &&
         llama.loadedModelPath == installed.path;
     final int effectiveSizeBytes =
@@ -679,7 +1095,45 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                           ],
                         ),
                       ),
-                    if (file.isSplit)
+                    if (isIncompleteSplit)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.errorContainer,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 11,
+                              color: colorScheme.onErrorContainer,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              engine.dict
+                                  .value('gguf_incomplete_badge')
+                                  .replaceAll(
+                                    '{done}',
+                                    '${splitStatus.completedShards}',
+                                  )
+                                  .replaceAll(
+                                    '{total}',
+                                    '${splitStatus.totalShards}',
+                                  ),
+                              style: textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onErrorContainer,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (file.isSplit)
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 7,
@@ -743,7 +1197,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
             ),
           ),
           const SizedBox(width: 8),
-          if (installed != null)
+          if (isInstalledComplete)
             isLoadedThis
                 ? FilledButton.tonal(
                     style: FilledButton.styleFrom(
@@ -802,42 +1256,38 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
               },
               child: Text(engine.dict.value('gguf_cancel_download')),
             )
+          else if (isIncompleteSplit)
+            FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                backgroundColor: colorScheme.errorContainer,
+                foregroundColor: colorScheme.onErrorContainer,
+              ),
+              onPressed: () => _enqueueFileDownload(
+                context,
+                engine,
+                llama,
+                repo.id,
+                file,
+              ),
+              child: Text(
+                engine.dict
+                    .value('gguf_resume_missing')
+                    .replaceAll('{count}', '${splitStatus.missingCount}'),
+              ),
+            )
           else
             FilledButton.tonal(
               style: FilledButton.styleFrom(
                 visualDensity: VisualDensity.compact,
               ),
-              onPressed: () async {
-                HapticFeedback.lightImpact();
-                final bool wasBusy =
-                    llama.isDownloading || llama.queuedDownloads.isNotEmpty;
-                final String? result = await llama.enqueueDownload(
-                  repoId: repo.id,
-                  filename: file.filename,
-                  displayName: file.filename,
-                  expectedBytes: file.sizeBytes > 0 ? file.sizeBytes : null,
-                  shardFilenames: file.shardFilenames,
-                  mmprojRepoPath: file.mmprojPath,
-                  mmprojFilename: file.mmprojFilename,
-                  mmprojSizeBytes: file.mmprojSizeBytes,
-                );
-                if (!context.mounted) return;
-                if (result == null &&
-                    llama.lastError != null &&
-                    llama.lastError!.isNotEmpty) {
-                  final String errText =
-                      llama.lastError == 'insufficient_storage'
-                          ? engine.dict.value('gguf_insufficient_storage')
-                          : engine.dict.value('gguf_download_failed');
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(errText)),
-                  );
-                } else if (wasBusy) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Queued: ${file.filename}')),
-                  );
-                }
-              },
+              onPressed: () => _enqueueFileDownload(
+                context,
+                engine,
+                llama,
+                repo.id,
+                file,
+              ),
               child: Text(engine.dict.value('gguf_download')),
             ),
         ],
@@ -1134,6 +1584,8 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                 _buildPinnedDownloadBanner(context, engine, llama),
               if (llama.queuedDownloads.isNotEmpty)
                 _buildDownloadQueueBanner(context, engine, llama),
+              if (_failedRecoverable.isNotEmpty)
+                _buildFailedRecoveryBanner(context, engine, llama),
               Expanded(
                 child: CustomScrollView(
                   slivers: [

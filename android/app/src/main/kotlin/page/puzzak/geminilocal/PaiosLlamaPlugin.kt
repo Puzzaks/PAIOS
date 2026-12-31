@@ -750,8 +750,12 @@ class PaiosLlamaPlugin :
                 kernelsDir.walkTopDown().any { it.isFile && it.name.endsWith(".bin") }
             )
 
-    private fun areG4KernelsInstalled(): Boolean =
-        File(getG4KernelsDir(), "manifest.txt").exists()
+    private fun areG4KernelsInstalled(): Boolean {
+        val dir = getG4KernelsDir()
+        return File(dir, "manifest.txt").exists() &&
+            File(dir, "lfm2moe_d1.bin").length() == 2048L &&
+            File(dir, "fx_expert_m16.dgc0").length() > 0L
+    }
 
     private fun resolveNpuMode(useNpu: Boolean): Int = when {
         !useNpu -> 0
@@ -1216,17 +1220,20 @@ class PaiosLlamaPlugin :
         pluginScope.launch {
             try {
                 var freedBytes = 0L
-                if (packCacheDir.exists()) {
-                    packCacheDir.listFiles()?.forEach { child ->
-                        if (child.isFile) {
-                            val size = child.length()
-                            if (child.delete()) {
-                                freedBytes += size
-                            }
-                        } else if (child.isDirectory) {
-                            val (dirBytes, _) = dirSizeAndCount(child)
-                            if (child.deleteRecursively()) {
-                                freedBytes += dirBytes
+                val cacheDirs = listOf(packCacheDir, File(appContext.cacheDir, "g4npu"))
+                for (cacheDir in cacheDirs) {
+                    if (cacheDir.exists()) {
+                        cacheDir.listFiles()?.forEach { child ->
+                            if (child.isFile) {
+                                val size = child.length()
+                                if (child.delete()) {
+                                    freedBytes += size
+                                }
+                            } else if (child.isDirectory) {
+                                val (dirBytes, _) = dirSizeAndCount(child)
+                                if (child.deleteRecursively()) {
+                                    freedBytes += dirBytes
+                                }
                             }
                         }
                     }

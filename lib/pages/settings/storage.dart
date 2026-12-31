@@ -4,8 +4,10 @@ import 'package:m3x_ui/m3x_ui.dart' show SliverPageScaffold;
 import 'package:provider/provider.dart';
 
 import '../../engine.dart';
+import '../../services/hf_gguf_service.dart';
 import '../../services/llama_local_service.dart';
 import '../support/elements.dart';
+import 'hf_explorer.dart';
 
 class StorageSettings extends StatefulWidget {
   final bool embedded;
@@ -444,7 +446,18 @@ class _StorageSettingsState extends State<StorageSettings> {
                                             Text(
                                               model.isComplete
                                                   ? '${model.shardCount} parts'
-                                                  : '${model.shardCount}/${model.expectedShardCount} parts · Incomplete',
+                                                  : engine.dict
+                                                      .value(
+                                                        'gguf_incomplete_parts',
+                                                      )
+                                                      .replaceAll(
+                                                        '{done}',
+                                                        '${model.shardCount}',
+                                                      )
+                                                      .replaceAll(
+                                                        '{total}',
+                                                        '${model.expectedShardCount}',
+                                                      ),
                                               style: textTheme.labelSmall
                                                   ?.copyWith(
                                                 color: model.isComplete
@@ -481,6 +494,42 @@ class _StorageSettingsState extends State<StorageSettings> {
                                       ),
                                   ],
                                 ),
+                                if (model.isSplit && !model.isComplete) ...[
+                                  const SizedBox(height: 8),
+                                  FilledButton.tonalIcon(
+                                    style: FilledButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                    ),
+                                    onPressed: () async {
+                                      HapticFeedback.lightImpact();
+                                      final String query = HfGgufService
+                                          .buildSearchQueryFromModelName(
+                                        model.name,
+                                      );
+                                      await Navigator.of(context).push(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) => HfExplorerPage(
+                                            initialQuery: query,
+                                          ),
+                                        ),
+                                      );
+                                      if (mounted) {
+                                        await _refresh();
+                                      }
+                                    },
+                                    icon: const Icon(
+                                      Icons.download_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      engine.dict.value('gguf_download_missing'),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),

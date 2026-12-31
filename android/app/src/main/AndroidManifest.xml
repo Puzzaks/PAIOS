@@ -23,6 +23,9 @@
              NOT an OS shared library (<uses-library>). Forcing <uses-library android:name="com.google.android.aicore" />
              causes Android PackageManager to fail package installation with INSTALL_FAILED_MISSING_SHARED_LIBRARY.
              AICore availability is enforced at runtime via ML Kit Prompt API checkStatus(). -->
+        <uses-native-library
+            android:name="libedgetpu_litert.so"
+            android:required="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

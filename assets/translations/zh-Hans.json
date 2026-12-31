@@ -828,5 +828,13 @@
     "gguf_gpu_toggle_desc_desktop": "将模型层卸载至支持 Vulkan 的 GPU 以加快推理速度。",
     "chat_gguf_no_model_desc": "尚未加载本地 GGUF 模型。请打开本地 GGUF 设置以加载或下载模型。",
     "chat_remote_api_unconfigured_title": "未配置远程 API",
-    "chat_remote_api_unconfigured_desc": "尚未选择远程 OpenAI API 提供商或模型。请打开设置进行配置。"
+    "chat_remote_api_unconfigured_desc": "尚未选择远程 OpenAI API 提供商或模型。请打开设置进行配置。",
+    "gguf_incomplete_badge": "未完成 ({done}/{total})",
+    "gguf_incomplete_parts": "未完成：{done}/{total} 个分片",
+    "gguf_resume_missing": "继续下载（剩 {count} 个）",
+    "gguf_download_missing": "下载缺失分片",
+    "gguf_retry_failed": "重试失败项",
+    "gguf_download_interrupted": "下载已中断",
+    "gguf_resuming_missing_toast": "正在下载 {missing} 个缺失分片（已跳过 {skipped} 个完整分片）",
+    "gguf_all_shards_complete": "所有分片均已下载完成"
 }

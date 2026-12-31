@@ -203,8 +203,12 @@ object PaiosLlamaRuntime {
             )
     }
 
-    fun areG4KernelsInstalled(context: Context): Boolean =
-        File(getG4KernelsDir(context), "manifest.txt").exists()
+    fun areG4KernelsInstalled(context: Context): Boolean {
+        val dir = getG4KernelsDir(context)
+        return File(dir, "manifest.txt").exists() &&
+            File(dir, "lfm2moe_d1.bin").length() == 2048L &&
+            File(dir, "fx_expert_m16.dgc0").length() > 0L
+    }
 
     fun resolveNpuMode(context: Context, useNpu: Boolean): Int = when {
         !useNpu -> 0
@@ -221,6 +225,17 @@ object PaiosLlamaRuntime {
     private fun resolvePackCacheDirForMode(appCtx: Context, npuMode: Int): File =
         File(appCtx.cacheDir, if (npuMode == 2) "g4npu" else "g6npu").apply { mkdirs() }
 
+    private fun configureG4HelperEnv(appCtx: Context, npuMode: Int) {
+        if (npuMode == 2) {
+            runCatching {
+                val helperPath = File(appCtx.applicationInfo.nativeLibraryDir, "libg4_helper.so").absolutePath
+                android.system.Os.setenv("G4_HELPER_EXE", helperPath, true)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to set G4_HELPER_EXE: ${err.message}")
+            }
+        }
+    }
+
     // ── Native Lifecycle Helpers (call on nativeExecutor) ─────────────────────
 
     fun initBackendSync(context: Context, enableG6Npu: Boolean): JSONObject =
@@ -234,6 +249,7 @@ object PaiosLlamaRuntime {
         val appCtx = context.applicationContext
         val effectiveKernelsDir = resolveKernelsDirForMode(appCtx, npuMode, kernelsDir)
         val packCacheDir = resolvePackCacheDirForMode(appCtx, npuMode)
+        configureG4HelperEnv(appCtx, npuMode)
         val raw = PaiosLlamaBridge.nativeInitBackend(
             effectiveKernelsDir.absolutePath,
             packCacheDir.absolutePath,
@@ -296,6 +312,7 @@ object PaiosLlamaRuntime {
             val effectiveKernelsDir = resolveKernelsDirForMode(appCtx, npuMode, kernelsDir)
             val packCacheDir = resolvePackCacheDirForMode(appCtx, npuMode)
             if (!backendInitialized || initializedNpuMode != npuMode) {
+                configureG4HelperEnv(appCtx, npuMode)
                 val initRaw = PaiosLlamaBridge.nativeInitBackend(
                     effectiveKernelsDir.absolutePath,
                     packCacheDir.absolutePath,

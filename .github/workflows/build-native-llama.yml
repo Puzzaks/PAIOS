@@ -16,7 +16,7 @@ on:
       npu_commit:
         description: "Upstream pixel-tensor-npu commit SHA"
         required: true
-        default: "8b162314c0e16e6fb8be15b2ab023c1d18199e35"
+        default: "4efc7a4c758a79a94b9f78728c7674ded7135fd0"
       enable_vulkan:
         description: "Compile GGML_VULKAN GPU backend"
         type: boolean
@@ -42,7 +42,7 @@ jobs:
             cd pixel-tensor-npu
             git init
             git remote add origin https://github.com/xThr45hx-npu/pixel-tensor-npu.git
-            git fetch --depth 1 origin "${{ inputs.npu_commit || '8b162314c0e16e6fb8be15b2ab023c1d18199e35' }}"
+            git fetch --depth 1 origin "${{ inputs.npu_commit || '4efc7a4c758a79a94b9f78728c7674ded7135fd0' }}"
             git checkout FETCH_HEAD
           )
           mkdir llama.cpp && cd llama.cpp
@@ -98,23 +98,81 @@ jobs:
             bash "${NPU_DIR}/g4/backends/ggml/wire_g4npu.sh" "${LLAMA_DIR}"
             python3 - <<'PY_G4'
           from pathlib import Path
+          import re
+
           g4_cpp = Path("native_work/llama.cpp/ggml/src/ggml-g4npu/ggml-g4npu.cpp")
-          if g4_cpp.exists():
-              src = g4_cpp.read_text()
-              # Android APK shared-library safety: NEVER run g4_main_env() in a
-              # __attribute__((constructor)) (it calls execve("/proc/self/exe")
-              # on dlopen and SIGKILLs the Android app process on boot!).
-              src = src.replace(
-                  '__attribute__((constructor)) void g4npu_env(int, char ** argv) { g4_main_env(argv); }',
-                  '// Disabled for Android APK shared library (prevents execve SIGKILL on dlopen)'
-              )
-              # Never terminate the host Android app process from no_npu().
-              src = src.replace(
-                  'fflush(stderr); _exit(1);',
-                  'fflush(stderr); return;'
-              )
-              g4_cpp.write_text(src)
-              print("Patched ggml-g4npu.cpp for Android APK dlopen safety")
+          assert g4_cpp.exists(), f"Missing {g4_cpp}"
+          src = g4_cpp.read_text()
+
+          def replace_exact(text: str, old: str, new: str, label: str) -> str:
+              assert old in text, f"Patch target not found for {label}: {old!r}"
+              return text.replace(old, new, 1)
+
+          # (a) Android APK shared-library safety: NEVER run g4_main_env() in a
+          # __attribute__((constructor)) (it calls execve("/proc/self/exe")
+          # on dlopen and SIGKILLs the Android app process on boot!).
+          src = replace_exact(
+              src,
+              '__attribute__((constructor)) void g4npu_env(int, char ** argv) { g4_main_env(argv); }',
+              '// Disabled for Android APK shared library (prevents execve SIGKILL on dlopen)',
+              "g4npu_env constructor",
+          )
+          # Never terminate the host Android app process from no_npu().
+          src = replace_exact(
+              src,
+              'fflush(stderr); _exit(1);',
+              'fflush(stderr); return;',
+              "no_npu _exit",
+          )
+          # (b) Do not permanently cache a failed init_state() before kernels are installed.
+          src = replace_exact(
+              src,
+              'bool ready() { static bool ok = init_state(); return ok; }',
+              'bool ready() { static bool ok = false; if (!ok) ok = init_state(); return ok; }',
+              "ready() retryable init",
+          )
+          # (c) Re-read G4NPU_ALLOW_CPU dynamically instead of caching once at first call.
+          src = replace_exact(
+              src,
+              'bool allow_cpu() { static const bool a = getenv("G4NPU_ALLOW_CPU") && atoi(getenv("G4NPU_ALLOW_CPU")) != 0; return a; }',
+              'bool allow_cpu() { const char * e = getenv("G4NPU_ALLOW_CPU"); return e && atoi(e) != 0; }',
+              "allow_cpu() dynamic env",
+          )
+          # (d) Gracefully disable experts instead of GGML_ABORT when free memory is below G4NPU_MIN_FREE_MB.
+          src, n_mem = re.subn(
+              r'if\s*\(\s*mb\s*&&\s*mb\s*<\s*need\s*\)\s*GGML_ABORT\([^\n;]*G4NPU_MIN_FREE_MB[^\n;]*\);',
+              'if (mb && mb < need) { GGML_LOG_WARN("g4npu: low free memory (%ld MB < %ld MB), disabling experts", mb, need); s.experts = false; return false; }',
+              src,
+              count=1,
+          )
+          assert n_mem == 1, f"Expected 1 low-memory GGML_ABORT patch, applied {n_mem}"
+          g4_cpp.write_text(src)
+          print("Patched ggml-g4npu.cpp cleanly (constructor, no_npu, ready, allow_cpu, low-mem fallback)")
+
+          tachyon_inc = Path("native_work/pixel-tensor-npu/g4/src/npu_g4_tachyon.inc")
+          assert tachyon_inc.exists(), f"Missing {tachyon_inc}"
+          tsrc = tachyon_inc.read_text()
+
+          tsrc = replace_exact(
+              tsrc,
+              '  if (!t_main_env) { seterr(d, "tachyon: a second client needs a helper process, and main() did not call g4_main_env"); return -1; }',
+              '  const char *helper_exe = getenv("G4_HELPER_EXE");\n  if (!t_main_env && !(helper_exe && helper_exe[0])) { seterr(d, "tachyon: a second client needs a helper process, and main() did not call g4_main_env"); return -1; }',
+              "h_spawn helper_exe bypass",
+          )
+          tsrc = replace_exact(
+              tsrc,
+              '  char **e = calloc((size_t)n + 4, sizeof *e), var[32], *av[2] = { "g4-helper", NULL }; if (!e) return -1;\n  snprintf(var, sizeof var, "G4_HELPER=%d", sv[1]); int k = 0; for (int i = 0; i < n; i++) if (strncmp(environ[i], "G4_TRANSPORT=", 13)) e[k++] = environ[i];\n  e[k++] = var; e[k++] = "G4_TRANSPORT=tachyon";',
+              '  char **e = calloc((size_t)n + 5, sizeof *e), var[32], *av[2] = { "g4-helper", NULL }; if (!e) return -1;\n  snprintf(var, sizeof var, "G4_HELPER=%d", sv[1]); int k = 0; for (int i = 0; i < n; i++) if (strncmp(environ[i], "G4_TRANSPORT=", 13) && strncmp(environ[i], "LD_LIBRARY_PATH=", 16)) e[k++] = environ[i];\n  e[k++] = var; e[k++] = "G4_TRANSPORT=tachyon"; e[k++] = "LD_LIBRARY_PATH=/system/lib64:/vendor/lib64";',
+              "h_spawn LD_LIBRARY_PATH",
+          )
+          tsrc = replace_exact(
+              tsrc,
+              'if (getppid() == me) execve("/proc/self/exe", av, e);',
+              'if (getppid() == me) execve((helper_exe && helper_exe[0]) ? helper_exe : "/proc/self/exe", av, e);',
+              "h_spawn execve helper_exe",
+          )
+          tachyon_inc.write_text(tsrc)
+          print("Patched npu_g4_tachyon.inc cleanly (G4_HELPER_EXE, LD_LIBRARY_PATH, execve)")
           PY_G4
           fi
           cd native_work/llama.cpp
@@ -175,13 +233,36 @@ jobs:
             -DVulkan_GLSLC_EXECUTABLE="${GLSLC}"
           cmake --build native_work/out_arm64 -j$(nproc)
           "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded native_work/out_arm64/libpaios_llama.so
-          ls -lh native_work/out_arm64/libpaios_llama.so
+
+          # Build standalone ARM64 Tensor G4 NPU helper executable (named libg4_helper.so
+          # so Android packages and extracts it into nativeLibraryDir with +x permissions).
+          NPU_DIR="$(pwd)/native_work/pixel-tensor-npu"
+          cat <<'EOF' > native_work/g4_helper_main.c
+          #include "npu_g4.h"
+          int main(int argc, char **argv) {
+              (void)argc;
+              g4_main_env(argv);
+              return 0;
+          }
+          EOF
+          "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" \
+            -O2 \
+            -I"${NPU_DIR}/g4/include" \
+            -I"${NPU_DIR}/g4/src" \
+            native_work/g4_helper_main.c \
+            "${NPU_DIR}/g4/src/npu_g4.c" \
+            -ldl -lm -llog \
+            -o native_work/out_arm64/libg4_helper.so
+          "${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded native_work/out_arm64/libg4_helper.so
+          ls -lh native_work/out_arm64/libpaios_llama.so native_work/out_arm64/libg4_helper.so
 
       - name: Upload libpaios_llama.so artifact (arm64-v8a)
         uses: actions/upload-artifact@v7
         with:
           name: libpaios_llama-arm64-v8a
-          path: native_work/out_arm64/libpaios_llama.so
+          path: |
+            native_work/out_arm64/libpaios_llama.so
+            native_work/out_arm64/libg4_helper.so
 
   build-x86_64:
     runs-on: ubuntu-latest

@@ -828,5 +828,13 @@
     "gguf_gpu_toggle_desc_desktop": "Offload layers to your Vulkan-compatible GPU for faster inference.",
     "chat_gguf_no_model_desc": "No local GGUF model is loaded yet. Open Local GGUF settings to load or download a model.",
     "chat_remote_api_unconfigured_title": "Remote API Not Configured",
-    "chat_remote_api_unconfigured_desc": "No Remote OpenAI API provider or model is selected. Open Settings to configure one."
+    "chat_remote_api_unconfigured_desc": "No Remote OpenAI API provider or model is selected. Open Settings to configure one.",
+    "gguf_incomplete_badge": "Incomplete ({done}/{total})",
+    "gguf_incomplete_parts": "Incomplete: {done}/{total} parts",
+    "gguf_resume_missing": "Resume ({count} left)",
+    "gguf_download_missing": "Download Missing Shards",
+    "gguf_retry_failed": "Retry Failed",
+    "gguf_download_interrupted": "Download interrupted",
+    "gguf_resuming_missing_toast": "Downloading {missing} missing shard(s) ({skipped} already complete)",
+    "gguf_all_shards_complete": "All shards are already downloaded"
 }

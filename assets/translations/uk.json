@@ -828,5 +828,13 @@
     "gguf_gpu_toggle_desc_desktop": "Вивантажувати шари на сумісний із Vulkan GPU для швидшого інференсу.",
     "chat_gguf_no_model_desc": "Локальну модель GGUF ще не завантажено. Відкрийте налаштування локального GGUF, щоб завантажити або вибрати модель.",
     "chat_remote_api_unconfigured_title": "Віддалений API не налаштовано",
-    "chat_remote_api_unconfigured_desc": "Не вибрано провайдера або модель віддаленого OpenAI API. Відкрийте налаштування, щоб налаштувати підключення."
+    "chat_remote_api_unconfigured_desc": "Не вибрано провайдера або модель віддаленого OpenAI API. Відкрийте налаштування, щоб налаштувати підключення.",
+    "gguf_incomplete_badge": "Неповний ({done}/{total})",
+    "gguf_incomplete_parts": "Неповний: {done}/{total} част.",
+    "gguf_resume_missing": "Докачати ({count})",
+    "gguf_download_missing": "Завантажити відсутні частини",
+    "gguf_retry_failed": "Повторити",
+    "gguf_download_interrupted": "Завантаження перервано",
+    "gguf_resuming_missing_toast": "Завантаження {missing} відсутніх частин ({skipped} вже готові)",
+    "gguf_all_shards_complete": "Усі частини вже завантажено"
 }

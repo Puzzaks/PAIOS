@@ -133,12 +133,10 @@ android {
 
     packaging {
         jniLibs {
-            // Compress .so libraries in standalone APK builds (GitHub / Telegram) so
-            // arm64-v8a stays well under Telegram's 50 MB Bot API upload limit while
-            // Play Store AAB builds keep modern uncompressed native-lib delivery.
-            useLegacyPackaging = gradle.startParameter.taskNames.any {
-                it.contains("assemble", ignoreCase = true)
-            }
+            // Extract native libraries into applicationInfo.nativeLibraryDir with
+            // executable permissions so libg4_helper.so (Tensor G4 NPU helper) and
+            // libpaios_llama.so can be execve()'d cleanly on Android APK & AAB.
+            useLegacyPackaging = true
         }
     }
 }

@@ -364,10 +364,12 @@ PAIOS_API const char * paios_init_backend(
     const std::string packCacheDir = pack_cache_dir ? pack_cache_dir : "";
 
     set_env_var("LLAMA_MMAP_NO_PREFETCH", "1");
+    // Always keep GGML_DISABLE_G4NPU unset so G4NPU registers in ggml_backend_registry
+    // once and stays available; gate activation dynamically via G4NPU_DISABLE.
+    unset_env_var("GGML_DISABLE_G4NPU");
 
     if (enable_g6npu == 1 && !kernelDir.empty()) {
         unset_env_var("GGML_DISABLE_G6NPU");
-        set_env_var("GGML_DISABLE_G4NPU", "1");
         set_env_var("G4NPU_DISABLE", "1");
         set_env_var("G6_TRANSPORT", "tachyon");
         set_env_var("G6_NOLOCK", "1");
@@ -383,20 +385,21 @@ PAIOS_API const char * paios_init_backend(
         g_npu_requested = true;
         g_npu_requested_mode = 1;
     } else if (enable_g6npu == 2 && !kernelDir.empty()) {
-        unset_env_var("GGML_DISABLE_G4NPU");
         unset_env_var("G4NPU_DISABLE");
         set_env_var("GGML_DISABLE_G6NPU", "1");
         set_env_var("G4_TRANSPORT", "tachyon");
         set_env_var("G4NPU_KERNELS", kernelDir.c_str());
         set_env_var("G4NPU_ALLOW_CPU", "1");
-        set_env_var("G4NPU_EXPERT_CLIENTS", "0");
+        set_env_var("G4NPU_EXPERTS", "rot");
+        set_env_var("G4NPU_MIN_FREE_MB", "3500");
+        set_env_var("G4NPU_VERBOSE", "1");
+        unset_env_var("G4NPU_EXPERT_CLIENTS");
         set_env_var("G4NPU_MIF", "0");
         set_env_var("G4NPU_TPU_HZ", "0");
         g_npu_requested = true;
         g_npu_requested_mode = 2;
     } else {
         set_env_var("GGML_DISABLE_G6NPU", "1");
-        set_env_var("GGML_DISABLE_G4NPU", "1");
         set_env_var("G4NPU_DISABLE", "1");
         g_npu_requested = false;
         g_npu_requested_mode = 0;
@@ -448,16 +451,17 @@ PAIOS_API const char * paios_load_model(
         return paios_dup_string("{\"ok\":false,\"error\":\"Empty model path\"}");
     }
 
+    // Always keep GGML_DISABLE_G4NPU unset so G4NPU stays registered; gate via G4NPU_DISABLE.
+    unset_env_var("GGML_DISABLE_G4NPU");
+    if (use_npu == 2) {
+        unset_env_var("G4NPU_DISABLE");
+    } else {
+        set_env_var("G4NPU_DISABLE", "1");
+    }
+
     if (!g_backend_initialized) {
         set_env_var("LLAMA_MMAP_NO_PREFETCH", "1");
-        if (use_npu == 0) {
-            set_env_var("GGML_DISABLE_G6NPU", "1");
-            set_env_var("GGML_DISABLE_G4NPU", "1");
-            set_env_var("G4NPU_DISABLE", "1");
-        } else if (use_npu == 1) {
-            set_env_var("GGML_DISABLE_G4NPU", "1");
-            set_env_var("G4NPU_DISABLE", "1");
-        } else if (use_npu == 2) {
+        if (use_npu == 0 || use_npu == 2) {
             set_env_var("GGML_DISABLE_G6NPU", "1");
         }
         llama_log_set(paios_llama_log_cb, nullptr);

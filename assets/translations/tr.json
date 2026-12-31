@@ -828,5 +828,13 @@
     "gguf_gpu_toggle_desc_desktop": "Daha hızlı çıkarım için katmanları Vulkan uyumlu GPU'nuza aktarın.",
     "chat_gguf_no_model_desc": "Henüz yerel bir GGUF modeli yüklenmedi. Bir model yüklemek veya indirmek için Yerel GGUF ayarlarını açın.",
     "chat_remote_api_unconfigured_title": "Uzak API Yapılandırılmadı",
-    "chat_remote_api_unconfigured_desc": "Hiçbir Uzak OpenAI API sağlayıcısı veya modeli seçilmedi. Yapılandırmak için Ayarlar'ı açın."
+    "chat_remote_api_unconfigured_desc": "Hiçbir Uzak OpenAI API sağlayıcısı veya modeli seçilmedi. Yapılandırmak için Ayarlar'ı açın.",
+    "gguf_incomplete_badge": "Eksik ({done}/{total})",
+    "gguf_incomplete_parts": "Eksik: {done}/{total} parça",
+    "gguf_resume_missing": "Devam et ({count} kaldı)",
+    "gguf_download_missing": "Eksik Parçaları İndir",
+    "gguf_retry_failed": "Tekrar Dene",
+    "gguf_download_interrupted": "İndirme kesildi",
+    "gguf_resuming_missing_toast": "{missing} eksik parça indiriliyor ({skipped} zaten tamamlandı)",
+    "gguf_all_shards_complete": "Tüm parçalar zaten indirildi"
 }
