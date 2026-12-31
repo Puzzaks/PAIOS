@@ -38,6 +38,10 @@ extension AIEngineLocalServer on AIEngine {
   int get localServerRequestsServed => _localAiServer.requestsServed;
   List<String> get localServerUrls => _localAiServer.urls;
   String? get localServerLastError => _localAiServer.lastError;
+  List<PendingPairingRequest> get localServerPendingPairings =>
+      _localAiServer.pendingPairingRequests;
+  List<PairedWebSession> get localServerPairedSessions =>
+      _localAiServer.pairedSessions;
 
   Future<bool> waitForForeground({
     Duration timeout = const Duration(seconds: 60),
@@ -166,6 +170,8 @@ extension AIEngineLocalServer on AIEngine {
         _readLocalServerSetting<bool>('local_server_require_auth') ?? true;
     final savedWebUiEnabled =
         _readLocalServerSetting<bool>('local_server_web_ui_enabled') ?? true;
+    final savedPairedSessionsJson =
+        _readLocalServerSetting<String>('local_server_paired_sessions_json');
     _localServerAutoDashboard =
         _readLocalServerSetting<bool>('local_server_auto_dashboard') ?? true;
     _localServerEnabled = savedEnabled ?? (kDebugMode && !isFlutterTestHost);
@@ -180,6 +186,7 @@ extension AIEngineLocalServer on AIEngine {
     }
     _localAiServer.requireAuth = savedRequireAuth;
     _localAiServer.webUiEnabled = savedWebUiEnabled;
+    _localAiServer.loadPairedSessionsJson(savedPairedSessionsJson);
     _localAiServer.onStateChanged = () {
       _persistLocalServerSetting(
         'local_server_api_token',
@@ -192,6 +199,10 @@ extension AIEngineLocalServer on AIEngine {
       _persistLocalServerSetting(
         'local_server_web_ui_enabled',
         _localAiServer.webUiEnabled,
+      );
+      _persistLocalServerSetting(
+        'local_server_paired_sessions_json',
+        _localAiServer.encodePairedSessionsJson(),
       );
       _notify();
     };
@@ -281,6 +292,50 @@ extension AIEngineLocalServer on AIEngine {
   Future<void> refreshLocalServerUrls() async {
     await _localAiServer.refreshLanUrls();
     _notify();
+  }
+
+  PairedWebSession? approvePairingRequest(String requestId) {
+    final session = _localAiServer.approvePairingRequest(requestId);
+    if (session != null) {
+      _persistLocalServerSetting(
+        'local_server_paired_sessions_json',
+        _localAiServer.encodePairedSessionsJson(),
+      );
+      _notify();
+    }
+    return session;
+  }
+
+  bool denyPairingRequest(String requestId) {
+    final denied = _localAiServer.denyPairingRequest(requestId);
+    if (denied) {
+      _notify();
+    }
+    return denied;
+  }
+
+  bool revokePairedSession(String sessionId) {
+    final revoked = _localAiServer.revokePairedSession(sessionId);
+    if (revoked) {
+      _persistLocalServerSetting(
+        'local_server_paired_sessions_json',
+        _localAiServer.encodePairedSessionsJson(),
+      );
+      _notify();
+    }
+    return revoked;
+  }
+
+  int revokeAllPairedSessions() {
+    final count = _localAiServer.revokeAllPairedSessions();
+    if (count > 0) {
+      _persistLocalServerSetting(
+        'local_server_paired_sessions_json',
+        _localAiServer.encodePairedSessionsJson(),
+      );
+      _notify();
+    }
+    return count;
   }
 
   /// Builds a concise initial chat title from a user's first message.

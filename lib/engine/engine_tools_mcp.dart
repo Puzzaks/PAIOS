@@ -118,12 +118,216 @@ String? _trimOrNull(String? value) {
   return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
 }
 
+final Expando<Map<String, List<M3xTool>>> _untrustedMeshToolsByEngine =
+    Expando<Map<String, List<M3xTool>>>('_untrustedMeshToolsByEngine');
+
 extension AIEngineToolsMcp on AIEngine {
+  Map<String, List<M3xTool>> get _untrustedMeshToolsStore {
+    var map = _untrustedMeshToolsByEngine[this];
+    if (map == null) {
+      map = <String, List<M3xTool>>{};
+      _untrustedMeshToolsByEngine[this] = map;
+    }
+    return map;
+  }
+
+  /// Discovered sibling mesh tools grouped by canonical package ID that are
+  /// currently untrusted and held pending explicit user approval.
+  Map<String, List<M3xTool>> get untrustedDiscoveredMeshTools =>
+      Map<String, List<M3xTool>>.unmodifiable(
+        _untrustedMeshToolsStore.map(
+          (k, v) => MapEntry(k, List<M3xTool>.unmodifiable(v)),
+        ),
+      );
+
+  /// Returns `true` when [pkg] is an internal PAIOS module/MCP bridge or an
+  /// external mesh package explicitly present in [AppConfig.trustedMeshPackages].
+  bool isMeshPackageTrusted(String pkg) {
+    final trimmed = pkg.trim();
+    if (trimmed.isEmpty) return false;
+    if (InternalToolsService.moduleById(trimmed) != null) return true;
+    final canon = AIEngine.canonicalExtensionId(trimmed);
+    if (canon.isEmpty) return false;
+    if (canon == _selfPackageId || canon == 'paios_mcp') return true;
+    return config.trustedMeshPackages.any(
+      (trusted) => AIEngine.canonicalExtensionId(trusted) == canon,
+    );
+  }
+
+  /// Explicitly trusts [pkg], persists trust to Hive, registers any pending
+  /// discovered tools from [pkg] into [toolRegistry], and enables it.
+  Future<void> trustMeshPackage(String pkg) async {
+    final canon = AIEngine.canonicalExtensionId(pkg);
+    if (canon.isEmpty ||
+        canon == _selfPackageId ||
+        canon == 'paios_mcp' ||
+        InternalToolsService.moduleById(pkg) != null) {
+      return;
+    }
+    config.trustedMeshPackages.add(canon);
+    await config.saveTrustedMeshPackages();
+
+    final pendingTools = _untrustedMeshToolsStore.remove(canon);
+    if (pendingTools != null && pendingTools.isNotEmpty) {
+      toolRegistry.registerAll(pendingTools);
+    }
+
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage')
+          .put('mesh_extension_${canon}_enabled', true);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('mesh_extension_${canon}_enabled', true);
+      if (canon != pkg) {
+        await prefs.setBool('mesh_extension_${pkg}_enabled', true);
+      }
+    } catch (_) {}
+
+    await log(
+      'mesh',
+      'info',
+      'Explicitly trusted and enabled mesh package "$canon"'
+          '${pendingTools != null && pendingTools.isNotEmpty ? " (${pendingTools.length} tool(s) registered)" : ""}.',
+    );
+    await _syncLocalToolRegistrations();
+    _notify();
+  }
+
+  /// Revokes explicit trust for [pkg], unregisters its tools from
+  /// [toolRegistry], moves them back into [untrustedDiscoveredMeshTools], and
+  /// disables the extension.
+  Future<void> untrustMeshPackage(String pkg) async {
+    final canon = AIEngine.canonicalExtensionId(pkg);
+    if (canon.isEmpty ||
+        canon == _selfPackageId ||
+        canon == 'paios_mcp' ||
+        InternalToolsService.moduleById(pkg) != null) {
+      return;
+    }
+    config.trustedMeshPackages.removeWhere(
+      (trusted) => AIEngine.canonicalExtensionId(trusted) == canon,
+    );
+    await config.saveTrustedMeshPackages();
+
+    final revokedTools = toolRegistry.tools
+        .where((t) => _canonicalToolExtensionId(t) == canon)
+        .toList(growable: false);
+    for (final tool in revokedTools) {
+      toolRegistry.unregister(tool.name);
+    }
+    if (revokedTools.isNotEmpty) {
+      final existing = _untrustedMeshToolsStore[canon] ?? <M3xTool>[];
+      final merged = <M3xTool>[...existing];
+      for (final tool in revokedTools) {
+        if (!merged.any((t) => t.name == tool.name)) {
+          merged.add(tool);
+        }
+      }
+      _untrustedMeshToolsStore[canon] = merged;
+    }
+
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage')
+          .put('mesh_extension_${canon}_enabled', false);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('mesh_extension_${canon}_enabled', false);
+      if (canon != pkg) {
+        await prefs.setBool('mesh_extension_${pkg}_enabled', false);
+      }
+    } catch (_) {}
+
+    await log(
+      'mesh',
+      'info',
+      'Revoked trust for mesh package "$canon"'
+          '${revokedTools.isNotEmpty ? " (${revokedTools.length} tool(s) unregistered)" : ""}.',
+    );
+    await _syncLocalToolRegistrations();
+    _notify();
+  }
+
+  /// Filters discovered sibling mesh tools through explicit trust verification.
+  /// Tools from trusted packages are registered into [toolRegistry]; tools from
+  /// untrusted packages are never registered and are instead held in
+  /// [untrustedDiscoveredMeshTools] pending explicit user approval.
+  Future<void> ingestDiscoveredMeshTools(
+    List<M3xTool> discoveredTools, {
+    bool replaceUntrusted = false,
+  }) async {
+    final trustedTools = <M3xTool>[];
+    final untrustedByPkg = <String, List<M3xTool>>{};
+    final previouslyUntrusted = _untrustedMeshToolsStore.keys.toSet();
+
+    for (final tool in discoveredTools) {
+      final pkg = _canonicalToolExtensionId(tool);
+      if (isMeshPackageTrusted(pkg)) {
+        trustedTools.add(tool);
+      } else {
+        final list = untrustedByPkg.putIfAbsent(pkg, () => <M3xTool>[]);
+        if (!list.any((t) => t.name == tool.name)) {
+          list.add(tool);
+        }
+      }
+    }
+
+    if (replaceUntrusted) {
+      _untrustedMeshToolsStore
+        ..clear()
+        ..addAll(untrustedByPkg);
+    } else {
+      for (final entry in untrustedByPkg.entries) {
+        final list = _untrustedMeshToolsStore.putIfAbsent(
+          entry.key,
+          () => <M3xTool>[],
+        );
+        for (final tool in entry.value) {
+          if (!list.any((t) => t.name == tool.name)) {
+            list.add(tool);
+          }
+        }
+      }
+      _untrustedMeshToolsStore.removeWhere(
+        (pkg, _) => isMeshPackageTrusted(pkg),
+      );
+    }
+
+    final staleUntrusted = toolRegistry.tools.where((t) {
+      final pkg = _canonicalToolExtensionId(t);
+      return pkg.isNotEmpty &&
+          pkg != _selfPackageId &&
+          pkg != 'paios_mcp' &&
+          InternalToolsService.moduleById(pkg) == null &&
+          !isMeshPackageTrusted(pkg);
+    }).toList(growable: false);
+    for (final tool in staleUntrusted) {
+      toolRegistry.unregister(tool.name);
+    }
+
+    if (trustedTools.isNotEmpty) {
+      toolRegistry.registerAll(trustedTools);
+    }
+
+    for (final entry in untrustedByPkg.entries) {
+      if (replaceUntrusted || !previouslyUntrusted.contains(entry.key)) {
+        await log(
+          'mesh',
+          'warning',
+          'Untrusted mesh package "${entry.key}" discovered with ${entry.value.length} tool(s) (${entry.value.map((t) => t.name).join(', ')}); held pending explicit user approval.',
+        );
+      }
+    }
+  }
+
   /// Checks whether an internal or external mesh extension / package is permitted to run.
   /// Internal modules use `InternalToolsService.defaultEnabledForModule`
   /// (offline docs/device default `true`, online modules default `false`).
-  /// First-party apps (`page.puzzak.*`, `com.puzzak.*`) are enabled by default.
-  /// Third-party apps default to the state of `mesh_allow_all_new` (default `false`).
+  /// External mesh packages MUST be explicitly trusted via [isMeshPackageTrusted].
+  /// Known first-party apps in [AppConfig.builtInFirstPartyMeshPackages] default
+  /// to enabled while trusted; third-party trusted apps follow their toggle or
+  /// `mesh_allow_all_new`.
   bool isExtensionEnabled(String appPackage) {
     final internalMod = InternalToolsService.moduleById(appPackage);
     if (internalMod != null) {
@@ -138,6 +342,7 @@ extension AIEngineToolsMcp on AIEngine {
     }
     final canon = AIEngine.canonicalExtensionId(appPackage);
     if (canon == _selfPackageId || canon == 'paios_mcp') return true;
+    if (!isMeshPackageTrusted(canon)) return false;
     if (!Hive.isBoxOpen('paios_storage')) return false;
     final box = Hive.box('paios_storage');
     final key = 'mesh_extension_${canon}_enabled';
@@ -149,10 +354,10 @@ extension AIEngineToolsMcp on AIEngine {
     if (box.containsKey(legacyKey)) {
       return box.get(legacyKey) == true;
     }
-    final allowAllNew = box.get('mesh_allow_all_new', defaultValue: false) == true;
-    if (canon.startsWith('page.puzzak.') || canon.startsWith('com.puzzak.')) {
+    if (AppConfig.builtInFirstPartyMeshPackages.contains(canon)) {
       return true;
     }
+    final allowAllNew = box.get('mesh_allow_all_new', defaultValue: false) == true;
     return allowAllNew;
   }
 
@@ -173,6 +378,18 @@ extension AIEngineToolsMcp on AIEngine {
     final canon = internalMod != null
         ? internalMod.id
         : AIEngine.canonicalExtensionId(appPackage);
+    if (internalMod == null &&
+        enabled &&
+        canon != _selfPackageId &&
+        canon != 'paios_mcp' &&
+        !isMeshPackageTrusted(canon)) {
+      await log(
+        'mesh',
+        'warning',
+        'Blocked enabling untrusted mesh package "$canon". Explicit trust verification is required.',
+      );
+      return;
+    }
     if (Hive.isBoxOpen('paios_storage')) {
       final box = Hive.box('paios_storage');
       await box.put('mesh_extension_${canon}_enabled', enabled);
@@ -1096,12 +1313,19 @@ extension AIEngineToolsMcp on AIEngine {
         final discoveredTools = await meshClient
             .discoverInstalledTools()
             .timeout(const Duration(seconds: 4), onTimeout: () => <M3xTool>[]);
-        toolRegistry.registerAll(discoveredTools);
+        await ingestDiscoveredMeshTools(
+          discoveredTools,
+          replaceUntrusted: true,
+        );
         _meshDiscoveryCompleted = true;
+        final trustedTools = discoveredTools
+            .where((t) => isMeshPackageTrusted(_canonicalToolExtensionId(t)))
+            .toList(growable: false);
+        final untrustedCount = discoveredTools.length - trustedTools.length;
         await log(
           "init",
           "info",
-          "Dynamically discovered ${discoveredTools.length} mesh tools from installed apps: ${discoveredTools.map((t) => t.name).join(', ')}",
+          "Dynamically discovered ${discoveredTools.length} mesh tools (${trustedTools.length} trusted, $untrustedCount pending approval): ${trustedTools.map((t) => t.name).join(', ')}",
         );
         _notify();
       } catch (e) {

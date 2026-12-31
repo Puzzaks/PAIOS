@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
 import '../../services/internal_tools_service.dart';
+import '../../storage/app_config.dart';
 import '../../storage/mcp_directory_repository.dart';
 import 'package:geminilocal/services/mcp_client_service.dart';
 import 'package:geminilocal/services/mcp_oauth_service.dart';
@@ -477,6 +478,10 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
       tools = await engine.meshClient.discoverInstalledTools();
     } catch (_) {}
 
+    if (tools.isNotEmpty) {
+      await engine.ingestDiscoveredMeshTools(tools, replaceUntrusted: true);
+    }
+
     final selfPkg = AIEngine.canonicalExtensionId('paios');
     final mcpPkg = AIEngine.canonicalExtensionId('paios_mcp');
     final Map<String, List<M3xTool>> grouped = {};
@@ -487,6 +492,18 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
       final appPkg = AIEngine.canonicalExtensionId(rawPkg);
       if (appPkg == selfPkg || appPkg == mcpPkg) continue;
       grouped.putIfAbsent(appPkg, () => []).add(t);
+    }
+
+    // Include untrusted discovered mesh tools held pending explicit approval
+    for (final entry in engine.untrustedDiscoveredMeshTools.entries) {
+      final appPkg = AIEngine.canonicalExtensionId(entry.key);
+      if (appPkg == selfPkg || appPkg == mcpPkg) continue;
+      final list = grouped.putIfAbsent(appPkg, () => []);
+      for (final t in entry.value) {
+        if (!list.any((existing) => existing.name == t.name)) {
+          list.add(t);
+        }
+      }
     }
 
     // Include registered tools from engine.toolRegistry
@@ -634,6 +651,365 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     } catch (_) {}
   }
 
+  Future<void> _confirmTrustMeshPackage(
+    BuildContext context,
+    AIEngine engine,
+    String pkg,
+    List<M3xTool> tools,
+  ) async {
+    final scheme = Theme.of(context).colorScheme;
+    final title = _formatPackageTitle(pkg);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          icon: Icon(
+            Icons.verified_user_outlined,
+            color: Colors.amber.shade700,
+            size: 28,
+          ),
+          title: Text(
+            '${_t(engine, "mesh_trust_confirm_title", "Trust & Enable")} $title?',
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 360),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _t(
+                      engine,
+                      'mesh_trust_confirm_body',
+                      'Only trust apps you recognize. Trusting this app allows PAIOS to invoke the tools below over the Inter-App Agentic Mesh.',
+                    ),
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 13,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _t(engine, 'mesh_package_id_label', 'Package ID'),
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        SelectableText(
+                          pkg,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '${_t(engine, "mesh_exposed_tools_label", "Exposed tools")} (${tools.length})',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  if (tools.isEmpty)
+                    Text(
+                      engine.dict.value('no_tool_schemas'),
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 12,
+                        fontStyle: FontStyle.italic,
+                      ),
+                    )
+                  else
+                    ...tools.map(
+                      (tool) => Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.build_circle_outlined,
+                              size: 16,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    tool.name,
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  if (tool.description.trim().isNotEmpty)
+                                    Text(
+                                      tool.description.trim(),
+                                      style: TextStyle(
+                                        color: scheme.onSurfaceVariant,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(_t(engine, 'cancel', 'Cancel')),
+            ),
+            FilledButton.icon(
+              key: const ValueKey<String>('confirm_trust_mesh_btn'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              icon: const Icon(Icons.verified_user_rounded, size: 18),
+              label: Text(_t(engine, 'mesh_trust_and_enable', 'Trust & Enable')),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true) {
+      HapticFeedback.mediumImpact();
+      final canon = AIEngine.canonicalExtensionId(pkg);
+      await engine.trustMeshPackage(canon);
+      if (mounted) {
+        setState(() {
+          if (!_connectedPackages.contains(canon)) {
+            _connectedPackages = <String>[..._connectedPackages, canon];
+          }
+          if (!_groupedTools.containsKey(canon) && tools.isNotEmpty) {
+            _groupedTools = <String, List<M3xTool>>{
+              ..._groupedTools,
+              canon: List<M3xTool>.from(tools),
+            };
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _confirmRevokeMeshTrust(
+    BuildContext context,
+    AIEngine engine,
+    String pkg,
+  ) async {
+    final scheme = Theme.of(context).colorScheme;
+    final title = _formatPackageTitle(pkg);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          icon: Icon(
+            Icons.gpp_bad_outlined,
+            color: scheme.error,
+            size: 28,
+          ),
+          title: Text(
+            '${_t(engine, "mesh_revoke_trust", "Revoke Trust")} — $title?',
+          ),
+          content: Text(
+            '${_t(engine, "mesh_revoke_trust_body", "PAIOS will immediately unregister and block all mesh tools exposed by")} $pkg ${_t(engine, "mesh_revoke_trust_body_suffix", "until you explicitly trust it again.")}',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 13,
+              height: 1.35,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(_t(engine, 'cancel', 'Cancel')),
+            ),
+            FilledButton(
+              key: const ValueKey<String>('confirm_revoke_mesh_trust_btn'),
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(_t(engine, 'mesh_revoke_trust', 'Revoke Trust')),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true) {
+      HapticFeedback.mediumImpact();
+      await engine.untrustMeshPackage(pkg);
+      if (mounted) {
+        setState(() {});
+      }
+    }
+  }
+
+  Widget _buildUntrustedMeshPackageTile(
+    BuildContext context,
+    AIEngine engine,
+    ColorScheme scheme,
+    String pkg,
+    List<M3xTool> tools,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final amberBg = isDark
+        ? Colors.amber.shade900.withValues(alpha: 0.35)
+        : Colors.amber.shade100;
+    final amberFg = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
+    final title = _formatPackageTitle(pkg);
+    final toolUnit = tools.length == 1
+        ? engine.dict.value('tool_singular')
+        : engine.dict.value('tool_plural');
+    final toolPreview = tools.isEmpty
+        ? _t(engine, 'no_tool_schemas', 'No tool schemas')
+        : '${tools.length} $toolUnit · ${tools.map((t) => t.name).join(', ')}';
+
+    return MergeSemantics(
+      child: InkWell(
+        onTap: () => _showExtensionDetails(context, pkg, tools, false),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: amberBg,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.warning_amber_rounded,
+                      color: amberFg,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              title,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: amberBg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: amberFg.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Text(
+                                _t(
+                                  engine,
+                                  'mesh_unverified_app_badge',
+                                  'Unverified App',
+                                ),
+                                style: TextStyle(
+                                  color: amberFg,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          pkg,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 12,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          toolPreview,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.outline,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonalIcon(
+                  key: ValueKey<String>('trust_mesh_pkg_$pkg'),
+                  onPressed: () =>
+                      _confirmTrustMeshPackage(context, engine, pkg, tools),
+                  icon: const Icon(Icons.verified_user_outlined, size: 18),
+                  label: Text(
+                    _t(engine, 'mesh_trust_and_enable', 'Trust & Enable'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _showExtensionDetails(
     BuildContext context,
     String pkg,
@@ -748,6 +1124,57 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                             icon: const Icon(Icons.open_in_new_rounded),
                             label: Text(engine.dict.value('voice_open_speech_services')),
                           ),
+                        ),
+                      ],
+                      if (InternalToolsService.moduleById(pkg) == null &&
+                          AIEngine.canonicalExtensionId(pkg) !=
+                              AIEngine.canonicalExtensionId('paios') &&
+                          AIEngine.canonicalExtensionId(pkg) !=
+                              AIEngine.canonicalExtensionId('paios_mcp')) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: engine.isMeshPackageTrusted(pkg)
+                              ? OutlinedButton.icon(
+                                  key: ValueKey<String>('sheet_revoke_trust_$pkg'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: scheme.error,
+                                    side: BorderSide(
+                                      color: scheme.error.withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                  onPressed: () async {
+                                    Navigator.of(bottomSheetContext).pop();
+                                    await _confirmRevokeMeshTrust(
+                                      context,
+                                      engine,
+                                      pkg,
+                                    );
+                                  },
+                                  icon: const Icon(Icons.gpp_bad_outlined),
+                                  label: Text(
+                                    _t(engine, 'mesh_revoke_trust', 'Revoke Trust'),
+                                  ),
+                                )
+                              : FilledButton.icon(
+                                  key: ValueKey<String>('sheet_trust_pkg_$pkg'),
+                                  onPressed: () async {
+                                    Navigator.of(bottomSheetContext).pop();
+                                    await _confirmTrustMeshPackage(
+                                      context,
+                                      engine,
+                                      pkg,
+                                      tools,
+                                    );
+                                  },
+                                  icon: const Icon(Icons.verified_user_outlined),
+                                  label: Text(
+                                    _t(
+                                      engine,
+                                      'mesh_trust_and_enable',
+                                      'Trust & Enable',
+                                    ),
+                                  ),
+                                ),
                         ),
                       ],
                       Padding(
@@ -964,6 +1391,19 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                   .where((m) => m.requiresInternet)
                   .toList(growable: false);
 
+              final Set<String> untrustedPkgSet = <String>{
+                ..._connectedPackages
+                    .where((pkg) => !engine.isMeshPackageTrusted(pkg)),
+                ...engine.untrustedDiscoveredMeshTools.keys
+                    .map(AIEngine.canonicalExtensionId)
+                    .where((pkg) => !engine.isMeshPackageTrusted(pkg)),
+              };
+              final List<String> untrustedPackages = untrustedPkgSet.toList()
+                ..sort();
+              final List<String> trustedPackages = _connectedPackages
+                  .where((pkg) => engine.isMeshPackageTrusted(pkg))
+                  .toList();
+
               final List<Widget> appBarActions = [
                 IconButton(
                   onPressed: _isLoading ? null : _refreshExtensions,
@@ -1050,6 +1490,43 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                 value: engine.allowAllNewExtensions,
                               ),
                             ]),
+                            if (untrustedPackages.isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
+                                child: Text(
+                                  _t(
+                                    engine,
+                                    'mesh_pending_trust_header',
+                                    'Pending Trust Verification',
+                                  ),
+                                  style: TextStyle(
+                                    color: Theme.of(context).brightness ==
+                                            Brightness.dark
+                                        ? Colors.amber.shade200
+                                        : Colors.amber.shade900,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              Opacity(
+                                opacity: engine.enableMesh ? 1.0 : 0.48,
+                                child: cards.cardGroup(
+                                  untrustedPackages.map((pkg) {
+                                    final tools = _groupedTools[pkg] ??
+                                        engine.untrustedDiscoveredMeshTools[pkg] ??
+                                        const <M3xTool>[];
+                                    return _buildUntrustedMeshPackageTile(
+                                      context,
+                                      engine,
+                                      scheme,
+                                      pkg,
+                                      tools,
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                            ],
 
                             // Section 2a: Built-in Offline Tools
                             Category.settings(
@@ -1151,7 +1628,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                   ),
                                 ),
                               ])
-                            else if (_connectedPackages.isEmpty)
+                            else if (trustedPackages.isEmpty)
                               cards.cardGroup([
                                 CardContents.static(
                                   title: engine.dict.value("no_connected_extensions"),
@@ -1162,13 +1639,18 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                               Opacity(
                                 opacity: engine.enableMesh ? 1.0 : 0.48,
                                 child: cards.cardGroup(
-                                  _connectedPackages.map((pkg) {
+                                  trustedPackages.map((pkg) {
                                     final tools = _groupedTools[pkg] ?? [];
                                     final isEnabled = engine.isExtensionEnabled(pkg);
                                     final title = _formatPackageTitle(pkg);
                                     final iconData = _resolveIcon(
                                       _findProposal(pkg)?['icon']?.toString(),
                                     );
+                                    final isFirstParty = AppConfig
+                                        .builtInFirstPartyMeshPackages
+                                        .contains(
+                                          AIEngine.canonicalExtensionId(pkg),
+                                        );
 
                                     return MergeSemantics(
                                       child: InkWell(
@@ -1221,6 +1703,25 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                                                   HapticFeedback.lightImpact();
                                                   engine.openSpeechServicesApp();
                                                 },
+                                              ),
+                                            if (!isFirstParty)
+                                              IconButton(
+                                                key: ValueKey<String>('revoke_trust_mesh_pkg_$pkg'),
+                                                icon: Icon(
+                                                  Icons.gpp_bad_outlined,
+                                                  color: scheme.error,
+                                                ),
+                                                tooltip: _t(
+                                                  engine,
+                                                  'mesh_revoke_trust',
+                                                  'Revoke Trust',
+                                                ),
+                                                onPressed: () =>
+                                                    _confirmRevokeMeshTrust(
+                                                      context,
+                                                      engine,
+                                                      pkg,
+                                                    ),
                                               ),
                                             Switch(
                                               value: isEnabled,

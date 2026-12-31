@@ -322,6 +322,22 @@ class ModelSettingsState extends State<ModelSettings> {
                   );
                 },
               ),
+              if (engine.llamaService.localModels.isNotEmpty ||
+                  engine.llamaService.isModelLoaded)
+                CardContents.turn(
+                  title: 'Background GGUF Fallback (Hybrid)',
+                  subtitle:
+                      'When Android AICore is active and PAIOS is backgrounded (e.g., LAN server / screen-off), automatically route turns to your loaded Local GGUF model instead of blocking.',
+                  action: () {
+                    engine.setHybridBackgroundGgufFallback(
+                      !engine.hybridBackgroundGgufFallback,
+                    );
+                  },
+                  switcher: (value) {
+                    engine.setHybridBackgroundGgufFallback(value);
+                  },
+                  value: engine.hybridBackgroundGgufFallback,
+                ),
             ]),
             Category.settings(
               title: engine.dict.value("settings_generation_defaults"),

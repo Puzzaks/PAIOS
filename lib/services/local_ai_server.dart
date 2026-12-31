@@ -18,6 +18,100 @@ class _PayloadTooLargeException implements Exception {
   const _PayloadTooLargeException(this.maxBytes);
 }
 
+/// An approved browser or external client session paired via the phone UI.
+class PairedWebSession {
+  final String id;
+  final String label;
+  final String remoteIp;
+  final String token;
+  final DateTime approvedAt;
+  DateTime lastSeenAt;
+
+  PairedWebSession({
+    required this.id,
+    required this.label,
+    required this.remoteIp,
+    required this.token,
+    required this.approvedAt,
+    required this.lastSeenAt,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'label': label,
+        'remoteIp': remoteIp,
+        'token': token,
+        'approvedAt': approvedAt.toIso8601String(),
+        'lastSeenAt': lastSeenAt.toIso8601String(),
+      };
+
+  static PairedWebSession? tryFromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final id = raw['id']?.toString().trim() ?? '';
+    final token = raw['token']?.toString().trim() ?? '';
+    if (id.isEmpty || token.isEmpty) return null;
+    final label = raw['label']?.toString().trim() ?? '';
+    final remoteIp = raw['remoteIp']?.toString().trim() ?? '127.0.0.1';
+    final approvedAt =
+        DateTime.tryParse(raw['approvedAt']?.toString() ?? '') ??
+            DateTime.now();
+    final lastSeenAt =
+        DateTime.tryParse(raw['lastSeenAt']?.toString() ?? '') ?? approvedAt;
+    return PairedWebSession(
+      id: id,
+      label: label.isNotEmpty ? label : 'Paired Client',
+      remoteIp: remoteIp.isNotEmpty ? remoteIp : '127.0.0.1',
+      token: token,
+      approvedAt: approvedAt,
+      lastSeenAt: lastSeenAt,
+    );
+  }
+}
+
+/// A pending phone-approval pairing request initiated by a Web UI or client.
+class PendingPairingRequest {
+  final String id;
+  final String code;
+  final String label;
+  final String remoteIp;
+  final DateTime createdAt;
+  final DateTime expiresAt;
+  final Completer<String?> completer = Completer<String?>();
+  String status;
+  String? sessionId;
+  String? _issuedToken;
+
+  PendingPairingRequest({
+    required this.id,
+    required this.code,
+    required this.label,
+    required this.remoteIp,
+    required this.createdAt,
+    required this.expiresAt,
+    this.status = 'pending',
+  });
+
+  bool get isExpired =>
+      status == 'expired' ||
+      (status == 'pending' && DateTime.now().isAfter(expiresAt));
+
+  bool get isPending =>
+      status == 'pending' && !DateTime.now().isAfter(expiresAt);
+
+  int get remainingSeconds {
+    final diff = expiresAt.difference(DateTime.now()).inSeconds;
+    return diff > 0 ? diff : 0;
+  }
+
+  /// Returns the newly issued session token once and immediately clears it
+  /// from the pending pairing entry so it cannot be re-fetched.
+  String? takeIssuedToken() {
+    final token = _issuedToken;
+    _issuedToken = null;
+    return token;
+  }
+}
+
 /// Embedded pure `dart:io` HTTP Server providing OpenAI-compatible (`/v1/models`,
 /// `/v1/chat/completions`) and Agent QA Terminal (`/paios/v1/status`,
 /// `/paios/v1/eval`, `/paios/v1/control`) endpoints over loopback or LAN.
@@ -25,19 +119,28 @@ class PaiosLocalAiServer {
   static const int defaultPort = 11435;
   static const String defaultSessionId = '__local_api_default__';
   static const int _maxRecentClients = 8;
+  static const int _maxPendingPairingRequests = 20;
+  static const Duration pairingRequestTtl = Duration(seconds: 120);
   static const int maxRequestBodyBytes = 20 * 1024 * 1024;
   static const String _backgroundBlockedMessage =
       'PAIOS is in the background on your phone. Reopen PAIOS in the foreground to run Gemini Nano.';
 
-  /// Generates a cryptographically secure 32-byte (64-char hex) bearer token.
-  static String generateApiToken() {
+  static String _generateRandomHex(int byteCount) {
     final rng = Random.secure();
     final buf = StringBuffer();
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < byteCount; i++) {
       buf.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
     }
     return buf.toString();
   }
+
+  static String _generateSixDigitCode() {
+    final rng = Random.secure();
+    return rng.nextInt(1000000).toString().padLeft(6, '0');
+  }
+
+  /// Generates a cryptographically secure 32-byte (64-char hex) bearer token.
+  static String generateApiToken() => _generateRandomHex(32);
 
   /// Removes any leftover temporary image files created for API requests.
   static Future<void> cleanupTempApiImages() async {
@@ -139,6 +242,11 @@ class PaiosLocalAiServer {
   double? _lastTokensPerSec;
   final Map<String, LocalServerClientInfo> _recentClientsByKey =
       <String, LocalServerClientInfo>{};
+  final Map<String, PairedWebSession> _pairedSessions =
+      <String, PairedWebSession>{};
+  final Map<String, PendingPairingRequest> _pendingPairingRequests =
+      <String, PendingPairingRequest>{};
+  final Map<String, Timer> _pairingExpiryTimers = <String, Timer>{};
   final Map<String, String> _sessionChatKeys = <String, String>{};
   final Set<HttpResponse> _eventSubscribers = <HttpResponse>{};
   Timer? _eventKeepaliveTimer;
@@ -228,6 +336,127 @@ class PaiosLocalAiServer {
       );
     }
     return List<LocalServerClientInfo>.unmodifiable(list);
+  }
+
+  void _expireStalePairingRequests() {
+    final now = DateTime.now();
+    for (final req in _pendingPairingRequests.values) {
+      if (req.status == 'pending' && now.isAfter(req.expiresAt)) {
+        req.status = 'expired';
+        _pairingExpiryTimers.remove(req.id)?.cancel();
+        if (!req.completer.isCompleted) {
+          req.completer.complete(null);
+        }
+      }
+    }
+    final pruneCutoff = now.subtract(const Duration(minutes: 5));
+    _pendingPairingRequests.removeWhere(
+      (_, req) => req.status != 'pending' && req.createdAt.isBefore(pruneCutoff),
+    );
+  }
+
+  /// Active pending pairing requests awaiting user approval on the phone.
+  List<PendingPairingRequest> get pendingPairingRequests {
+    _expireStalePairingRequests();
+    final list = _pendingPairingRequests.values
+        .where((req) => req.isPending)
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return List<PendingPairingRequest>.unmodifiable(list);
+  }
+
+  /// Approved persistent Web UI / client sessions.
+  List<PairedWebSession> get pairedSessions {
+    final list = _pairedSessions.values.toList()
+      ..sort((a, b) => b.lastSeenAt.compareTo(a.lastSeenAt));
+    return List<PairedWebSession>.unmodifiable(list);
+  }
+
+  /// Approves a pending pairing request, issuing a 32-byte hex session token.
+  PairedWebSession? approvePairingRequest(String requestId) {
+    _expireStalePairingRequests();
+    final req = _pendingPairingRequests[requestId];
+    if (req == null || !req.isPending) {
+      return null;
+    }
+    _pairingExpiryTimers.remove(requestId)?.cancel();
+    final now = DateTime.now();
+    final sessionId = 'sess_${_generateRandomHex(12)}';
+    final token = generateApiToken();
+    final session = PairedWebSession(
+      id: sessionId,
+      label: req.label,
+      remoteIp: req.remoteIp,
+      token: token,
+      approvedAt: now,
+      lastSeenAt: now,
+    );
+    _pairedSessions[sessionId] = session;
+    req.status = 'approved';
+    req.sessionId = sessionId;
+    req._issuedToken = token;
+    if (!req.completer.isCompleted) {
+      req.completer.complete(token);
+    }
+    _emitStateChanged();
+    return session;
+  }
+
+  /// Denies a pending pairing request.
+  bool denyPairingRequest(String requestId) {
+    _expireStalePairingRequests();
+    final req = _pendingPairingRequests[requestId];
+    if (req == null || !req.isPending) {
+      return false;
+    }
+    _pairingExpiryTimers.remove(requestId)?.cancel();
+    req.status = 'denied';
+    req._issuedToken = null;
+    if (!req.completer.isCompleted) {
+      req.completer.complete(null);
+    }
+    _emitStateChanged();
+    return true;
+  }
+
+  /// Revokes a single paired session by ID.
+  bool revokePairedSession(String sessionId) {
+    final removed = _pairedSessions.remove(sessionId);
+    if (removed == null) return false;
+    _emitStateChanged();
+    return true;
+  }
+
+  /// Revokes all paired sessions and returns the number of revoked sessions.
+  int revokeAllPairedSessions() {
+    final count = _pairedSessions.length;
+    if (count == 0) return 0;
+    _pairedSessions.clear();
+    _emitStateChanged();
+    return count;
+  }
+
+  /// Serializes all active paired sessions to a JSON array string for Hive.
+  String encodePairedSessionsJson() {
+    final list = _pairedSessions.values.map((s) => s.toJson()).toList();
+    return jsonEncode(list);
+  }
+
+  /// Restores persisted paired sessions from a JSON array string.
+  void loadPairedSessionsJson(String? rawJson) {
+    _pairedSessions.clear();
+    if (rawJson == null || rawJson.trim().isEmpty) return;
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is List) {
+        for (final item in decoded) {
+          final session = PairedWebSession.tryFromJson(item);
+          if (session != null) {
+            _pairedSessions[session.id] = session;
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   /// Derives a friendly human-readable client label from an HTTP `User-Agent`.
@@ -404,6 +633,10 @@ class PaiosLocalAiServer {
     _activeRequestClient = null;
     _eventKeepaliveTimer?.cancel();
     _eventKeepaliveTimer = null;
+    for (final timer in _pairingExpiryTimers.values) {
+      timer.cancel();
+    }
+    _pairingExpiryTimers.clear();
     final subscribers = _eventSubscribers.toList();
     _eventSubscribers.clear();
     for (final sub in subscribers) {
@@ -582,12 +815,34 @@ class PaiosLocalAiServer {
     if (!_requireAuth) return false;
     if (method == 'OPTIONS') return false;
     if (method == 'GET' && normalizedPath == '/health') return false;
+    if (method == 'POST' && normalizedPath == '/paios/v1/pair/request') {
+      return false;
+    }
+    if (method == 'GET' &&
+        normalizedPath.startsWith('/paios/v1/pair/status/')) {
+      return false;
+    }
     if (normalizedPath.startsWith('/v1/') ||
         normalizedPath.startsWith('/paios/v1/') ||
         normalizedPath == '/models' ||
         normalizedPath == '/chat/completions' ||
         normalizedPath == '/completions') {
       return true;
+    }
+    return false;
+  }
+
+  bool _validateToken(String provided) {
+    if (provided.isEmpty) return false;
+    if (_constantTimeEquals(provided, _apiToken)) {
+      return true;
+    }
+    for (final session in _pairedSessions.values) {
+      if (session.token.isNotEmpty &&
+          _constantTimeEquals(provided, session.token)) {
+        session.lastSeenAt = DateTime.now();
+        return true;
+      }
     }
     return false;
   }
@@ -599,20 +854,16 @@ class PaiosLocalAiServer {
     if (authHeader.length > 7 &&
         authHeader.substring(0, 7).toLowerCase() == 'bearer ') {
       final provided = authHeader.substring(7).trim();
-      if (provided.isNotEmpty && _constantTimeEquals(provided, _apiToken)) {
+      if (_validateToken(provided)) {
         return true;
       }
     }
     final queryToken = request.uri.queryParameters['token']?.trim();
-    if (queryToken != null &&
-        queryToken.isNotEmpty &&
-        _constantTimeEquals(queryToken, _apiToken)) {
+    if (queryToken != null && _validateToken(queryToken)) {
       return true;
     }
     for (final cookie in request.cookies) {
-      if (cookie.name == 'paios_token' &&
-          cookie.value.isNotEmpty &&
-          _constantTimeEquals(cookie.value, _apiToken)) {
+      if (cookie.name == 'paios_token' && _validateToken(cookie.value)) {
         return true;
       }
     }
@@ -724,6 +975,20 @@ class PaiosLocalAiServer {
     }
 
     try {
+      if (method == 'POST' && normalizedPath == '/paios/v1/pair/request') {
+        await _handlePairRequest(request, clientInfo);
+        return;
+      }
+
+      if (method == 'GET' &&
+          normalizedPath.startsWith('/paios/v1/pair/status/')) {
+        final requestId = Uri.decodeComponent(
+          normalizedPath.substring('/paios/v1/pair/status/'.length),
+        ).trim();
+        await _handlePairStatus(request, requestId);
+        return;
+      }
+
       if (method == 'GET' &&
           (normalizedPath == '/health' ||
               normalizedPath == '/paios/v1/status' ||
@@ -936,6 +1201,138 @@ class PaiosLocalAiServer {
     return 'gemini-nano-v3';
   }
 
+  Future<void> _handlePairRequest(
+    HttpRequest request,
+    LocalServerClientInfo clientInfo,
+  ) async {
+    _expireStalePairingRequests();
+    Map<String, dynamic> body = <String, dynamic>{};
+    try {
+      body = await _readJsonBody(request);
+    } on _PayloadTooLargeException {
+      rethrow;
+    } catch (_) {
+      body = <String, dynamic>{};
+    }
+
+    final rawLabel = body['label']?.toString().trim() ?? '';
+    final effectiveLabel = rawLabel.isNotEmpty ? rawLabel : clientInfo.label;
+    final label = effectiveLabel.length > 80
+        ? effectiveLabel.substring(0, 80)
+        : effectiveLabel;
+    final remoteIp =
+        request.connectionInfo?.remoteAddress.address.trim() ?? '127.0.0.1';
+    final now = DateTime.now();
+    final id = 'pair_${_generateRandomHex(12)}';
+    final code = _generateSixDigitCode();
+
+    final pairingReq = PendingPairingRequest(
+      id: id,
+      code: code,
+      label: label,
+      remoteIp: remoteIp,
+      createdAt: now,
+      expiresAt: now.add(pairingRequestTtl),
+    );
+    _pendingPairingRequests[id] = pairingReq;
+
+    if (_pendingPairingRequests.length > _maxPendingPairingRequests) {
+      final sorted = _pendingPairingRequests.entries.toList()
+        ..sort((a, b) => b.value.createdAt.compareTo(a.value.createdAt));
+      final toDrop = sorted.skip(_maxPendingPairingRequests);
+      for (final entry in toDrop) {
+        _pairingExpiryTimers.remove(entry.key)?.cancel();
+        if (!entry.value.completer.isCompleted) {
+          entry.value.completer.complete(null);
+        }
+        _pendingPairingRequests.remove(entry.key);
+      }
+    }
+
+    _pairingExpiryTimers[id] = Timer(pairingRequestTtl, () {
+      _pairingExpiryTimers.remove(id);
+      final target = _pendingPairingRequests[id];
+      if (target != null && target.status == 'pending') {
+        target.status = 'expired';
+        if (!target.completer.isCompleted) {
+          target.completer.complete(null);
+        }
+        _emitStateChanged();
+      }
+    });
+
+    _emitStateChanged();
+
+    await _sendJson(
+      request,
+      HttpStatus.accepted,
+      <String, dynamic>{
+        'request_id': pairingReq.id,
+        'code': pairingReq.code,
+        'status': 'pending',
+        'expires_in_seconds': pairingRequestTtl.inSeconds,
+      },
+    );
+  }
+
+  Future<void> _handlePairStatus(
+    HttpRequest request,
+    String requestId,
+  ) async {
+    _expireStalePairingRequests();
+    final req = _pendingPairingRequests[requestId];
+    if (req == null) {
+      await _sendJson(
+        request,
+        HttpStatus.notFound,
+        <String, dynamic>{
+          'status': 'expired',
+          'error': <String, dynamic>{
+            'message': 'Pairing request not found or expired',
+            'type': 'not_found_error',
+          },
+        },
+      );
+      return;
+    }
+
+    if (req.status == 'approved') {
+      final token = req.takeIssuedToken();
+      final payload = <String, dynamic>{
+        'request_id': req.id,
+        'status': 'approved',
+        'session_id': req.sessionId,
+      };
+      if (token != null) {
+        payload['token'] = token;
+      }
+      await _sendJson(request, HttpStatus.ok, payload);
+      return;
+    }
+
+    if (req.status == 'pending') {
+      await _sendJson(
+        request,
+        HttpStatus.ok,
+        <String, dynamic>{
+          'request_id': req.id,
+          'status': 'pending',
+          'expires_in_seconds': req.remainingSeconds,
+        },
+      );
+      return;
+    }
+
+    await _sendJson(
+      request,
+      HttpStatus.ok,
+      <String, dynamic>{
+        'request_id': req.id,
+        'status': req.status,
+      },
+    );
+  }
+
   Future<void> _handleStatus(HttpRequest request) async {
     final activeTools = engine.activePromptToolsForServer;
     await _sendJson(
@@ -948,6 +1345,8 @@ class PaiosLocalAiServer {
         'allowLan': _allowLan,
         'webUiEnabled': _webUiEnabled,
         'requireAuth': _requireAuth,
+        'pairedSessionCount': _pairedSessions.length,
+        'pendingPairingCount': pendingPairingRequests.length,
         'autoDashboard': engine.localServerAutoDashboard,
         'activeModelName': activeVariantModelId,
         'urls': urls,

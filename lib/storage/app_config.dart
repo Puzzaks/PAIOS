@@ -9,6 +9,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 class AppConfig {
   static const int defaultTokens = 512;
   static const String backendRemoteApi = 'remote_api';
+  static const String trustedMeshPackagesHiveKey = 'trusted_mesh_packages_json';
+  static const Set<String> builtInFirstPartyMeshPackages = <String>{
+    'page.puzzak.ptk',
+    'page.puzzak.speech',
+    'page.puzzak.alerts',
+    'page.puzzak.airraid',
+  };
 
   final VoidCallback notifyEngine;
   
@@ -47,6 +54,8 @@ class AppConfig {
   String remoteApiActiveProfileId = '';
   String remoteApiActiveModelId = '';
   List<Map<String, dynamic>> remoteApiProfiles = <Map<String, dynamic>>[];
+  Set<String> trustedMeshPackages =
+      Set<String>.from(builtInFirstPartyMeshPackages);
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -243,6 +252,21 @@ class AppConfig {
     await syncToPrefs();
   }
 
+  /// Persists explicitly trusted external mesh package IDs to Hive.
+  Future<void> saveTrustedMeshPackages() async {
+    final normalized = trustedMeshPackages
+        .map((pkg) => pkg.trim())
+        .where((pkg) => pkg.isNotEmpty)
+        .toSet();
+    trustedMeshPackages = normalized;
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      final sorted = normalized.toList()..sort();
+      await box.put(trustedMeshPackagesHiveKey, jsonEncode(sorted));
+    }
+    notifyEngine();
+  }
+
   /// Persists model channel, preference, and thinking mode flags to Hive
   /// and mirrors them into [SharedPreferences].
   Future<void> saveModelConfig() async {
@@ -436,6 +460,32 @@ class AppConfig {
       }
     } else {
       remoteApiProfiles = <Map<String, dynamic>>[];
+    }
+
+    if (box != null && box.containsKey(trustedMeshPackagesHiveKey)) {
+      final rawTrustedMesh = box.get(trustedMeshPackagesHiveKey);
+      if (rawTrustedMesh is String && rawTrustedMesh.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawTrustedMesh);
+          if (decoded is List) {
+            trustedMeshPackages = decoded
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toSet();
+          } else {
+            trustedMeshPackages =
+                Set<String>.from(builtInFirstPartyMeshPackages);
+          }
+        } catch (_) {
+          trustedMeshPackages =
+              Set<String>.from(builtInFirstPartyMeshPackages);
+        }
+      } else {
+        trustedMeshPackages = <String>{};
+      }
+    } else {
+      trustedMeshPackages = Set<String>.from(builtInFirstPartyMeshPackages);
     }
 
     final bool userUpdated =

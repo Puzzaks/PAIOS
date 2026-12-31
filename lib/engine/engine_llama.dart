@@ -13,6 +13,29 @@ extension AIEngineLlama on AIEngine {
   int get llamaThreads => config.llamaThreads;
   int get llamaRamReserveMb => config.llamaRamReserveMb;
 
+  bool get hybridBackgroundGgufFallback {
+    if (!Hive.isBoxOpen('paios_storage')) return false;
+    return Hive.box('paios_storage').get(
+          'hybrid_bg_gguf_fallback',
+          defaultValue: false,
+        ) ==
+        true;
+  }
+
+  Future<void> setHybridBackgroundGgufFallback(bool enabled) async {
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put('hybrid_bg_gguf_fallback', enabled);
+    }
+    notifyRemoteConfigChanged('model');
+    _notify();
+  }
+
+  bool get canUseHybridBackgroundGgufFallback =>
+      hybridBackgroundGgufFallback &&
+      !isLlamaBackend &&
+      !isRemoteApiBackend &&
+      (llamaService.isModelLoaded || config.llamaModelPath.isNotEmpty);
+
   Future<void> _exitDemoModeForLocalGguf() async {
     if (!_demoModeEnabled) return;
     _demoModeEnabled = false;
@@ -76,7 +99,7 @@ extension AIEngineLlama on AIEngine {
         isError = false;
       }
     } else {
-      if (llamaService.isModelLoaded) {
+      if (llamaService.isModelLoaded && !hybridBackgroundGgufFallback) {
         unawaited(
           log(
             'model',
@@ -85,6 +108,14 @@ extension AIEngineLlama on AIEngine {
           ),
         );
         await llamaService.unloadModel();
+      } else if (llamaService.isModelLoaded && hybridBackgroundGgufFallback) {
+        unawaited(
+          log(
+            'model',
+            'info',
+            'Switching inference backend ($previousBackend -> $normalized): keeping Local GGUF model loaded for Hybrid Background Fallback (${llamaService.loadedModelName})',
+          ),
+        );
       }
     }
     notifyRemoteConfigChanged('model');
@@ -384,6 +415,25 @@ extension AIEngineLlama on AIEngine {
       );
     }
     if (!isLlamaBackend) {
+      if (isAppInBackground && canUseHybridBackgroundGgufFallback) {
+        final String fallbackModel = llamaService.loadedModelName ??
+            (llamaModelPath.isNotEmpty
+                ? llamaModelPath.split(RegExp(r'[/\\]')).last
+                : 'GGUF');
+        unawaited(
+          log(
+            'model',
+            'info',
+            'App backgrounded — routing turn via Hybrid Local GGUF fallback ($fallbackModel)',
+          ),
+        );
+        return _streamLlamaBackend(
+          prompt: prompt,
+          config: config,
+          systemInstructions: systemInstructions,
+          chatHistory: chatHistory,
+        );
+      }
       return gemini.generateTextEvents(
         prompt: prompt,
         config: config,
@@ -498,7 +548,8 @@ extension AIEngineLlama on AIEngine {
         temperature: temperature,
       );
     }
-    if (isLlamaBackend) {
+    if (isLlamaBackend ||
+        (isAppInBackground && canUseHybridBackgroundGgufFallback)) {
       if (!llamaService.isModelLoaded ||
           (imageBytes != null && imageBytes.isNotEmpty)) {
         return '';
