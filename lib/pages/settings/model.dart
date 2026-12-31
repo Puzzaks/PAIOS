@@ -12,6 +12,7 @@ import '../support/elements.dart';
 import '../support/model_selector_dialog.dart';
 import 'model_aicore.dart';
 import 'model_llama.dart';
+import 'model_remote_api.dart';
 
 typedef ModelSettingsPage = ModelSettings;
 
@@ -55,6 +56,7 @@ class ModelSettingsState extends State<ModelSettings> {
     final LlamaDeviceInfo? info = llama.deviceInfo;
 
     final bool isLlama = engine.isLlamaBackend;
+    final bool isRemoteApi = engine.isRemoteApiBackend;
     final bool isG6 = info?.isTensorG6 == true;
     final bool kernelsInstalled = info?.kernelsInstalled == true;
     final bool gpuActive = info?.gpuActive == true;
@@ -65,7 +67,12 @@ class ModelSettingsState extends State<ModelSettings> {
     final Color badgeFg;
     final IconData badgeIcon;
 
-    if (isLlama) {
+    if (isRemoteApi) {
+      badgeLabel = engine.activeRemoteApiProfile?.name ?? 'Remote API';
+      badgeBg = colorScheme.tertiaryContainer;
+      badgeFg = colorScheme.onTertiaryContainer;
+      badgeIcon = Icons.cloud_outlined;
+    } else if (isLlama) {
       if (isG6 && kernelsInstalled) {
         badgeLabel = engine.dict.value("gguf_device_npu_ready");
         badgeBg = colorScheme.primaryContainer;
@@ -129,9 +136,11 @@ class ModelSettingsState extends State<ModelSettings> {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      isLlama
-                          ? engine.dict.value("settings_model_llama_title")
-                          : engine.dict.value("settings_model_aicore_title"),
+                      isRemoteApi
+                          ? 'Remote OpenAI API (BYOK)'
+                          : (isLlama
+                              ? engine.dict.value("settings_model_llama_title")
+                              : engine.dict.value("settings_model_aicore_title")),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(
@@ -284,6 +293,27 @@ class ModelSettingsState extends State<ModelSettings> {
                     );
                   },
                 ),
+              CardContents.tapIcon(
+                title: 'Remote OpenAI API (BYOK)',
+                subtitle: engine.remoteApiProfiles.isEmpty
+                    ? 'Google AI Studio, Ollama, LM Studio, OpenRouter, OpenAI'
+                    : '${engine.remoteApiProfiles.length} saved provider profile${engine.remoteApiProfiles.length == 1 ? '' : 's'}',
+                icon: Icons.cloud_outlined,
+                colorBG: colorScheme.tertiaryContainer,
+                color: colorScheme.onTertiaryContainer,
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                action: () {
+                  HapticFeedback.lightImpact();
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const RemoteApiModelSettingsPage(),
+                    ),
+                  );
+                },
+              ),
             ]),
             Category.settings(
               title: engine.dict.value("settings_generation_defaults"),

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/engine.dart';
 import 'package:geminilocal/pages/archived_chats.dart';
+import 'package:geminilocal/pages/news.dart';
 import 'package:geminilocal/pages/settings.dart';
 import 'package:geminilocal/pages/settings/chat.dart';
 import 'package:geminilocal/pages/settings/logs.dart';
@@ -102,6 +103,16 @@ void openArchivedChatsPage(BuildContext context) {
     MaterialPageRoute<void>(
       builder: (BuildContext _) => const ArchivedChatsPage(),
       settings: const RouteSettings(name: 'ArchivedChatsPage'),
+    ),
+  );
+}
+
+Future<void> openNewsPage(BuildContext context) {
+  return Navigator.push<void>(
+    context,
+    MaterialPageRoute<void>(
+      builder: (BuildContext _) => const NewsPage(),
+      settings: const RouteSettings(name: 'NewsPage'),
     ),
   );
 }

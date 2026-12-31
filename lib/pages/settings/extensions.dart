@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../engine.dart';
 import '../../services/internal_tools_service.dart';
+import '../../storage/mcp_directory_repository.dart';
 import 'package:geminilocal/services/mcp_client_service.dart';
 import 'package:geminilocal/services/mcp_oauth_service.dart';
 import '../support/elements.dart';

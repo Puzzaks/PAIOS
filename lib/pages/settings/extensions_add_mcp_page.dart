@@ -18,6 +18,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
 
   final TextEditingController _urlController = TextEditingController();
   final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _mentionController = TextEditingController();
   final TextEditingController _tokenController = TextEditingController();
   final TextEditingController _apiKeyNameController = TextEditingController();
   final TextEditingController _apiKeyValueController = TextEditingController();
@@ -43,6 +44,8 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
   String? _oauthRefreshToken;
   DateTime? _oauthTokenExpiresAt;
   String? _errorMessage;
+  String? _selectedDirectoryCategory;
+  McpDirectoryEntry? _selectedDirectoryEntry;
 
   bool get _isEditing => widget.existingServer != null;
 
@@ -80,9 +83,12 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
   @override
   void initState() {
     super.initState();
+    McpDirectoryRepository.instance.addListener(_onDirectoryChanged);
+    McpDirectoryRepository.instance.ensureInitialized();
     final existing = widget.existingServer;
     if (existing != null) {
       _nameController.text = existing.name;
+      _mentionController.text = existing.id;
       _urlController.text = existing.url;
       _lastNormalizedUrl = _normalizePresetUrl(existing.url);
       _authType = existing.authType;
@@ -192,8 +198,10 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
 
   @override
   void dispose() {
+    McpDirectoryRepository.instance.removeListener(_onDirectoryChanged);
     _urlController.dispose();
     _nameController.dispose();
+    _mentionController.dispose();
     _tokenController.dispose();
     _apiKeyNameController.dispose();
     _apiKeyValueController.dispose();
@@ -568,6 +576,433 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
     }
   }
 
+  void _onDirectoryChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  static McpAuthType _mapDirectoryAuthType(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case 'bearer':
+        return McpAuthType.bearer;
+      case 'api_key':
+      case 'apikey':
+      case 'api-key':
+        return McpAuthType.apiKey;
+      case 'oauth':
+      case 'oauth2':
+        return McpAuthType.oauth;
+      default:
+        return McpAuthType.none;
+    }
+  }
+
+  static String _formatDirectoryCategory(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 'Other';
+    return trimmed
+        .split(RegExp(r'[\s_-]+'))
+        .where((part) => part.isNotEmpty)
+        .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
+        .join(' ');
+  }
+
+  ({String label, IconData icon}) _directoryAuthBadge(
+    AIEngine engine,
+    String rawAuthType,
+  ) {
+    switch (_mapDirectoryAuthType(rawAuthType)) {
+      case McpAuthType.bearer:
+        return (
+          label: _t(engine, "mcp_auth_bearer", "Bearer"),
+          icon: Icons.vpn_key_rounded,
+        );
+      case McpAuthType.apiKey:
+        return (
+          label: _t(engine, "mcp_auth_api_key", "API Key"),
+          icon: Icons.key_rounded,
+        );
+      case McpAuthType.oauth:
+        return (
+          label: _t(engine, "mcp_auth_oauth", "OAuth 2.0"),
+          icon: Icons.verified_user_rounded,
+        );
+      case McpAuthType.none:
+        return (
+          label: _t(engine, "mcp_auth_none", "No Auth"),
+          icon: Icons.lock_open_rounded,
+        );
+    }
+  }
+
+  void _applyDirectoryEntry(McpDirectoryEntry entry) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _nameController.text = entry.name;
+      _mentionController.text = entry.mention;
+      _urlController.text = entry.url;
+      _lastNormalizedUrl = _normalizePresetUrl(entry.url);
+      _clearOAuthStateForUrlChange();
+      _authType = _mapDirectoryAuthType(entry.authType);
+      _selectedDirectoryEntry = entry;
+      _errorMessage = null;
+    });
+  }
+
+  Future<void> _openDirectoryHomepage(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) return;
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  Widget _buildCuratedDirectorySection(
+    BuildContext context,
+    AIEngine engine,
+    ThemeData theme,
+    ColorScheme scheme,
+    Set<String> existingUrls,
+  ) {
+    final repo = McpDirectoryRepository.instance;
+    final allEntries = repo.entries;
+    if (allEntries.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final categories = repo.categories;
+    final selectedCat = _selectedDirectoryCategory;
+    final filteredEntries = selectedCat == null
+        ? allEntries
+        : allEntries
+            .where(
+              (e) => e.category.toLowerCase() == selectedCat.toLowerCase(),
+            )
+            .toList(growable: false);
+    final currentNormalizedUrl = _normalizePresetUrl(_urlController.text);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Category.settings(
+                title: _t(
+                  engine,
+                  "mcp_directory_title",
+                  "Curated MCP Directory",
+                ),
+                context: context,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 12),
+              child: IconButton(
+                tooltip: _t(
+                  engine,
+                  "mcp_directory_refresh",
+                  "Refresh directory",
+                ),
+                onPressed: (_isBusy || repo.isRefreshing)
+                    ? null
+                    : () {
+                        HapticFeedback.selectionClick();
+                        repo.refresh(force: true);
+                      },
+                icon: repo.isRefreshing
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 20),
+              ),
+            ),
+          ],
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 4),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: Text(_t(engine, "mcp_directory_cat_all", "All")),
+                selected: selectedCat == null,
+                onSelected: _isBusy
+                    ? null
+                    : (selected) {
+                        if (!selected) return;
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedDirectoryCategory = null);
+                      },
+              ),
+              for (final cat in categories) ...[
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: Text(_formatDirectoryCategory(cat)),
+                  selected: selectedCat != null &&
+                      selectedCat.toLowerCase() == cat.toLowerCase(),
+                  onSelected: _isBusy
+                      ? null
+                      : (selected) {
+                          if (!selected) return;
+                          HapticFeedback.selectionClick();
+                          setState(() => _selectedDirectoryCategory = cat);
+                        },
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 15),
+          child: Column(
+            children: [
+              for (final entry in filteredEntries)
+                _buildDirectoryEntryCard(
+                  context: context,
+                  engine: engine,
+                  theme: theme,
+                  scheme: scheme,
+                  entry: entry,
+                  isSelected: _selectedDirectoryEntry?.id == entry.id &&
+                      currentNormalizedUrl == _normalizePresetUrl(entry.url),
+                  isAlreadyAdded:
+                      existingUrls.contains(_normalizePresetUrl(entry.url)),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDirectoryEntryCard({
+    required BuildContext context,
+    required AIEngine engine,
+    required ThemeData theme,
+    required ColorScheme scheme,
+    required McpDirectoryEntry entry,
+    required bool isSelected,
+    required bool isAlreadyAdded,
+  }) {
+    final description = entry.localizedDescription(engine.dict.locale);
+    final authBadge = _directoryAuthBadge(engine, entry.authType);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: isSelected
+            ? scheme.primaryContainer.withValues(alpha: 0.45)
+            : scheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: isSelected
+                ? scheme.primary
+                : scheme.outlineVariant.withValues(alpha: 0.5),
+            width: isSelected ? 1.5 : 1,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _isBusy ? null : () => _applyDirectoryEntry(entry),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            entry.name,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                          if (entry.mention.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.secondaryContainer,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '@${entry.mention}',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSecondaryContainer,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          if (isAlreadyAdded)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.tertiaryContainer,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 12,
+                                    color: scheme.onTertiaryContainer,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _t(engine, "mcp_directory_added", "Added"),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: scheme.onTertiaryContainer,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (entry.homepageUrl != null)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        padding: EdgeInsets.zero,
+                        tooltip: _t(
+                          engine,
+                          "mcp_directory_homepage",
+                          "Open homepage",
+                        ),
+                        onPressed: () =>
+                            _openDirectoryHomepage(entry.homepageUrl!),
+                        icon: Icon(
+                          Icons.open_in_new_rounded,
+                          size: 17,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+                if (description.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    description,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: entry.requiresSetup
+                            ? scheme.tertiaryContainer.withValues(alpha: 0.7)
+                            : scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            authBadge.icon,
+                            size: 13,
+                            color: entry.requiresSetup
+                                ? scheme.onTertiaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            authBadge.label,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: entry.requiresSetup
+                                  ? scheme.onTertiaryContainer
+                                  : scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (entry.requiresSetup)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.errorContainer.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          _t(
+                            engine,
+                            "mcp_directory_setup_required",
+                            "Setup required",
+                          ),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onErrorContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    for (final tag in entry.tags)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest
+                              .withValues(alpha: 0.75),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '#$tag',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildAuthTypeChip(
     McpAuthType type,
     String label,
@@ -674,6 +1109,14 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (!_isEditing)
+                        _buildCuratedDirectorySection(
+                          context,
+                          engine,
+                          theme,
+                          scheme,
+                          existingUrls,
+                        ),
                       Category.settings(
                         title: engine.dict.tryValue("mcp_server_info") ??
                             "Server info",
@@ -700,6 +1143,26 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                           vertical: 4,
                         ),
                         child: TextField(
+                          controller: _mentionController,
+                          enabled: !_isBusy,
+                          autocorrect: false,
+                          decoration: _fieldDecoration(
+                            scheme,
+                            hintText: _t(
+                              engine,
+                              "mcp_server_mention_hint",
+                              "Mention alias (e.g. deepwiki)",
+                            ),
+                          ).copyWith(prefixText: '@'),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 4,
+                        ),
+                        child: TextField(
                           controller: _urlController,
                           enabled: !_isBusy,
                           keyboardType: TextInputType.url,
@@ -709,6 +1172,13 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                             if (normalized != _lastNormalizedUrl) {
                               _lastNormalizedUrl = normalized;
                               _clearOAuthStateForUrlChange();
+                              if (_selectedDirectoryEntry != null &&
+                                  _normalizePresetUrl(
+                                        _selectedDirectoryEntry!.url,
+                                      ) !=
+                                      normalized) {
+                                _selectedDirectoryEntry = null;
+                              }
                             }
                             if (_errorMessage != null) {
                               _errorMessage = null;
@@ -735,6 +1205,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                                           setState(() {
                                             _urlController.clear();
                                             _lastNormalizedUrl = '';
+                                            _selectedDirectoryEntry = null;
                                             _clearOAuthStateForUrlChange();
                                             _errorMessage = null;
                                           });
@@ -744,7 +1215,8 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                           ),
                         ),
                       ),
-                      if (availablePresets.isNotEmpty)
+                      if (McpDirectoryRepository.instance.entries.isEmpty &&
+                          availablePresets.isNotEmpty)
                         SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
                           child: Padding(
@@ -769,9 +1241,17 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                                           HapticFeedback.selectionClick();
                                           setState(() {
                                             _nameController.text = preset.label;
+                                            _mentionController.text = preset
+                                                .label
+                                                .toLowerCase()
+                                                .replaceAll(
+                                                  RegExp(r'[^a-z0-9]+'),
+                                                  '',
+                                                );
                                             _urlController.text = preset.url;
                                             _lastNormalizedUrl =
                                                 _normalizePresetUrl(preset.url);
+                                            _selectedDirectoryEntry = null;
                                             _clearOAuthStateForUrlChange();
                                             _authType = McpAuthType.none;
                                             _errorMessage = null;
@@ -794,6 +1274,75 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
                             "Authentication",
                         context: context,
                       ),
+                      if (_selectedDirectoryEntry != null &&
+                          _selectedDirectoryEntry!.requiresSetup)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(15, 0, 15, 10),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: scheme.tertiaryContainer,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.tips_and_updates_rounded,
+                                  size: 18,
+                                  color: scheme.onTertiaryContainer,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _selectedDirectoryEntry!.setupHint ??
+                                            _t(
+                                              engine,
+                                              "mcp_directory_setup_required_hint",
+                                              "This server requires authentication credentials before connecting.",
+                                            ),
+                                        style:
+                                            theme.textTheme.bodySmall?.copyWith(
+                                          color: scheme.onTertiaryContainer,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                      if (_selectedDirectoryEntry!
+                                              .homepageUrl !=
+                                          null) ...[
+                                        const SizedBox(height: 6),
+                                        InkWell(
+                                          onTap: () => _openDirectoryHomepage(
+                                            _selectedDirectoryEntry!
+                                                .homepageUrl!,
+                                          ),
+                                          child: Text(
+                                            _t(
+                                              engine,
+                                              "mcp_directory_setup_docs",
+                                              "Open setup documentation",
+                                            ),
+                                            style: theme.textTheme.labelMedium
+                                                ?.copyWith(
+                                              color: scheme.onTertiaryContainer,
+                                              fontWeight: FontWeight.w700,
+                                              decoration:
+                                                  TextDecoration.underline,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
                         child: Text(

@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geminilocal/engine.dart';
 import 'package:geminilocal/pages/settings/model.dart';
+import 'package:geminilocal/pages/settings/model_remote_api.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/services/llama_local_service.dart';
+import 'package:geminilocal/services/remote_openai_service.dart';
 import 'package:provider/provider.dart';
 
 String _ggufModelStem(LocalGgufModel model) {
@@ -271,14 +273,19 @@ Future<void> showModelSelectorDialog(
           final List<PaiosModelVariant> switchable =
               liveEngine.selectorModelVariants;
           final bool isGgufBackend = liveEngine.isLlamaBackend;
+          final bool isRemoteApiBackend = liveEngine.isRemoteApiBackend;
           final bool isGgufActive =
               isGgufBackend && liveEngine.llamaService.isModelLoaded;
           final bool isLocked =
               liveEngine.isLoading || liveEngine.llamaService.isLoadingModel;
           final List<LocalGgufModel> localGgufModels =
               liveEngine.llamaService.localModels;
+          final List<RemoteApiProviderProfile> remoteProfiles =
+              liveEngine.remoteApiProfiles;
           final bool showGgufSection =
               localGgufModels.isNotEmpty || isGgufBackend;
+          final bool showRemoteApiSection =
+              remoteProfiles.isNotEmpty || isRemoteApiBackend;
 
           return AlertDialog(
             contentPadding: const EdgeInsets.only(top: 10, bottom: 15),
@@ -290,7 +297,9 @@ Future<void> showModelSelectorDialog(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (isLocked &&
-                      (switchable.isNotEmpty || localGgufModels.isNotEmpty))
+                      (switchable.isNotEmpty ||
+                          localGgufModels.isNotEmpty ||
+                          remoteProfiles.isNotEmpty))
                     Padding(
                       padding: const EdgeInsets.fromLTRB(15, 0, 15, 8),
                       child: Container(
@@ -326,7 +335,9 @@ Future<void> showModelSelectorDialog(
                         ),
                       ),
                     ),
-                  if (switchable.isEmpty && !showGgufSection)
+                  if (switchable.isEmpty &&
+                      !showGgufSection &&
+                      !showRemoteApiSection)
                     cards.cardGroup([
                       Padding(
                         padding: const EdgeInsets.symmetric(
@@ -386,7 +397,9 @@ Future<void> showModelSelectorDialog(
                             final bool isDownloading = variant.isDownloading ||
                                 (dlState?.isDownloading ?? false);
                             final bool isEffectivelyActive =
-                                !isGgufBackend && variant.isActive;
+                                !isGgufBackend &&
+                                    !isRemoteApiBackend &&
+                                    variant.isActive;
                             final String statusText = _variantStatusLabel(
                               liveEngine,
                               variant,
@@ -444,7 +457,8 @@ Future<void> showModelSelectorDialog(
                                   Navigator.of(dialogContext).pop();
                                 }
                                 unawaited(() async {
-                                  if (liveEngine.isLlamaBackend) {
+                                  if (liveEngine.isLlamaBackend ||
+                                      liveEngine.isRemoteApiBackend) {
                                     await liveEngine
                                         .setInferenceBackend('aicore');
                                   }
@@ -559,6 +573,96 @@ Future<void> showModelSelectorDialog(
                           ),
                         ),
                       ]),
+                  ],
+                  if (showRemoteApiSection) ...[
+                    if (switchable.isNotEmpty || showGgufSection)
+                      const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+                      child: Text(
+                        'Remote API (BYOK)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelLarge?.copyWith(
+                          color: colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (remoteProfiles.isNotEmpty)
+                      AbsorbPointer(
+                        absorbing: isLocked,
+                        child: Opacity(
+                          opacity: isLocked ? 0.55 : 1.0,
+                          child: cards.cardGroup(
+                            remoteProfiles
+                                .map((RemoteApiProviderProfile profile) {
+                              final bool isThisActive = isRemoteApiBackend &&
+                                  liveEngine.activeRemoteApiProfile?.id ==
+                                      profile.id;
+                              final String modelToUse = isThisActive
+                                  ? liveEngine.activeRemoteApiModelId
+                                  : (profile.defaultModel.isNotEmpty
+                                      ? profile.defaultModel
+                                      : (profile.cachedModels.isNotEmpty
+                                          ? profile.cachedModels.first
+                                          : ''));
+                              final String statusText = isThisActive
+                                  ? liveEngine.dict
+                                      .value('model_selector_active')
+                                  : (modelToUse.isNotEmpty
+                                      ? profile.hostLabel
+                                      : 'Tap to configure model');
+                              return CardContents.halfTap(
+                                title: modelToUse.isNotEmpty
+                                    ? modelToUse
+                                    : profile.name,
+                                subtitle: '${profile.name} • $statusText',
+                                trailing: Icon(
+                                  isThisActive
+                                      ? Icons.radio_button_checked_rounded
+                                      : Icons.radio_button_unchecked_rounded,
+                                  color: isThisActive
+                                      ? colorScheme.primary
+                                      : colorScheme.onSurfaceVariant,
+                                ),
+                                action: () {
+                                  if (isLocked) return;
+                                  HapticFeedback.lightImpact();
+                                  if (isThisActive) {
+                                    if (dialogContext.mounted) {
+                                      Navigator.of(dialogContext).pop();
+                                    }
+                                    return;
+                                  }
+                                  if (modelToUse.isEmpty) {
+                                    if (dialogContext.mounted) {
+                                      Navigator.of(dialogContext).pop();
+                                    }
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute<void>(
+                                        builder: (_) =>
+                                            const RemoteApiModelSettingsPage(),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  if (dialogContext.mounted) {
+                                    Navigator.of(dialogContext).pop();
+                                  }
+                                  unawaited(
+                                    liveEngine.selectRemoteApiModel(
+                                      profile.id,
+                                      modelToUse,
+                                    ),
+                                  );
+                                },
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                      ),
                   ],
                 ],
               ),

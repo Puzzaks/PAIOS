@@ -271,6 +271,13 @@ extension AIEngineStreaming on AIEngine {
     bool isSynthesis = false,
     bool includeTools = true,
   }) async {
+    if (isRemoteApiBackend && !isDemoMode) {
+      return _initRemoteApiContinuation(
+        partialText,
+        isSynthesis: isSynthesis,
+        includeTools: includeTools,
+      );
+    }
     if (isInitializing) return;
     final int myInitToken = ++_initToken;
     isInitializing = true;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -7,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class AppConfig {
   static const int defaultTokens = 512;
+  static const String backendRemoteApi = 'remote_api';
 
   final VoidCallback notifyEngine;
   
@@ -42,6 +44,9 @@ class AppConfig {
   int llamaGpuLayerPercent = 100;
   int llamaThreads = 0;
   int llamaRamReserveMb = 1536;
+  String remoteApiActiveProfileId = '';
+  String remoteApiActiveModelId = '';
+  List<Map<String, dynamic>> remoteApiProfiles = <Map<String, dynamic>>[];
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -122,9 +127,14 @@ class AppConfig {
   }
 
   static String normalizeInferenceBackend(dynamic value) {
-    return value?.toString().trim().toLowerCase() == 'llama_cpp'
-        ? 'llama_cpp'
-        : 'aicore';
+    final normalized = value?.toString().trim().toLowerCase();
+    if (normalized == 'llama_cpp') {
+      return 'llama_cpp';
+    }
+    if (normalized == backendRemoteApi) {
+      return backendRemoteApi;
+    }
+    return 'aicore';
   }
 
   static String normalizeLlamaKvCacheType(dynamic value) {
@@ -212,6 +222,23 @@ class AppConfig {
       await box.put("llamaGpuLayerPercent", llamaGpuLayerPercent);
       await box.put("llamaThreads", llamaThreads);
       await box.put("llama_ram_reserve_mb", llamaRamReserveMb);
+    }
+    await syncToPrefs();
+  }
+
+  /// Persists Remote OpenAI-compatible API (BYOK) profiles and active selection
+  /// to Hive. API keys are never mirrored to SharedPreferences or logs.
+  Future<void> saveRemoteApiConfig() async {
+    inferenceBackend = normalizeInferenceBackend(inferenceBackend);
+    if (Hive.isBoxOpen('paios_storage')) {
+      final box = Hive.box('paios_storage');
+      await box.put("inferenceBackend", inferenceBackend);
+      await box.put("remote_api_active_profile_id", remoteApiActiveProfileId);
+      await box.put("remote_api_active_model_id", remoteApiActiveModelId);
+      await box.put(
+        "remote_api_profiles_json",
+        jsonEncode(remoteApiProfiles),
+      );
     }
     await syncToPrefs();
   }
@@ -386,6 +413,30 @@ class AppConfig {
             ? rawRamReserve
             : int.tryParse(rawRamReserve?.toString() ?? '') ?? 1536)
         .clamp(0, 4096);
+    remoteApiActiveProfileId =
+        (box?.get("remote_api_active_profile_id", defaultValue: "") ?? "")
+            .toString()
+            .trim();
+    remoteApiActiveModelId =
+        (box?.get("remote_api_active_model_id", defaultValue: "") ?? "")
+            .toString()
+            .trim();
+    final rawRemoteProfiles = box?.get("remote_api_profiles_json");
+    if (rawRemoteProfiles is String && rawRemoteProfiles.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawRemoteProfiles);
+        if (decoded is List) {
+          remoteApiProfiles = decoded
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList(growable: true);
+        }
+      } catch (_) {
+        remoteApiProfiles = <Map<String, dynamic>>[];
+      }
+    } else {
+      remoteApiProfiles = <Map<String, dynamic>>[];
+    }
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;

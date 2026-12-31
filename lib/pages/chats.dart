@@ -7,6 +7,7 @@ import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
 import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:geminilocal/storage/news_repository.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveMasterDetail;
 import 'support/elements.dart';
 
@@ -24,6 +25,14 @@ class ChatsPageState extends State<ChatsPage> {
   String _chatDetailSessionKey = '__new_chat__';
   String _lastObservedChatId = '0';
   bool _dismissedWhileGenerating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (supportsNativeSettingsPages) {
+      NewsRepository.instance.ensureInitialized();
+    }
+  }
 
   bool _isEngineBusy(PaiosChatController engine) {
     return engine.isLoading || engine.isGenerating || engine.isContinuing;
@@ -75,8 +84,18 @@ class ChatsPageState extends State<ChatsPage> {
         // NOTE: `isLlamaBackend` is an extension getter on AIEngine and cannot
         // be invoked on `dynamic` (throws NoSuchMethodError). Read the real
         // instance field `config.inferenceBackend` instead.
-        final bool isLlamaBackend =
-            dynEngine.config?.inferenceBackend == 'llama_cpp';
+        final String? backend = dynEngine.config?.inferenceBackend as String?;
+        if (backend == 'remote_api') {
+          try {
+            final String? remoteModel =
+                dynEngine.config?.remoteApiActiveModelId as String?;
+            if (remoteModel != null && remoteModel.trim().isNotEmpty) {
+              return remoteModel.trim();
+            }
+          } catch (_) {}
+          return 'Remote API';
+        }
+        final bool isLlamaBackend = backend == 'llama_cpp';
         if (isLlamaBackend) {
           final String? loadedName = llamaService?.loadedModelName as String?;
           if (loadedName != null && loadedName.trim().isNotEmpty) {
@@ -944,6 +963,21 @@ class ChatsPageState extends State<ChatsPage> {
             ),
             actions: [
               if (supportsNativeSettingsPages) ...[
+                ListenableBuilder(
+                  listenable: NewsRepository.instance,
+                  builder: (BuildContext context, Widget? _) {
+                    final int unread = NewsRepository.instance.unreadCount;
+                    return IconButton(
+                      onPressed: () => openNewsPage(context),
+                      tooltip: 'News & Updates',
+                      icon: Badge(
+                        isLabelVisible: unread > 0,
+                        label: Text('$unread'),
+                        child: const Icon(Icons.campaign_outlined),
+                      ),
+                    );
+                  },
+                ),
                 IconButton(
                   onPressed: () => openArchivedChatsPage(context),
                   tooltip: engine.dict.value("archived_chats"),

@@ -29,9 +29,31 @@ extension AIEngineLlama on AIEngine {
   Future<void> setInferenceBackend(String backend) async {
     final previousBackend = config.inferenceBackend;
     final normalized = AppConfig.normalizeInferenceBackend(backend);
+    if (previousBackend == AppConfig.backendRemoteApi &&
+        normalized != AppConfig.backendRemoteApi) {
+      remoteApiService.cancelGeneration();
+    }
     config.inferenceBackend = normalized;
     await config.saveLlamaConfig();
-    if (normalized == 'llama_cpp') {
+    if (normalized == AppConfig.backendRemoteApi) {
+      await _exitDemoModeForLocalGguf();
+      _isInitialAiCoreProbing = false;
+      if (llamaService.isModelLoaded) {
+        unawaited(
+          log(
+            'model',
+            'info',
+            'Switching inference backend ($previousBackend -> $normalized): auto-unloading GGUF model to release RAM/NPU memory',
+          ),
+        );
+        await llamaService.unloadModel();
+      }
+      await config.saveRemoteApiConfig();
+      isAvailable = isRemoteApiReady;
+      isInitialized = isRemoteApiReady;
+      isError = false;
+      status = '';
+    } else if (normalized == 'llama_cpp') {
       pendingImageBytes = null;
       pendingImageName = null;
       await _exitDemoModeForLocalGguf();
@@ -352,6 +374,15 @@ extension AIEngineLlama on AIEngine {
     String? systemInstructions,
     List<Map<String, String>>? chatHistory,
   }) {
+    if (isRemoteApiBackend) {
+      return _streamRemoteApiBackend(
+        prompt: prompt,
+        config: config,
+        imagePath: imagePath,
+        systemInstructions: systemInstructions,
+        chatHistory: chatHistory,
+      );
+    }
     if (!isLlamaBackend) {
       return gemini.generateTextEvents(
         prompt: prompt,
@@ -453,6 +484,17 @@ extension AIEngineLlama on AIEngine {
     int maxTokens = 192,
     double temperature = 0.2,
   }) async {
+    if (isRemoteApiBackend) {
+      if (!isRemoteApiReady || (imageBytes != null && imageBytes.isNotEmpty)) {
+        return '';
+      }
+      return _generateInternalInferenceRemoteApi(
+        prompt: prompt,
+        instructions: instructions,
+        maxTokens: maxTokens > 48 ? 48 : maxTokens,
+        temperature: temperature,
+      );
+    }
     if (isLlamaBackend) {
       if (!llamaService.isModelLoaded ||
           (imageBytes != null && imageBytes.isNotEmpty)) {

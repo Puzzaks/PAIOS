@@ -32,12 +32,14 @@ import 'package:geminilocal/services/llama_local_service.dart';
 import 'package:geminilocal/services/local_ai_server.dart';
 import 'package:geminilocal/services/mcp_client_service.dart';
 import 'package:geminilocal/services/mcp_subagent_pipeline.dart';
+import 'package:geminilocal/services/remote_openai_service.dart';
 import 'package:geminilocal/services/speech_bridge_service.dart';
 import 'package:geminilocal/services/toast_service.dart';
 
 part 'engine/model_variants.dart';
 part 'engine/engine_local_server.dart';
 part 'engine/engine_llama.dart';
+part 'engine/engine_remote_api.dart';
 part 'engine/engine_models.dart';
 part 'engine/engine_voice.dart';
 part 'engine/engine_tools_mcp.dart';
@@ -64,11 +66,12 @@ const Duration _streamUiTickInterval = Duration(milliseconds: 40);
 class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   final gemini = GeminiNano();
   final LlamaLocalService llamaService = LlamaLocalService();
+  final RemoteOpenAiService remoteApiService = RemoteOpenAiService();
   late final FrameJankMonitor _frameJankMonitor = FrameJankMonitor(
     onLog: (type, msg) => logger.log('ui_jank', type, msg),
     isBackgrounded: () => isAppInBackground,
     describeContext: () =>
-        '${isLlamaBackend ? (llamaUseGpu ? "llama-gpu" : (llamaUseNpu && (llamaService.deviceInfo?.isTensorG6 ?? false) ? "llama-npu" : "llama-cpu")) : "aicore"}|gen=${isLoading ? 1 : 0}',
+        '${isRemoteApiBackend ? "remote-api" : (isLlamaBackend ? (llamaUseGpu ? "llama-gpu" : (llamaUseNpu && (llamaService.deviceInfo?.isTensorG6 ?? false) ? "llama-npu" : "llama-cpu")) : "aicore")}|gen=${isLoading ? 1 : 0}',
   );
   FrameJankMonitor get frameJankMonitor => _frameJankMonitor;
   bool get verboseDebugLogging => config.verboseDebugLogging;
@@ -311,13 +314,56 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   Future<void> reconnectRemote() async {}
 
   PaiosLocalAiServer get localAiServer => _localAiServer;
-  bool get isAiCoreAvailable => !isAiCoreKnownUnavailable;
+  bool get isAiCoreAvailable => isRemoteApiReady || !isAiCoreKnownUnavailable;
+  bool get isModelReady =>
+      isDemoMode ||
+      (isRemoteApiBackend && isRemoteApiReady) ||
+      (isLlamaBackend && llamaService.isModelLoaded) ||
+      (!isLlamaBackend && !isRemoteApiBackend && isAvailable);
+
+  bool get isAiCoreKnownUnavailable =>
+      (isRemoteApiBackend && isRemoteApiReady)
+          ? false
+          : AIEngineModels(this).isAiCoreKnownUnavailable;
+
+  String get activeModelName => isRemoteApiBackend
+      ? activeRemoteApiModelName
+      : AIEngineModels(this).activeModelName;
+
+  bool get isActiveBackendThinkingAvailable => isRemoteApiBackend
+      ? true
+      : AIEngineModels(this).isActiveBackendThinkingAvailable;
+
+  Future<void> initEngine({
+    bool includeTools = true,
+    bool hasAttachedImage = false,
+    int? maxHistoryCharsOverride,
+    int? maxSystemPromptCharsOverride,
+  }) {
+    if (isRemoteApiBackend && !isDemoMode) {
+      return _initRemoteApiEngine(
+        includeTools: includeTools,
+        hasAttachedImage: hasAttachedImage,
+        maxHistoryCharsOverride: maxHistoryCharsOverride,
+        maxSystemPromptCharsOverride: maxSystemPromptCharsOverride,
+      );
+    }
+    return AIEngineStreaming(this).initEngine(
+      includeTools: includeTools,
+      hasAttachedImage: hasAttachedImage,
+      maxHistoryCharsOverride: maxHistoryCharsOverride,
+      maxSystemPromptCharsOverride: maxSystemPromptCharsOverride,
+    );
+  }
 
   String lastAiCoreError = "";
   String unsupportedReason = "";
 
 
   String get assistantAuthorLabel {
+    if (isRemoteApiBackend) {
+      return activeRemoteApiModelName;
+    }
     if (isLlamaBackend) {
       return llamaService.loadedModelName ?? 'GGUF';
     }
@@ -364,9 +410,19 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       unawaited(log('model', level, msg, sendRemote: false));
     };
     llamaService.addListener(_onLlamaServiceUpdated);
+    remoteApiService.onLog = (level, msg) {
+      unawaited(log('model', level, msg, sendRemote: false));
+    };
+    remoteApiService.addListener(_onRemoteApiServiceUpdated);
   }
 
   void _onLlamaServiceUpdated() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _onRemoteApiServiceUpdated() {
     if (!_disposed) {
       notifyListeners();
     }
@@ -678,7 +734,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
         !isLoading &&
         !isGenerating &&
         !isDownloadingModel &&
-        !isLlamaBackend) {
+        !isLlamaBackend &&
+        !isRemoteApiBackend) {
       unawaited(_refreshAiCoreOnResume());
     }
     if (_checkingPendingAssistantChats) return;
@@ -854,7 +911,10 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
   @override
   void startNewChat() => _startNewChatImpl();
   @override
-  Future<void> cancelGeneration() => _cancelGenerationImpl();
+  Future<void> cancelGeneration() {
+    remoteApiService.cancelGeneration();
+    return _cancelGenerationImpl();
+  }
   @override
   Future<void> generateStream({
     bool isEmptyStreamRetry = false,
@@ -998,12 +1058,23 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
       }
     }
 
-    if (_isAndroidPlatform && !isLlamaBackend && !_demoModeEnabled) {
+    if (_isAndroidPlatform &&
+        !isLlamaBackend &&
+        !isRemoteApiBackend &&
+        !_demoModeEnabled) {
       _isInitialAiCoreProbing = true;
     }
 
-    unawaited(log("init", "info", "Checking Gemini Nano status"));
-    await _runBootStep(() => checkEngine(), const Duration(seconds: 3));
+    if (isRemoteApiBackend && isRemoteApiReady) {
+      _demoModeEnabled = false;
+      _isInitialAiCoreProbing = false;
+      isAvailable = true;
+      isInitialized = true;
+      isError = false;
+    } else {
+      unawaited(log("init", "info", "Checking Gemini Nano status"));
+      await _runBootStep(() => checkEngine(), const Duration(seconds: 3));
+    }
 
     unawaited(
       log(
@@ -1144,6 +1215,8 @@ class AIEngine extends md.ChangeNotifier implements PaiosChatController {
     _frameJankMonitor.dispose();
     llamaService.removeListener(_onLlamaServiceUpdated);
     llamaService.dispose();
+    remoteApiService.removeListener(_onRemoteApiServiceUpdated);
+    remoteApiService.dispose();
     unawaited(gemini.dispose()); // Tell native code to clean up
     super.dispose();
   }

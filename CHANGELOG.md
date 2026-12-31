@@ -1,3 +1,10 @@
+## Update 1.12.0 ([1.12.0] - 2026-12-31) — In Development
+#### Major New Features
+- **OpenAI-Compatible Remote API Client — BYOK (`#158`, `remote_openai_service.dart`, `engine_remote_api.dart`, `model_remote_api.dart`, `model.dart`, `model_selector_dialog.dart`)**: Added a third first-class inference backend (`remote_api`) alongside Local GGUF and Android AICore, letting PAIOS consume any OpenAI-compatible API (**Google AI Studio**, **Ollama**, **LM Studio**, **OpenRouter**, **OpenAI**, or custom endpoints) with multiple saved profiles, live `/models` discovery + connection latency test, SSE streaming (`delta.reasoning_content` + `<think>` blocks), multimodal base64 image input, and 1-tap switching inside the unified **Switch Model** picker.
+- **First-Party In-App News & Top-Bar Unread Badge (`#151`, `news_repository.dart`, `news.dart`, `chats.dart`)**: Added a blackout-resilient GitHub-hosted SWR news feed (`assets/data/news.json`) with a Material 3 **News & Updates** page and an unread-count `Badge` icon in the **Chats** top AppBar alongside Archive.
+- **Curated MCP Server Directory (`#121`, `mcp_directory_repository.dart`, `extensions_add_mcp_page.dart`)**: Added a GitHub-hosted SWR curated MCP server directory (`assets/data/mcp_directory.json`) inside **Add MCP Server** with category filter chips, auth/setup badges, and 1-tap form prefill.
+- **Cross-Architecture Foundation (Android `x86_64` & Windows Desktop Preview)**: Extracted the native `llama.cpp` engine into a shared pure-C++17 C API (`native/paios_llama_c_api.h`, `native/paios_llama_core.cpp`), added Android `x86_64` (Pixelbook/ChromeOS) & Windows `paios_llama.dll` (AVX2 + Vulkan) CI builds, and added a zero-dependency `dart:ffi` Windows bridge (`llama_ffi_bridge.dart`).
+
 ## Update 1.11.101 ([1.11.101] - 2026-12-31) — Hotfix (Memory Safety, NPU Stability & Architecture)
 #### Reliability, Memory Safety & Diagnostics
 - **RAM Stability Reserve, Critical Memory Alerts & NPU Memory Telemetry (`#159`)**:

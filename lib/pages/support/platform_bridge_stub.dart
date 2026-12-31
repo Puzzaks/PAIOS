@@ -34,6 +34,8 @@ void openLlamaModelSettingsPage(BuildContext context) {}
 
 void openArchivedChatsPage(BuildContext context) {}
 
+Future<void> openNewsPage(BuildContext context) async {}
+
 void openLogsPage(BuildContext context) {}
 
 Future<void> openModelSelectorModal(
