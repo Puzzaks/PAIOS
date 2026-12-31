@@ -67,3 +67,20 @@ std::string Utf8FromUtf16(const wchar_t* utf16_string) {
   }
   return utf8_string;
 }
+
+// Compatibility shim for precompiled firebase_app.lib (built with newer MSVC STL)
+// when linking on older Visual Studio 2022 toolsets.
+#if defined(_MSC_VER) && _MSC_VER < 1944
+extern "C" size_t __cdecl __std_find_first_of_trivial_pos_1(
+    const void* haystack, size_t haystack_length,
+    const void* needle, size_t needle_length) noexcept {
+  const auto* hay = static_cast<const unsigned char*>(haystack);
+  const auto* ned = static_cast<const unsigned char*>(needle);
+  for (size_t i = 0; i < haystack_length; ++i) {
+    for (size_t j = 0; j < needle_length; ++j) {
+      if (hay[i] == ned[j]) return i;
+    }
+  }
+  return static_cast<size_t>(-1);
+}
+#endif
