@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -15,6 +18,40 @@ class LlamaModelSettingsPage extends StatefulWidget {
 }
 
 class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
+  bool get _isWindows {
+    if (kIsWeb) return false;
+    try {
+      return Platform.isWindows;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool get _isAndroid {
+    if (kIsWeb) return false;
+    try {
+      return Platform.isAndroid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _cpuModeLabel(AIEngine engine, LlamaDeviceInfo? info) {
+    final String abi = (info?.abi ?? '').trim().toLowerCase();
+    if (abi.contains('x86_64') ||
+        abi.contains('amd64') ||
+        abi == 'x64' ||
+        (abi.isEmpty && _isWindows)) {
+      return engine.dict.value("gguf_device_x64_cpu_mode");
+    }
+    if (abi.contains('arm64') ||
+        abi.contains('aarch64') ||
+        (abi.isEmpty && _isAndroid)) {
+      return engine.dict.value("gguf_device_cpu_mode");
+    }
+    return engine.dict.value("gguf_device_generic_cpu_mode");
+  }
+
   @override
   void initState() {
     super.initState();
@@ -358,7 +395,7 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                         ? 'Tensor G4 NPU'
                         : gpuActive
                             ? engine.dict.value("gguf_vulkan_ready")
-                            : engine.dict.value("gguf_device_cpu_mode");
+                            : _cpuModeLabel(engine, info);
 
         final Color badgeBg = (isNpuDevice && kernelsInstalled)
             ? colorScheme.primaryContainer
@@ -878,7 +915,9 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                   if (showVulkanToggle) ...[
                     CardContents.turn(
                       title: engine.dict.value("gguf_gpu_toggle"),
-                      subtitle: engine.dict.value("gguf_gpu_toggle_desc"),
+                      subtitle: _isAndroid
+                          ? engine.dict.value("gguf_gpu_toggle_desc")
+                          : engine.dict.value("gguf_gpu_toggle_desc_desktop"),
                       action: () {
                         HapticFeedback.selectionClick();
                         engine.setLlamaUseGpu(!engine.llamaUseGpu);

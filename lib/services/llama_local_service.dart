@@ -1355,7 +1355,10 @@ class LlamaLocalService extends ChangeNotifier {
     return buffer.toString();
   }
 
-  Future<String> formatChat(List<Map<String, String>> messages) async {
+  Future<String> formatChat(
+    List<Map<String, String>> messages, {
+    bool enableThinking = false,
+  }) async {
     if (!_supportsLocalLlama) {
       return _fallbackFormatChat(messages);
     }
@@ -1367,12 +1370,14 @@ class LlamaLocalService extends ChangeNotifier {
           ? await LlamaFfiBridge.instance.formatChat(
               roles: roles,
               contents: contents,
+              enableThinking: enableThinking,
             )
           : await _methodChannel.invokeMethod<String>(
               'formatChat',
               <String, dynamic>{
                 'roles': roles,
                 'contents': contents,
+                'enableThinking': enableThinking,
               },
             );
       if (formatted != null && formatted.isNotEmpty) {
@@ -1605,6 +1610,7 @@ class LlamaLocalService extends ChangeNotifier {
     required String prompt,
     required int maxTokens,
     required double temperature,
+    double topP = 0.90,
     required int topK,
     required int nKeep,
     required int seqId,
@@ -1620,6 +1626,7 @@ class LlamaLocalService extends ChangeNotifier {
       prompt: prompt,
       maxTokens: maxTokens,
       temperature: temperature,
+      topP: topP,
       topK: topK,
       nKeep: nKeep,
       seqId: seqId,

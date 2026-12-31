@@ -244,7 +244,11 @@ extension AIEngineDownloads on AIEngine {
   Future<void> _checkEngineImpl({bool isAutoRetry = false}) async {
     if (_disposed) return;
     unawaited(getNetworkStatus());
-    if (isLlamaBackend && llamaService.isModelLoaded) {
+    if ((isLlamaBackend && llamaService.isModelLoaded) ||
+        (isRemoteApiBackend && isRemoteApiReady)) {
+      if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
+        modelInfo = {};
+      }
       isAvailable = true;
       isInitialized = true;
       isError = false;
@@ -272,12 +276,18 @@ extension AIEngineDownloads on AIEngine {
       await _statusSubscription?.cancel();
       _statusSubscription = null;
       modelDownloadLog.clear();
-      modelInfo = {
-        'status': 'unavailable',
-        'available': false,
-        'statusCode': 0,
-        'version': 'Unsupported platform',
-      };
+      if (isLlamaBackend || isRemoteApiBackend) {
+        if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
+          modelInfo = {};
+        }
+      } else {
+        modelInfo = {
+          'status': 'unavailable',
+          'available': false,
+          'statusCode': 0,
+          'version': 'Unsupported platform',
+        };
+      }
       isAvailable = false;
       isInitialized = false;
       _notify();

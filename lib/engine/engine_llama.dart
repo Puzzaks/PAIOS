@@ -74,6 +74,10 @@ extension AIEngineLlama on AIEngine {
         await llamaService.unloadModel();
       }
       await config.saveRemoteApiConfig();
+      if (isRemoteApiReady &&
+          modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
+        modelInfo = {};
+      }
       isAvailable = isRemoteApiReady;
       isInitialized = isRemoteApiReady;
       isError = false;
@@ -98,6 +102,9 @@ extension AIEngineLlama on AIEngine {
         pendingImageName = null;
       }
       if (llamaService.isModelLoaded) {
+        if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
+          modelInfo = {};
+        }
         isAvailable = true;
         isInitialized = true;
         isError = false;
@@ -346,6 +353,9 @@ extension AIEngineLlama on AIEngine {
         }
         await config.saveLlamaConfig();
         await _exitDemoModeForLocalGguf();
+        if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
+          modelInfo = {};
+        }
         _isInitialAiCoreProbing = false;
         isAvailable = true;
         isInitialized = true;
@@ -506,9 +516,12 @@ extension AIEngineLlama on AIEngine {
       ...history,
       {'role': 'user', 'content': userContent},
     ];
-    String formattedPrompt = await llamaService.formatChat(messages);
     final bool supportsThink = llamaService.supportsThinking;
     final bool shouldThink = supportsThink && config.enableThinking;
+    String formattedPrompt = await llamaService.formatChat(
+      messages,
+      enableThinking: shouldThink,
+    );
     final String trimmedFormattedPrompt = formattedPrompt.trimRight();
     final bool promptEndsWithStandardThink =
         trimmedFormattedPrompt.endsWith('<think>');
@@ -521,6 +534,8 @@ extension AIEngineLlama on AIEngine {
         formattedPrompt = '$formattedPrompt<channel|>\n';
       } else if (promptEndsWithStandardThink) {
         formattedPrompt = '$formattedPrompt</think>\n';
+      } else if (trimmedFormattedPrompt.endsWith('Assistant:')) {
+        formattedPrompt = '$formattedPrompt <think>\n</think>\n';
       } else {
         formattedPrompt = '$formattedPrompt<think>\n</think>\n';
       }

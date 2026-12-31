@@ -138,8 +138,7 @@ class PromptViewerPageState extends State<PromptViewerPage> {
                           engine.dict,
                         ),
                       };
-                      Navigator.push(
-                        context,
+                      Navigator.of(context, rootNavigator: true).push(
                         MaterialPageRoute(
                           builder: (context) => ChatPage(),
                           settings: const RouteSettings(name: 'ChatPage'),

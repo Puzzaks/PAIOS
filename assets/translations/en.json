@@ -822,5 +822,11 @@
     "gguf_device_free_ram": "Free RAM",
     "gguf_ram_reserve_title": "RAM Stability Reserve",
     "gguf_ram_reserve_desc": "Keep unused RAM free for Android, keyboard (IME), and smooth UI",
-    "gguf_ram_reserve_low_warning": "Warning: Leaving under 1 GB (or 0 MB) free may cause keyboard crashes, 5 FPS lag, or Android killing background apps."
+    "gguf_ram_reserve_low_warning": "Warning: Leaving under 1 GB (or 0 MB) free may cause keyboard crashes, 5 FPS lag, or Android killing background apps.",
+    "gguf_device_x64_cpu_mode": "x64 CPU Mode",
+    "gguf_device_generic_cpu_mode": "CPU Mode",
+    "gguf_gpu_toggle_desc_desktop": "Offload layers to your Vulkan-compatible GPU for faster inference.",
+    "chat_gguf_no_model_desc": "No local GGUF model is loaded yet. Open Local GGUF settings to load or download a model.",
+    "chat_remote_api_unconfigured_title": "Remote API Not Configured",
+    "chat_remote_api_unconfigured_desc": "No Remote OpenAI API provider or model is selected. Open Settings to configure one."
 }

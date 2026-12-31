@@ -517,9 +517,16 @@ PAIOS_API const char * paios_load_model(
 
     const int hwCores = std::max(2, static_cast<int>(std::thread::hardware_concurrency()));
     const int autoThreads = npuActive ? 1 : std::clamp(hwCores / 2, 2, 6);
+    const bool isRecurrent = llama_model_is_recurrent(g_model);
     const uint32_t nCtxTrain = static_cast<uint32_t>(std::max<int32_t>(0, llama_model_n_ctx_train(g_model)));
     uint32_t requestedCtx = n_ctx > 0 ? static_cast<uint32_t>(n_ctx) : 4096u;
-    if (nCtxTrain > 0 && requestedCtx > nCtxTrain) {
+    if (isRecurrent) {
+        constexpr uint32_t kMaxRecurrentCtx = 65536u;
+        if (requestedCtx > kMaxRecurrentCtx) {
+            LOGW("Requested recurrent n_ctx=%u exceeds safety cap %u; clamping", requestedCtx, kMaxRecurrentCtx);
+            requestedCtx = kMaxRecurrentCtx;
+        }
+    } else if (nCtxTrain > 0 && requestedCtx > nCtxTrain) {
         LOGW("Requested n_ctx=%u exceeds model n_ctx_train=%u; clamping to %u", requestedCtx, nCtxTrain, nCtxTrain);
         requestedCtx = nCtxTrain;
     }
@@ -533,12 +540,12 @@ PAIOS_API const char * paios_load_model(
         cparams.n_ubatch = std::max<uint32_t>(cparams.n_ubatch, 512);
     }
     cparams.n_seq_max = 2;
-    cparams.kv_unified = true;
+    cparams.kv_unified = !isRecurrent;
     cparams.n_threads = n_threads > 0 ? std::min(static_cast<int>(n_threads), hwCores) : autoThreads;
     cparams.n_threads_batch = n_threads_batch > 0 ? std::min(static_cast<int>(n_threads_batch), hwCores) : cparams.n_threads;
     cparams.flash_attn_type = npuActive ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
-    LOGI("Context params: n_ctx=%u (train=%u), n_batch=%u, n_ubatch=%u, n_seq_max=%u, kv_unified=%d, threads=%d/%d (hwCores=%d)",
-         cparams.n_ctx, nCtxTrain, cparams.n_batch, cparams.n_ubatch, cparams.n_seq_max,
+    LOGI("Context params: n_ctx=%u (train=%u, recurrent=%d), n_batch=%u, n_ubatch=%u, n_seq_max=%u, kv_unified=%d, threads=%d/%d (hwCores=%d)",
+         cparams.n_ctx, nCtxTrain, isRecurrent ? 1 : 0, cparams.n_batch, cparams.n_ubatch, cparams.n_seq_max,
          cparams.kv_unified ? 1 : 0, cparams.n_threads, cparams.n_threads_batch, hwCores);
     if (kv_cache_type == 1) {
         cparams.type_k = GGML_TYPE_Q8_0;
@@ -659,12 +666,88 @@ PAIOS_API const char * paios_format_chat(
         };
     }
 
+    char archBuf[128] = {0};
+    llama_model_meta_val_str(g_model, "general.architecture", archBuf, sizeof(archBuf));
+    const std::string arch(archBuf);
+
+    // For RWKV models, always use the sanitized RWKV formatter directly so
+    // un-sanitized \n\n sequences in System/User/Assistant turns never leak
+    // through llama_chat_apply_template and prematurely terminate a turn.
+    if (arch.rfind("rwkv", 0) == 0) {
+        auto sanitizeRwkvContent = [](const std::string & input) -> std::string {
+            std::string normalized;
+            normalized.reserve(input.size());
+            for (size_t idx = 0; idx < input.size(); ++idx) {
+                const char c = input[idx];
+                if (c == '\r') {
+                    if (idx + 1 < input.size() && input[idx + 1] == '\n') {
+                        ++idx;
+                    }
+                    normalized.push_back('\n');
+                } else {
+                    normalized.push_back(c);
+                }
+            }
+
+            std::string collapsed;
+            collapsed.reserve(normalized.size());
+            bool prevNewline = false;
+            for (char c : normalized) {
+                if (c == '\n') {
+                    if (!prevNewline) {
+                        collapsed.push_back('\n');
+                        prevNewline = true;
+                    }
+                } else {
+                    collapsed.push_back(c);
+                    prevNewline = false;
+                }
+            }
+
+            size_t start = 0;
+            while (start < collapsed.size() &&
+                   std::isspace(static_cast<unsigned char>(collapsed[start]))) {
+                ++start;
+            }
+            size_t end = collapsed.size();
+            while (end > start &&
+                   std::isspace(static_cast<unsigned char>(collapsed[end - 1]))) {
+                --end;
+            }
+            return collapsed.substr(start, end - start);
+        };
+
+        std::ostringstream oss;
+        for (int32_t i = 0; i < count; ++i) {
+            const std::string & role = roleList[static_cast<size_t>(i)];
+            const std::string sanitized = sanitizeRwkvContent(contentList[static_cast<size_t>(i)]);
+            if (role == "system") {
+                if (!sanitized.empty()) {
+                    oss << "System: " << sanitized << "\n\n";
+                }
+            } else if (role == "assistant" || role == "model") {
+                if (!sanitized.empty()) {
+                    oss << "Assistant: " << sanitized << "\n\n";
+                } else {
+                    oss << "Assistant:\n\n";
+                }
+            } else {
+                if (!sanitized.empty()) {
+                    oss << "User: " << sanitized << "\n\n";
+                } else {
+                    oss << "User:\n\n";
+                }
+            }
+        }
+        if (addAss) {
+            oss << "Assistant:";
+        }
+        return paios_dup_string(oss.str());
+    }
+
     const char * tmpl = llama_model_chat_template(g_model, nullptr);
     int32_t needed = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), addAss, nullptr, 0);
     if (needed <= 0) {
-        char archBuf[128] = {0};
-        llama_model_meta_val_str(g_model, "general.architecture", archBuf, sizeof(archBuf));
-        const std::string arch(archBuf);
         std::ostringstream oss;
 
         if (arch == "gemma" || arch == "gemma2" || arch == "gemma3" || arch == "gemma4") {
@@ -701,19 +784,6 @@ PAIOS_API const char * paios_format_chat(
             }
             if (addAss) {
                 oss << "<|start_of_header_id|>assistant<|end_of_header_id|>\n\n";
-            }
-        } else if (arch.rfind("rwkv", 0) == 0) {
-            for (int32_t i = 0; i < count; ++i) {
-                if (roleList[static_cast<size_t>(i)] == "system") {
-                    oss << "System: " << contentList[static_cast<size_t>(i)] << "\n\n";
-                } else if (roleList[static_cast<size_t>(i)] == "assistant") {
-                    oss << "Assistant: " << contentList[static_cast<size_t>(i)] << "\n\n";
-                } else {
-                    oss << "User: " << contentList[static_cast<size_t>(i)] << "\n\n";
-                }
-            }
-            if (addAss) {
-                oss << "Assistant:";
             }
         } else {
             // Default ChatML formatting
@@ -771,6 +841,7 @@ PAIOS_API void paios_generate_stream(
     const std::string imagePath = image_path ? image_path : "";
     const bool hasImage = !imagePath.empty();
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
+    const bool isRecurrent = llama_model_is_recurrent(g_model);
     llama_memory_t mem = llama_get_memory(g_ctx);
 
     const int nCtx = static_cast<int>(llama_n_ctx(g_ctx));
@@ -779,7 +850,7 @@ PAIOS_API void paios_generate_stream(
 
     auto clearSeq0 = [&]() {
         g_cached_tokens.clear();
-        if (!llama_memory_seq_rm(mem, 0, -1, -1)) {
+        if (isRecurrent || !llama_memory_seq_rm(mem, 0, -1, -1)) {
             llama_memory_clear(mem, true);
         }
     };
@@ -979,7 +1050,7 @@ PAIOS_API void paios_generate_stream(
             // Slot 1 (internal/title inference): preserve seq_id = 0 unless unified KV pool lacks headroom
             llama_memory_seq_rm(mem, 1, -1, -1);
             const int estTitleGen = (max_tokens > 0) ? std::min(static_cast<int>(max_tokens), 256) : 256;
-            if (canShift &&
+            if (!isRecurrent && canShift &&
                 static_cast<int>(g_cached_tokens.size()) + nPrompt + estTitleGen > nCtx) {
                 LOGW("Unified KV headroom tight for seq 1 (cached=%zu + prompt=%d + gen=%d > nCtx=%d); clearing seq 0",
                      g_cached_tokens.size(), nPrompt, estTitleGen, nCtx);
@@ -994,10 +1065,26 @@ PAIOS_API void paios_generate_stream(
                 ++commonPrefix;
             }
 
-            if (commonPrefix > 0) {
+            if (isRecurrent) {
+                if (commonPrefix > 0 && commonPrefix == static_cast<int>(g_cached_tokens.size())) {
+                    // Pure append on seq 0: preserve recurrent state intact and prefill only new suffix
+                    LOGI("Recurrent prefix cache hit (exact append): reused %d / %d prompt tokens",
+                         commonPrefix, nPrompt);
+                } else {
+                    // Any divergence or cold start: do a clean full memory clear and cold prefill
+                    // from i = 0 so Vulkan/CPU recurrent state is never corrupted.
+                    if (!g_cached_tokens.empty()) {
+                        LOGI("Recurrent prefix diverged (common=%d, cached=%zu); clearing state for clean cold prefill",
+                             commonPrefix, g_cached_tokens.size());
+                    }
+                    llama_memory_clear(mem, true);
+                    g_cached_tokens.clear();
+                    commonPrefix = 0;
+                }
+            } else if (commonPrefix > 0) {
                 if (commonPrefix < static_cast<int>(g_cached_tokens.size())) {
                     if (!llama_memory_seq_rm(mem, 0, commonPrefix, -1)) {
-                        // Recurrent/hybrid architectures (e.g. RWKV) may not support partial seq_rm;
+                        // Hybrid architectures may not support partial seq_rm;
                         // try restoring the system-prompt checkpoint before falling back to a full clear.
                         if (!tryRestoreRecurrentCheckpoint()) {
                             llama_memory_clear(mem, true);
@@ -1009,7 +1096,7 @@ PAIOS_API void paios_generate_stream(
                         LOGI("KV prefix cache hit: reused %d / %d prompt tokens", commonPrefix, nPrompt);
                     }
                 } else {
-                    // Exact prefix append: skip seq_rm so RWKV recurrent state is preserved intact
+                    // Exact prefix append: skip seq_rm
                     LOGI("KV prefix cache hit (exact): reused %d / %d prompt tokens", commonPrefix, nPrompt);
                 }
             } else {
@@ -1024,7 +1111,7 @@ PAIOS_API void paios_generate_stream(
         }
 
         const int checkpointPos =
-            (activeSeq == 0 && !canShift && commonPrefix == 0 && pinnedKeep > 0 && pinnedKeep < nPrompt)
+            (activeSeq == 0 && !isRecurrent && !canShift && commonPrefix == 0 && pinnedKeep > 0 && pinnedKeep < nPrompt)
                 ? pinnedKeep
                 : -1;
 
@@ -1128,7 +1215,33 @@ PAIOS_API void paios_generate_stream(
     const uint32_t effectiveSeed = static_cast<uint32_t>(
         std::chrono::high_resolution_clock::now().time_since_epoch().count()
     );
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.10f, 0.0f, 0.0f));
+    const int32_t penaltyLastN = 256;
+    const float penaltyRepeat = isRecurrent ? 1.15f : 1.10f;
+    const float penaltyFreq = isRecurrent ? 0.30f : 0.05f;
+    const float penaltyPresent = isRecurrent ? 0.30f : 0.05f;
+    llama_sampler_chain_add(
+        smpl,
+        llama_sampler_init_penalties(
+            llama_vocab_n_tokens(vocab),
+            penaltyLastN,
+            penaltyRepeat,
+            penaltyFreq,
+            penaltyPresent
+        )
+    );
+    static const char * dryBreakers[] = {"\n", ":", "\"", "*"};
+    llama_sampler_chain_add(
+        smpl,
+        llama_sampler_init_dry(
+            vocab,
+            isRecurrent ? 0.8f : 0.5f,
+            1.75f,
+            2,
+            256,
+            dryBreakers,
+            4
+        )
+    );
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k > 0 ? top_k : 40));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(effectiveTopP, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_min_p(0.05f, 1));
@@ -1150,7 +1263,10 @@ PAIOS_API void paios_generate_stream(
         "<|eot_id|>",
         "<|endoftext|>",
         "</s>",
-        "\n\nUser:"
+        "\n\nUser:",
+        "\nUser:",
+        "\n\nSystem:",
+        "\n\nAssistant:"
     };
     if (stop_sequences_joined && stop_sequences_joined[0] != '\0') {
         const std::string joined(stop_sequences_joined);

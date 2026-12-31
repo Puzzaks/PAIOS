@@ -822,5 +822,11 @@
     "gguf_device_free_ram": "Freier RAM",
     "gguf_ram_reserve_title": "RAM-Stabilitätsreserve",
     "gguf_ram_reserve_desc": "Ungenutzten RAM für Android, Tastatur (IME) und eine flüssige Oberfläche freihalten",
-    "gguf_ram_reserve_low_warning": "Warnung: Weniger als 1 GB (oder 0 MB) freier RAM kann zu Tastaturabstürzen, 5-FPS-Rucklern oder dem Beenden von Hintergrund-Apps durch Android führen."
+    "gguf_ram_reserve_low_warning": "Warnung: Weniger als 1 GB (oder 0 MB) freier RAM kann zu Tastaturabstürzen, 5-FPS-Rucklern oder dem Beenden von Hintergrund-Apps durch Android führen.",
+    "gguf_device_x64_cpu_mode": "x64-CPU-Modus",
+    "gguf_device_generic_cpu_mode": "CPU-Modus",
+    "gguf_gpu_toggle_desc_desktop": "Layer für schnellere Inferenz auf deine Vulkan-kompatible GPU auslagern.",
+    "chat_gguf_no_model_desc": "Noch kein lokales GGUF-Modell geladen. Öffne die lokalen GGUF-Einstellungen, um ein Modell zu laden oder herunterzuladen.",
+    "chat_remote_api_unconfigured_title": "Remote-API nicht konfiguriert",
+    "chat_remote_api_unconfigured_desc": "Kein Remote-OpenAI-API-Anbieter oder Modell ausgewählt. Öffne die Einstellungen zur Konfiguration."
 }

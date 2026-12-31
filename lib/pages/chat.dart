@@ -73,13 +73,79 @@ class ChatPageState extends State<ChatPage> {
       defaultTargetPlatform == TargetPlatform.macOS ||
       defaultTargetPlatform == TargetPlatform.linux;
 
-  bool _isLlamaBackend(PaiosChatController engine) {
+  String _inferenceBackend(PaiosChatController engine) {
     try {
       final dynamic dyn = engine;
-      return dyn.isLlamaBackend == true;
+      return (dyn.config?.inferenceBackend ?? '').toString().trim().toLowerCase();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  bool _isLlamaBackend(PaiosChatController engine) =>
+      _inferenceBackend(engine) == 'llama_cpp';
+
+  bool _isRemoteApiBackend(PaiosChatController engine) =>
+      _inferenceBackend(engine) == 'remote_api';
+
+  bool _isLlamaActive(PaiosChatController engine) {
+    if (kIsWeb) return false;
+    if (!_isLlamaBackend(engine)) return false;
+    try {
+      final dynamic dyn = engine;
+      final dynamic llama = dyn.llamaService;
+      return llama?.isModelLoaded == true || llama?.isLoadingModel == true;
     } catch (_) {
       return false;
     }
+  }
+
+  bool _isRemoteApiActive(PaiosChatController engine) {
+    if (!_isRemoteApiBackend(engine)) return false;
+    try {
+      final dynamic dyn = engine;
+      final String activeProfileId =
+          (dyn.config?.remoteApiActiveProfileId ?? '').toString().trim();
+      if (activeProfileId.isEmpty) return false;
+      final dynamic rawProfiles = dyn.config?.remoteApiProfiles;
+      if (rawProfiles is! List) return false;
+      Map<dynamic, dynamic>? activeProfile;
+      for (final item in rawProfiles) {
+        if (item is Map &&
+            (item['id'] ?? '').toString().trim() == activeProfileId) {
+          activeProfile = item;
+          break;
+        }
+      }
+      if (activeProfile == null) return false;
+      final String explicitModel =
+          (dyn.config?.remoteApiActiveModelId ?? '').toString().trim();
+      final String defaultModel =
+          (activeProfile['defaultModel'] ?? '').toString().trim();
+      return explicitModel.isNotEmpty || defaultModel.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _isModelReportedUnavailable(PaiosChatController engine) {
+    final statusStr = engine.modelInfo["status"]?.toString().toLowerCase();
+    final availableVal = engine.modelInfo["available"];
+    final statusCodeVal = engine.modelInfo["statusCode"];
+    return engine.modelInfo.isNotEmpty &&
+        (statusStr == "unavailable" ||
+            availableVal == false ||
+            availableVal?.toString().toLowerCase() == "false" ||
+            statusCodeVal == 0 ||
+            statusCodeVal?.toString() == "0");
+  }
+
+  bool _isBackendUnavailable(PaiosChatController engine) {
+    if (engine.isDemoMode) return false;
+    if (_isLlamaActive(engine) || _isRemoteApiActive(engine)) return false;
+    if (_isLlamaBackend(engine)) return true;
+    if (_isRemoteApiBackend(engine)) return true;
+    return !engine.isAiCoreAvailable || _isModelReportedUnavailable(engine);
   }
 
   bool _supportsImageAttachment(PaiosChatController engine) {
@@ -101,8 +167,7 @@ class ChatPageState extends State<ChatPage> {
         onImage: (PickedWebImage image) {
           if (!mounted) return;
           final engine = readChatController(context);
-          final bool unavailable =
-              !engine.isAiCoreAvailable && !engine.isDemoMode;
+          final bool unavailable = _isBackendUnavailable(engine);
           if (unavailable ||
               engine.isLoading ||
               engine.isContinuing ||
@@ -154,7 +219,7 @@ class ChatPageState extends State<ChatPage> {
     }
     final engine = readChatController(context);
     final bool busy = engine.isLoading || engine.isContinuing;
-    final bool unavailable = !engine.isAiCoreAvailable && !engine.isDemoMode;
+    final bool unavailable = _isBackendUnavailable(engine);
     if (busy || unavailable) {
       return KeyEventResult.handled;
     }
@@ -179,9 +244,9 @@ class ChatPageState extends State<ChatPage> {
     PaiosChatController engine,
   ) {
     if (!engine.isLoading) return null;
+    if (!_isLlamaBackend(engine)) return null;
     try {
       final dynamic dyn = engine;
-      if (dyn.isLlamaBackend != true) return null;
       final dynamic llama = dyn.llamaService;
       final int total = (llama?.prefillTotal as int?) ?? 0;
       if (total <= 0) return null;
@@ -313,31 +378,16 @@ class ChatPageState extends State<ChatPage> {
         _syncScrollWithKeyboard(engine, MediaQuery.viewInsetsOf(context).bottom);
         final scheme = Theme.of(context).colorScheme;
         final textTheme = Theme.of(context).textTheme;
-        final statusStr = engine.modelInfo["status"]?.toString().toLowerCase();
-        final availableVal = engine.modelInfo["available"];
-        final statusCodeVal = engine.modelInfo["statusCode"];
-        final bool modelReportedUnavailable = engine.modelInfo.isNotEmpty &&
-            (statusStr == "unavailable" ||
-                availableVal == false ||
-                availableVal?.toString().toLowerCase() == "false" ||
-                statusCodeVal == 0 ||
-                statusCodeVal?.toString() == "0");
         final bool isLlamaBackend = _isLlamaBackend(engine);
+        final bool isRemoteApiBackend = _isRemoteApiBackend(engine);
         final bool supportsImageAttachment = _supportsImageAttachment(engine);
-        final bool isLlamaActive = () {
-          if (kIsWeb) return false;
-          try {
-            final dynamic dyn = engine;
-            if (isLlamaBackend) {
-              final dynamic llama = dyn.llamaService;
-              return llama.isModelLoaded == true ||
-                  llama.isLoadingModel == true;
-            }
-          } catch (_) {}
-          return false;
-        }();
-        final bool aiCoreUnavailable = !engine.isAiCoreAvailable ||
-            (!isLlamaActive && modelReportedUnavailable);
+        final bool isLlamaActive = _isLlamaActive(engine);
+        final bool isRemoteApiActive = _isRemoteApiActive(engine);
+        final bool isLlamaUnloaded =
+            !engine.isDemoMode && isLlamaBackend && !isLlamaActive;
+        final bool isRemoteApiUnconfigured =
+            !engine.isDemoMode && isRemoteApiBackend && !isRemoteApiActive;
+        final bool aiCoreUnavailable = _isBackendUnavailable(engine);
         final bool showStatusBanner = aiCoreUnavailable || engine.isError;
         final String currentChatTitle = () {
           final raw = engine.chats[engine.currentChat]?["name"]?.toString();
@@ -983,11 +1033,16 @@ class ChatPageState extends State<ChatPage> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Icon(
-                                                aiCoreUnavailable
-                                                    ? Icons
-                                                        .phonelink_erase_rounded
-                                                    : Icons
-                                                        .error_outline_rounded,
+                                                isLlamaUnloaded
+                                                    ? Icons.memory_rounded
+                                                    : isRemoteApiUnconfigured
+                                                        ? Icons
+                                                            .cloud_off_rounded
+                                                        : aiCoreUnavailable
+                                                            ? Icons
+                                                                .phonelink_erase_rounded
+                                                            : Icons
+                                                                .error_outline_rounded,
                                                 color: scheme.onErrorContainer,
                                                 size: 22,
                                               ),
@@ -998,11 +1053,17 @@ class ChatPageState extends State<ChatPage> {
                                                       CrossAxisAlignment.start,
                                                   children: [
                                                     Text(
-                                                      aiCoreUnavailable
+                                                      isLlamaUnloaded
                                                           ? engine.dict.value(
-                                                              "chat_aicore_unavailable_title")
-                                                          : engine.dict.value(
-                                                              "chat_error_title"),
+                                                              "gguf_no_model_loaded")
+                                                          : isRemoteApiUnconfigured
+                                                              ? engine.dict.value(
+                                                                  "chat_remote_api_unconfigured_title")
+                                                              : aiCoreUnavailable
+                                                                  ? engine.dict.value(
+                                                                      "chat_aicore_unavailable_title")
+                                                                  : engine.dict.value(
+                                                                      "chat_error_title"),
                                                       style: textTheme
                                                           .titleSmall
                                                           ?.copyWith(
@@ -1014,14 +1075,21 @@ class ChatPageState extends State<ChatPage> {
                                                     ),
                                                     const SizedBox(height: 2),
                                                     Text(
-                                                      aiCoreUnavailable
+                                                      isLlamaUnloaded
                                                           ? engine.dict.value(
-                                                              "chat_aicore_unavailable_desc")
-                                                          : (engine.status
-                                                                  .isNotEmpty
-                                                              ? engine.status
-                                                              : engine.dict.value(
-                                                                  "chat_aicore_unavailable_desc")),
+                                                              "chat_gguf_no_model_desc")
+                                                          : isRemoteApiUnconfigured
+                                                              ? engine.dict.value(
+                                                                  "chat_remote_api_unconfigured_desc")
+                                                              : aiCoreUnavailable
+                                                                  ? engine.dict.value(
+                                                                      "chat_aicore_unavailable_desc")
+                                                                  : (engine.status
+                                                                          .isNotEmpty
+                                                                      ? engine
+                                                                          .status
+                                                                      : engine.dict.value(
+                                                                          "chat_aicore_unavailable_desc")),
                                                       style: textTheme
                                                           .bodySmall
                                                           ?.copyWith(
@@ -1154,6 +1222,39 @@ class ChatPageState extends State<ChatPage> {
                                                     );
                                                   },
                                                 ),
+                                              if (isLlamaUnloaded &&
+                                                  supportsNativeSettingsPages)
+                                                FilledButton.tonalIcon(
+                                                  key: const ValueKey<String>(
+                                                    'chat_open_gguf_settings_btn',
+                                                  ),
+                                                  style: FilledButton.styleFrom(
+                                                    backgroundColor:
+                                                        scheme.primaryContainer,
+                                                    foregroundColor: scheme
+                                                        .onPrimaryContainer,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                  icon: const Icon(
+                                                    Icons.memory_rounded,
+                                                    size: 18,
+                                                  ),
+                                                  label: Text(
+                                                    engine.dict.value(
+                                                      "settings_model_llama_title",
+                                                    ),
+                                                  ),
+                                                  onPressed: () {
+                                                    HapticFeedback.lightImpact();
+                                                    openLlamaModelSettingsPage(
+                                                      context,
+                                                    );
+                                                  },
+                                                ),
                                               if (aiCoreUnavailable &&
                                                   !engine.isDemoMode)
                                                 FilledButton.tonalIcon(
@@ -1183,32 +1284,34 @@ class ChatPageState extends State<ChatPage> {
                                                     engine.setDemoMode(true);
                                                   },
                                                 ),
-                                              TextButton.icon(
-                                                style: TextButton.styleFrom(
-                                                  foregroundColor:
-                                                      scheme.onErrorContainer,
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  tapTargetSize:
-                                                      MaterialTapTargetSize
-                                                          .shrinkWrap,
-                                                ),
-                                                icon: const Icon(
-                                                  Icons.refresh_rounded,
-                                                  size: 18,
-                                                ),
-                                                label: Text(
-                                                  engine.dict.value(
-                                                    "btn_recheck_status",
+                                              if (!isLlamaUnloaded &&
+                                                  !isRemoteApiUnconfigured)
+                                                TextButton.icon(
+                                                  style: TextButton.styleFrom(
+                                                    foregroundColor:
+                                                        scheme.onErrorContainer,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
                                                   ),
+                                                  icon: const Icon(
+                                                    Icons.refresh_rounded,
+                                                    size: 18,
+                                                  ),
+                                                  label: Text(
+                                                    engine.dict.value(
+                                                      "btn_recheck_status",
+                                                    ),
+                                                  ),
+                                                  onPressed: () {
+                                                    HapticFeedback.lightImpact();
+                                                    engine.modelDownloadLog
+                                                        .clear();
+                                                    engine.checkEngine();
+                                                  },
                                                 ),
-                                                onPressed: () {
-                                                  HapticFeedback.lightImpact();
-                                                  engine.modelDownloadLog
-                                                      .clear();
-                                                  engine.checkEngine();
-                                                },
-                                              ),
                                               if (supportsNativeSettingsPages) ...[
                                                 TextButton.icon(
                                                   style: TextButton.styleFrom(
@@ -1423,10 +1526,16 @@ class ChatPageState extends State<ChatPage> {
                                     borderRadius:
                                         BorderRadius.all(Radius.circular(20)),
                                   ),
-                                  hintText: aiCoreUnavailable
-                                      ? engine.dict.value(
-                                          "chat_composer_unavailable_hint")
-                                      : engine.dict.value("prompt"),
+                                  hintText: isLlamaUnloaded
+                                      ? engine.dict
+                                          .value("gguf_no_model_loaded")
+                                      : isRemoteApiUnconfigured
+                                          ? engine.dict.value(
+                                              "chat_remote_api_unconfigured_title")
+                                          : aiCoreUnavailable
+                                              ? engine.dict.value(
+                                                  "chat_composer_unavailable_hint")
+                                              : engine.dict.value("prompt"),
                                   alignLabelWithHint: true,
                                   helper: ValueListenableBuilder<int>(
                                     valueListenable: engine.streamTick,

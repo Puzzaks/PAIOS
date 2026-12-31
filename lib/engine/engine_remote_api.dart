@@ -80,7 +80,7 @@ extension AIEngineRemoteApi on AIEngine {
       config.remoteApiActiveModelId = '';
       if (isRemoteApiBackend) {
         remoteApiService.cancelGeneration();
-        config.inferenceBackend = 'aicore';
+        config.inferenceBackend = AppConfig.defaultInferenceBackend;
       }
     }
     await config.saveRemoteApiConfig();
@@ -129,6 +129,9 @@ extension AIEngineRemoteApi on AIEngine {
     }
 
     await _exitDemoModeForLocalGguf();
+    if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
+      modelInfo = {};
+    }
     _isInitialAiCoreProbing = false;
     config.inferenceBackend = AppConfig.backendRemoteApi;
     config.remoteApiActiveProfileId = trimmedProfileId;

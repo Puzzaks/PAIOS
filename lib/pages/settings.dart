@@ -52,11 +52,62 @@ class SettingsPage extends StatefulWidget {
   SettingsPageState createState() => SettingsPageState();
 }
 
+class _SettingsDetailNavObserver extends NavigatorObserver {
+  final VoidCallback onStackChanged;
+
+  _SettingsDetailNavObserver({required this.onStackChanged});
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    onStackChanged();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPop(route, previousRoute);
+    onStackChanged();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didRemove(route, previousRoute);
+    onStackChanged();
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    onStackChanged();
+  }
+}
+
 class SettingsPageState extends State<SettingsPage> {
   bool _isDefaultAssistant = false;
   bool _hasRequestedReview = false;
   bool _isSyncingOnline = false;
   SettingsSection? _selectedSection;
+  GlobalKey<NavigatorState> _detailNavKey = GlobalKey<NavigatorState>();
+  bool _detailCanPop = false;
+  late _SettingsDetailNavObserver _detailNavObserver =
+      _SettingsDetailNavObserver(onStackChanged: _syncDetailCanPop);
+
+  void _syncDetailCanPop() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final bool canPop = _detailNavKey.currentState?.canPop() ?? false;
+      if (_detailCanPop != canPop) {
+        setState(() => _detailCanPop = canPop);
+      }
+    });
+  }
+
+  void _resetDetailNavigator() {
+    _detailNavKey = GlobalKey<NavigatorState>();
+    _detailNavObserver =
+        _SettingsDetailNavObserver(onStackChanged: _syncDetailCanPop);
+    _detailCanPop = false;
+  }
 
   bool get _isAndroid {
     if (kIsWeb) return false;
@@ -84,6 +135,19 @@ class SettingsPageState extends State<SettingsPage> {
   String _modelSubtitle(AIEngine engine) {
     if (engine.isDemoMode) {
       return 'Demo Mode • Simulated Nano v4';
+    }
+    if (engine.isRemoteApiBackend) {
+      final profile = engine.activeRemoteApiProfile;
+      final modelName = engine.activeRemoteApiModelName;
+      if (profile != null &&
+          profile.name.isNotEmpty &&
+          profile.name != modelName) {
+        return "$modelName • ${profile.name}";
+      }
+      if (modelName == 'Remote API') {
+        return 'Remote API';
+      }
+      return "$modelName • Remote API";
     }
     if (engine.isLlamaBackend) {
       return "${engine.activeModelName} • ${engine.dict.value('gguf_backend_llama')}";
@@ -225,7 +289,10 @@ class SettingsPageState extends State<SettingsPage> {
         _selectedSection ?? SettingsSection.model;
 
     void selectSection(SettingsSection section) {
-      setState(() => _selectedSection = section);
+      setState(() {
+        _selectedSection = section;
+        _resetDetailNavigator();
+      });
       openDetail();
     }
 
@@ -397,25 +464,26 @@ class SettingsPageState extends State<SettingsPage> {
                         );
                       },
                     ),
-                    CardContents.turn(
-                      title: engine.dict.value("auto_archive_assistant"),
-                      subtitle:
-                          engine.dict.value("auto_archive_assistant_desc"),
-                      action: () {
-                        setState(() {
-                          engine.autoArchiveAssistantChats =
-                              !engine.autoArchiveAssistantChats;
-                        });
-                        engine.saveSettings();
-                      },
-                      switcher: (value) {
-                        setState(() {
-                          engine.autoArchiveAssistantChats = value;
-                        });
-                        engine.saveSettings();
-                      },
-                      value: engine.autoArchiveAssistantChats,
-                    ),
+                    if (!kIsWeb && Platform.isAndroid)
+                      CardContents.turn(
+                        title: engine.dict.value("auto_archive_assistant"),
+                        subtitle:
+                            engine.dict.value("auto_archive_assistant_desc"),
+                        action: () {
+                          setState(() {
+                            engine.autoArchiveAssistantChats =
+                                !engine.autoArchiveAssistantChats;
+                          });
+                          engine.saveSettings();
+                        },
+                        switcher: (value) {
+                          setState(() {
+                            engine.autoArchiveAssistantChats = value;
+                          });
+                          engine.saveSettings();
+                        },
+                        value: engine.autoArchiveAssistantChats,
+                      ),
                     CardContents.turn(
                       title: engine.dict.value('settings_motion_blur_title'),
                       subtitle: engine.dict.value('settings_motion_blur_desc'),
@@ -659,49 +727,86 @@ class SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Widget _buildNestedDetailNavigator(SettingsSection section) {
+    return KeyedSubtree(
+      key: ValueKey<String>('settings_detail_nav_${section.name}'),
+      child: Navigator(
+        key: _detailNavKey,
+        observers: [_detailNavObserver],
+        onGenerateInitialRoutes:
+            (NavigatorState navigator, String initialRoute) {
+          return [
+            MaterialPageRoute<void>(
+              settings: RouteSettings(name: 'settings_detail_${section.name}'),
+              builder: (BuildContext _) => _buildDetailSection(
+                section,
+                embedded: true,
+              ),
+            ),
+          ];
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<AIEngine>(
       builder: (context, engine, child) {
         final SettingsSection effectiveSection =
             _selectedSection ?? SettingsSection.model;
+        final bool canPopNested =
+            _detailCanPop && (_detailNavKey.currentState?.canPop() ?? false);
 
-        return Material(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          child: M3xAdaptiveMasterDetail(
-            hasSelection: _selectedSection != null,
-            detailKey: effectiveSection,
-            onDetailClosed: () {
-              if (mounted) {
-                setState(() => _selectedSection = null);
-              }
-            },
-            masterBuilder: (context, isSplit, openDetail) => _buildMasterPane(
-              context,
-              engine,
-              isSplit: isSplit,
-              openDetail: openDetail,
-            ),
-            detailBuilder: (context, isSplit, closeDetail) =>
-                KeyedSubtree(
-              key: ValueKey<String>('settings_detail_${effectiveSection.name}'),
-              child: _buildDetailSection(
-                effectiveSection,
-                embedded: isSplit,
-                onBack: isSplit
-                    ? null
-                    : () {
-                        setState(() => _selectedSection = null);
-                        closeDetail();
-                      },
+        return PopScope(
+          canPop: !canPopNested,
+          onPopInvokedWithResult: (bool didPop, Object? result) {
+            if (!didPop && (_detailNavKey.currentState?.canPop() ?? false)) {
+              _detailNavKey.currentState?.maybePop();
+            }
+          },
+          child: Material(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            child: M3xAdaptiveMasterDetail(
+              hasSelection: _selectedSection != null,
+              detailKey: effectiveSection,
+              onDetailClosed: () {
+                if (mounted) {
+                  setState(() {
+                    _selectedSection = null;
+                    _resetDetailNavigator();
+                  });
+                }
+              },
+              masterBuilder: (context, isSplit, openDetail) => _buildMasterPane(
+                context,
+                engine,
+                isSplit: isSplit,
+                openDetail: openDetail,
               ),
-            ),
-            emptyDetailBuilder: (context) => KeyedSubtree(
-              key: const ValueKey<String>('settings_detail_default_model'),
-              child: _buildDetailSection(
-                SettingsSection.model,
-                embedded: true,
-              ),
+              detailBuilder: (context, isSplit, closeDetail) {
+                if (isSplit) {
+                  return _buildNestedDetailNavigator(effectiveSection);
+                }
+                return KeyedSubtree(
+                  key: ValueKey<String>(
+                    'settings_detail_${effectiveSection.name}',
+                  ),
+                  child: _buildDetailSection(
+                    effectiveSection,
+                    embedded: false,
+                    onBack: () {
+                      setState(() {
+                        _selectedSection = null;
+                        _resetDetailNavigator();
+                      });
+                      closeDetail();
+                    },
+                  ),
+                );
+              },
+              emptyDetailBuilder: (context) =>
+                  _buildNestedDetailNavigator(SettingsSection.model),
             ),
           ),
         );

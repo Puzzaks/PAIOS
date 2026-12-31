@@ -822,5 +822,11 @@
     "gguf_device_free_ram": "Boş RAM",
     "gguf_ram_reserve_title": "RAM Kararlılık Rezervi",
     "gguf_ram_reserve_desc": "Android, klavye (IME) ve akıcı arayüz için kullanılmayan RAM'i boş bırakın",
-    "gguf_ram_reserve_low_warning": "Uyarı: 1 GB'ın altında (veya 0 MB) boş RAM bırakmak klavye çökmelerine, 5 FPS kasmaya veya Android'in arka plan uygulamalarını kapatmasına neden olabilir."
+    "gguf_ram_reserve_low_warning": "Uyarı: 1 GB'ın altında (veya 0 MB) boş RAM bırakmak klavye çökmelerine, 5 FPS kasmaya veya Android'in arka plan uygulamalarını kapatmasına neden olabilir.",
+    "gguf_device_x64_cpu_mode": "x64 CPU Modu",
+    "gguf_device_generic_cpu_mode": "CPU Modu",
+    "gguf_gpu_toggle_desc_desktop": "Daha hızlı çıkarım için katmanları Vulkan uyumlu GPU'nuza aktarın.",
+    "chat_gguf_no_model_desc": "Henüz yerel bir GGUF modeli yüklenmedi. Bir model yüklemek veya indirmek için Yerel GGUF ayarlarını açın.",
+    "chat_remote_api_unconfigured_title": "Uzak API Yapılandırılmadı",
+    "chat_remote_api_unconfigured_desc": "Hiçbir Uzak OpenAI API sağlayıcısı veya modeli seçilmedi. Yapılandırmak için Ayarlar'ı açın."
 }

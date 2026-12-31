@@ -822,5 +822,11 @@
     "gguf_device_free_ram": "可用内存",
     "gguf_ram_reserve_title": "内存稳定性保留区",
     "gguf_ram_reserve_desc": "保留未使用的内存供 Android、键盘（IME）与流畅界面使用",
-    "gguf_ram_reserve_low_warning": "警告：保留低于 1 GB（或 0 MB）可用内存可能导致键盘崩溃、5 FPS 卡顿，或 Android 强制关闭后台应用。"
+    "gguf_ram_reserve_low_warning": "警告：保留低于 1 GB（或 0 MB）可用内存可能导致键盘崩溃、5 FPS 卡顿，或 Android 强制关闭后台应用。",
+    "gguf_device_x64_cpu_mode": "x64 CPU 模式",
+    "gguf_device_generic_cpu_mode": "CPU 模式",
+    "gguf_gpu_toggle_desc_desktop": "将模型层卸载至支持 Vulkan 的 GPU 以加快推理速度。",
+    "chat_gguf_no_model_desc": "尚未加载本地 GGUF 模型。请打开本地 GGUF 设置以加载或下载模型。",
+    "chat_remote_api_unconfigured_title": "未配置远程 API",
+    "chat_remote_api_unconfigured_desc": "尚未选择远程 OpenAI API 提供商或模型。请打开设置进行配置。"
 }

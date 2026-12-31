@@ -785,7 +785,7 @@ void _llamaWorkerEntry(SendPort mainSendPort) {
           final prompt = (args['prompt'] ?? '').toString();
           final maxTokens = (args['maxTokens'] as int?) ?? 1024;
           final temperature = (args['temperature'] as num?)?.toDouble() ?? 0.7;
-          final topP = (args['topP'] as num?)?.toDouble() ?? 0.95;
+          final topP = (args['topP'] as num?)?.toDouble() ?? 0.90;
           final topK = (args['topK'] as int?) ?? 40;
           final stopJoined = (args['stopSequencesJoined'] ?? '').toString();
           final nKeep = (args['nKeep'] as int?) ?? 0;
@@ -1264,7 +1264,7 @@ class LlamaFfiBridge {
     required String prompt,
     int maxTokens = 1024,
     double temperature = 0.7,
-    double topP = 0.95,
+    double topP = 0.90,
     int topK = 40,
     String stopSequencesJoined = '',
     int nKeep = 0,

@@ -7,7 +7,14 @@ import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:url_launcher/url_launcher.dart';
 
 class NewsPage extends StatefulWidget {
-  const NewsPage({super.key});
+  final bool embedded;
+  final VoidCallback? onClose;
+
+  const NewsPage({
+    super.key,
+    this.embedded = false,
+    this.onClose,
+  });
 
   @override
   State<NewsPage> createState() => _NewsPageState();
@@ -284,9 +291,27 @@ class _NewsPageState extends State<NewsPage> {
         final unreadCount = _repo.unreadCount;
 
         return Scaffold(
+          key: widget.embedded
+              ? const ValueKey<String>('embedded_news_scaffold')
+              : null,
+          backgroundColor: widget.embedded ? Colors.transparent : null,
           appBar: AppBar(
             scrolledUnderElevation: 0,
             surfaceTintColor: Colors.transparent,
+            backgroundColor: widget.embedded ? Colors.transparent : null,
+            automaticallyImplyLeading: !widget.embedded,
+            leading: widget.embedded && widget.onClose != null
+                ? Padding(
+                    padding: const EdgeInsets.only(left: 5),
+                    child: IconButton(
+                      key: const ValueKey<String>('news_close_btn'),
+                      tooltip:
+                          MaterialLocalizations.of(context).closeButtonTooltip,
+                      onPressed: widget.onClose,
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  )
+                : null,
             title: const Text('News & Updates'),
             actions: [
               if (unreadCount > 0)

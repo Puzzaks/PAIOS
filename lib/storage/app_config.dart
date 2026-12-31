@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
+import 'package:geminilocal/services/demo_ai_service.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,7 +44,17 @@ class AppConfig {
   bool _verboseDebugLogging = false;
   bool _motionBlurEnabled = true;
   double _motionBlurIntensity = 1.0;
-  String inferenceBackend = 'aicore';
+  static String get defaultInferenceBackend {
+    if (kIsWeb) return backendRemoteApi;
+    if (isFlutterTestHost) return 'aicore';
+    try {
+      if (Platform.isAndroid) return 'aicore';
+      if (Platform.isWindows) return 'llama_cpp';
+    } catch (_) {}
+    return backendRemoteApi;
+  }
+
+  String inferenceBackend = defaultInferenceBackend;
   String llamaModelPath = '';
   bool llamaUseNpu = true;
   bool llamaUseGpu = false;
@@ -143,7 +155,10 @@ class AppConfig {
     if (normalized == backendRemoteApi) {
       return backendRemoteApi;
     }
-    return 'aicore';
+    if (normalized == 'aicore') {
+      return 'aicore';
+    }
+    return defaultInferenceBackend;
   }
 
   static String normalizeLlamaKvCacheType(dynamic value) {
@@ -402,7 +417,8 @@ class AppConfig {
     _motionBlurIntensity =
         parsedMotionBlurIntensity.clamp(0.25, 2.0).toDouble();
     inferenceBackend = normalizeInferenceBackend(
-      box?.get("inferenceBackend", defaultValue: "aicore") ?? "aicore",
+      box?.get("inferenceBackend", defaultValue: defaultInferenceBackend) ??
+          defaultInferenceBackend,
     );
     llamaModelPath =
         (box?.get("llamaModelPath", defaultValue: "") ?? "").toString();

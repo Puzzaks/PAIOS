@@ -317,7 +317,8 @@ class AIEngine extends md.ChangeNotifier
   Future<void> reconnectRemote() async {}
 
   PaiosLocalAiServer get localAiServer => _localAiServer;
-  bool get isAiCoreAvailable => isRemoteApiReady || !isAiCoreKnownUnavailable;
+  bool get isAiCoreAvailable =>
+      (isRemoteApiBackend && isRemoteApiReady) || !isAiCoreKnownUnavailable;
   bool get isModelReady =>
       isDemoMode ||
       (isRemoteApiBackend && isRemoteApiReady) ||
@@ -1193,6 +1194,9 @@ class AIEngine extends md.ChangeNotifier
         );
         if (loaded && !_disposed) {
           await _exitDemoModeForLocalGguf();
+          if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
+            modelInfo = {};
+          }
           _isInitialAiCoreProbing = false;
           isAvailable = true;
           isInitialized = true;

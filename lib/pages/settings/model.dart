@@ -57,6 +57,22 @@ class ModelSettingsState extends State<ModelSettings> {
     }
   }
 
+  String _cpuModeLabel(AIEngine engine, LlamaDeviceInfo? info) {
+    final String abi = (info?.abi ?? '').trim().toLowerCase();
+    if (abi.contains('x86_64') ||
+        abi.contains('amd64') ||
+        abi == 'x64' ||
+        (abi.isEmpty && _isWindows)) {
+      return engine.dict.value("gguf_device_x64_cpu_mode");
+    }
+    if (abi.contains('arm64') ||
+        abi.contains('aarch64') ||
+        (abi.isEmpty && _isAndroid)) {
+      return engine.dict.value("gguf_device_cpu_mode");
+    }
+    return engine.dict.value("gguf_device_generic_cpu_mode");
+  }
+
   Widget _buildActiveModelCard(BuildContext context, AIEngine engine) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -97,7 +113,7 @@ class ModelSettingsState extends State<ModelSettings> {
         badgeFg = colorScheme.onSecondaryContainer;
         badgeIcon = Icons.bolt_rounded;
       } else {
-        badgeLabel = engine.dict.value("gguf_device_cpu_mode");
+        badgeLabel = _cpuModeLabel(engine, info);
         badgeBg = colorScheme.surfaceContainerHighest;
         badgeFg = colorScheme.onSurfaceVariant;
         badgeIcon = Icons.developer_board_rounded;
@@ -262,25 +278,26 @@ class ModelSettingsState extends State<ModelSettings> {
               context: context,
             ),
             cards.cardGroup([
-              CardContents.tapIcon(
-                title: engine.dict.value("settings_model_aicore_title"),
-                subtitle: engine.dict.value("settings_model_aicore_desc"),
-                icon: Icons.auto_awesome_rounded,
-                colorBG: colorScheme.primaryContainer,
-                color: colorScheme.onPrimaryContainer,
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: colorScheme.onSurfaceVariant,
+              if (_isAndroid)
+                CardContents.tapIcon(
+                  title: engine.dict.value("settings_model_aicore_title"),
+                  subtitle: engine.dict.value("settings_model_aicore_desc"),
+                  icon: Icons.auto_awesome_rounded,
+                  colorBG: colorScheme.primaryContainer,
+                  color: colorScheme.onPrimaryContainer,
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  action: () {
+                    HapticFeedback.lightImpact();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const AiCoreModelSettingsPage(),
+                      ),
+                    );
+                  },
                 ),
-                action: () {
-                  HapticFeedback.lightImpact();
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const AiCoreModelSettingsPage(),
-                    ),
-                  );
-                },
-              ),
               if (_isAndroid || _isWindows)
                 CardContents.tapIcon(
                   title: engine.dict.value("settings_model_llama_title"),
@@ -322,8 +339,9 @@ class ModelSettingsState extends State<ModelSettings> {
                   );
                 },
               ),
-              if (engine.llamaService.localModels.isNotEmpty ||
-                  engine.llamaService.isModelLoaded)
+              if (_isAndroid &&
+                  (engine.llamaService.localModels.isNotEmpty ||
+                      engine.llamaService.isModelLoaded))
                 CardContents.turn(
                   title: 'Background GGUF Fallback (Hybrid)',
                   subtitle:
