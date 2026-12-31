@@ -1,4 +1,4 @@
-## Update 1.12.0 ([1.12.0] - 2026-12-31) — In Development
+## Update 1.11.101 ([1.11.101] - 2026-12-31) — Hotfix (Memory Safety, NPU Stability & Architecture)
 #### Reliability, Memory Safety & Diagnostics
 - **RAM Stability Reserve, Critical Memory Alerts & NPU Memory Telemetry (`#159`)**:
   - Added a configurable **RAM Stability Reserve** slider (`0 MB – 4.0 GB`, default `1.5 GB`) in **Local GGUF** settings wired into `evaluateRamFit()` & pre-load checks (factoring in `~1.8×` Tensor G6 NPU DMA-BUF overhead), with an explicit IME/LMKD crash warning whenever set below `1 GB` or to `0 MB`.
