@@ -142,7 +142,7 @@ jobs:
           ls -lh native_work/out_arm64/libpaios_llama.so
 
       - name: Upload libpaios_llama.so artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libpaios_llama-arm64-v8a
           path: native_work/out_arm64/libpaios_llama.so
