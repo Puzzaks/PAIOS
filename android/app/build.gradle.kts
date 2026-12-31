@@ -49,7 +49,7 @@ dependencies {
     implementation("com.google.mlkit:genai-prompt:1.0.0")
     implementation("com.google.android.gms:play-services-tasks:18.4.1")
     if (enableFirebasePlugins) {
-        implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
+        implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
         implementation("com.google.firebase:firebase-crashlytics")
         implementation("com.google.firebase:firebase-analytics")
     }
