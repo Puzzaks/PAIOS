@@ -34,25 +34,63 @@ class ChatsPageState extends State<ChatsPage> {
     return engine.modelInfo.isEmpty || engine.modelInfo["isDemoMode"] == true;
   }
 
+  String _dictValueOrFallback(
+    PaiosChatController engine,
+    String key,
+    String fallback,
+  ) {
+    final val = engine.dict.value(key).trim();
+    if (val.isEmpty ||
+        val == 'Loading...' ||
+        val == key ||
+        val.startsWith('!!!')) {
+      return fallback;
+    }
+    return val;
+  }
+
   String _modelVersionChipLabel(PaiosChatController engine) {
     if (_isDemoBadgeActive(engine)) {
       return 'Demo • Nano Sim';
     }
-    try {
-      final dynamic dynEngine = engine;
-      if (dynEngine.isLlamaBackend == true) {
-        if (dynEngine.llamaService?.isLoadingModel == true) {
-          return engine.dict.value("gguf_loading");
+    if (engine is RemotePaiosController) {
+      if (engine.inferenceBackend == 'llama_cpp') {
+        final String? remoteLlamaName = engine.llamaModelName?.trim();
+        if (remoteLlamaName != null && remoteLlamaName.isNotEmpty) {
+          return remoteLlamaName;
         }
-        final String? loadedName =
-            dynEngine.llamaService?.loadedModelName as String?;
-        if (loadedName != null && loadedName.trim().isNotEmpty) {
-          return loadedName.trim();
-        }
-        return engine.dict.value("gguf_no_model_loaded");
+        return _dictValueOrFallback(
+          engine,
+          'gguf_no_model_loaded',
+          'Local GGUF',
+        );
       }
-    } catch (_) {
-      // Remote/web controllers do not expose local llama.cpp backend getters.
+    } else {
+      try {
+        final dynamic dynEngine = engine;
+        final dynamic llamaService = dynEngine.llamaService;
+        if (llamaService?.isLoadingModel == true) {
+          return _dictValueOrFallback(engine, 'gguf_loading', 'Loading…');
+        }
+        // NOTE: `isLlamaBackend` is an extension getter on AIEngine and cannot
+        // be invoked on `dynamic` (throws NoSuchMethodError). Read the real
+        // instance field `config.inferenceBackend` instead.
+        final bool isLlamaBackend =
+            dynEngine.config?.inferenceBackend == 'llama_cpp';
+        if (isLlamaBackend) {
+          final String? loadedName = llamaService?.loadedModelName as String?;
+          if (loadedName != null && loadedName.trim().isNotEmpty) {
+            return loadedName.trim();
+          }
+          return _dictValueOrFallback(
+            engine,
+            'gguf_no_model_loaded',
+            'Local GGUF',
+          );
+        }
+      } catch (_) {
+        // Non-native controllers do not expose local llamaService/config fields.
+      }
     }
     final version = engine.modelInfo["version"]?.toString().trim();
     if (version != null && version.isNotEmpty && version != "null") {

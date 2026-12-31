@@ -95,12 +95,24 @@ int _compareVariants(PaiosModelVariant a, PaiosModelVariant b) {
   return prefA.compareTo(prefB);
 }
 
-bool _hasVariantDistinction(String internalName) {
-  return internalName.contains('fast') || internalName.contains('full');
-}
-
-bool _isNanoV4InternalName(String internalName) {
-  return _nanoV4Regex.hasMatch(internalName);
+int _variantReadinessRank(
+  PaiosModelVariant variant, {
+  bool isActivelyDownloading = false,
+}) {
+  if (variant.available ||
+      variant.status == 'available' ||
+      variant.statusCode == 3) {
+    return 3;
+  }
+  if (isActivelyDownloading ||
+      variant.isDownloading ||
+      variant.statusCode == 2) {
+    return 2;
+  }
+  if (variant.isDownloadable || variant.statusCode == 1) {
+    return 1;
+  }
+  return 0;
 }
 
 
@@ -535,10 +547,28 @@ extension AIEngineModels on AIEngine {
   List<PaiosModelVariant> get modelVariants {
     final rawVariants = modelInfo['modelVariants'];
     if (rawVariants is List && rawVariants.isNotEmpty) {
-      final parsed = rawVariants
-          .whereType<Map>()
-          .map((m) => PaiosModelVariant.fromMap(m))
-          .toList();
+      final byKey = <String, PaiosModelVariant>{};
+      for (final item in rawVariants.whereType<Map>()) {
+        final variant = PaiosModelVariant.fromMap(item);
+        final key = '${variant.releaseStage}:${variant.preference}';
+        final existing = byKey[key];
+        if (existing == null) {
+          byKey[key] = variant;
+        } else {
+          final existingRank = _variantReadinessRank(existing);
+          final nextRank = _variantReadinessRank(variant);
+          final mergedActive = existing.isActive || variant.isActive;
+          if (nextRank > existingRank ||
+              (nextRank == existingRank &&
+                  variant.isActive &&
+                  !existing.isActive)) {
+            byKey[key] = variant.copyWith(isActive: mergedActive);
+          } else if (mergedActive != existing.isActive) {
+            byKey[key] = existing.copyWith(isActive: mergedActive);
+          }
+        }
+      }
+      final parsed = byKey.values.toList();
       if (parsed.isNotEmpty) {
         parsed.sort(_compareVariants);
         return List.unmodifiable(parsed);
@@ -626,35 +656,52 @@ extension AIEngineModels on AIEngine {
     return List.unmodifiable(synthesized);
   }
 
-  /// Switchable/downloadable model variants in fixed hardware order, collapsing
-  /// duplicate same-stage variants only when `internalModelName` lacks a
-  /// fast/full distinction (e.g. `gemini-nano-v3`), while never collapsing `v4`.
+  /// Switchable/downloadable model variants in fixed hardware order,
+  /// deduplicating entries that resolve to the same `internalModelName`
+  /// (e.g. `stable/full` + `stable/fast` both reporting `gemini-nano-v3`, or
+  /// `stable` + `preview` both resolving to `gemini-nano-v4-full` /
+  /// `gemini-nano-v4-fast` on devices where Nano v4 has graduated to Stable).
   List<PaiosModelVariant> get selectorModelVariants {
     final switchable = modelVariants.where((v) => v.isSwitchable).toList();
     if (switchable.length <= 1) return List.unmodifiable(switchable);
 
     final result = <PaiosModelVariant>[];
+    final indexByName = <String, int>{};
     for (final variant in switchable) {
-      final name = variant.internalModelName;
-      final canCollapse =
-          !_hasVariantDistinction(name) && !_isNanoV4InternalName(name);
-      if (canCollapse) {
-        final existingIdx = result.indexWhere(
-          (existing) =>
-              existing.releaseStage == variant.releaseStage &&
-              existing.internalModelName == name &&
-              !_hasVariantDistinction(existing.internalModelName) &&
-              !_isNanoV4InternalName(existing.internalModelName),
-        );
-        if (existingIdx != -1) {
-          final existing = result[existingIdx];
-          if (variant.isActive && !existing.isActive) {
-            result[existingIdx] = existing.copyWith(isActive: true);
-          }
-          continue;
-        }
+      final normalizedName = variant.internalModelName.trim().toLowerCase();
+      final existingIdx = indexByName[normalizedName];
+      if (existingIdx == null) {
+        indexByName[normalizedName] = result.length;
+        result.add(variant);
+        continue;
       }
-      result.add(variant);
+
+      final existing = result[existingIdx];
+      final existingDownloading =
+          downloadStateFor(existing.releaseStage, existing.preference)
+                  ?.isDownloading ??
+              false;
+      final variantDownloading =
+          downloadStateFor(variant.releaseStage, variant.preference)
+                  ?.isDownloading ??
+              false;
+      final existingRank = _variantReadinessRank(
+        existing,
+        isActivelyDownloading: existingDownloading,
+      );
+      final variantRank = _variantReadinessRank(
+        variant,
+        isActivelyDownloading: variantDownloading,
+      );
+      final mergedActive = existing.isActive || variant.isActive;
+      if (variantRank > existingRank ||
+          (variantRank == existingRank &&
+              variant.isActive &&
+              !existing.isActive)) {
+        result[existingIdx] = variant.copyWith(isActive: mergedActive);
+      } else if (mergedActive != existing.isActive) {
+        result[existingIdx] = existing.copyWith(isActive: mergedActive);
+      }
     }
     return List.unmodifiable(result);
   }
