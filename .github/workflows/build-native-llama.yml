@@ -241,12 +241,26 @@ jobs:
       - name: Checkout PAIOS
         uses: actions/checkout@v7
 
-      - name: Setup Vulkan SDK
+      - name: Setup Vulkan SDK (direct LunarG installer, no deprecated actions/cache)
         if: inputs.enable_vulkan != false
-        uses: humbletim/setup-vulkan-sdk@v1.2.0
         continue-on-error: true
-        with:
-          vulkan-use-cache: true
+        shell: pwsh
+        run: |
+          if ($env:VULKAN_SDK -and (Test-Path "$env:VULKAN_SDK")) {
+            Write-Host "Using preinstalled VULKAN_SDK=$env:VULKAN_SDK"
+            exit 0
+          }
+          $sdkRoot = "C:\VulkanSDK"
+          $installer = "$env:TEMP\vulkan-sdk.exe"
+          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe" -OutFile $installer -UseBasicParsing
+          & $installer --root $sdkRoot --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -eq 0 -and (Test-Path "$sdkRoot\Include\vulkan\vulkan.h")) {
+            "VULKAN_SDK=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "$sdkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            Write-Host "Installed Vulkan SDK to $sdkRoot"
+          } else {
+            Write-Warning "Vulkan SDK install failed or incomplete; falling back to CPU AVX2."
+          }
 
       - name: Fetch llama.cpp
         shell: pwsh
