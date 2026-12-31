@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'package:geminilocal/utils/think_tag_parser.dart';
 import 'web_image_picker_stub.dart'
     if (dart.library.js_interop) 'web_image_picker_web.dart';
 import 'web_stream_client_stub.dart'
@@ -920,147 +921,6 @@ class RemotePaiosController extends ChangeNotifier
     }
   }
 
-  static const List<String> _leakedControlTokens = <String>[
-    '<untrusted tool output>',
-    '</untrusted tool output>',
-    '<|im_end|>',
-    '<end_of_turn>',
-    '<|eot_id|>',
-    '<channel|>',
-    '<|channel>',
-  ];
-
-  static ({String content, String reasoning}) _splitThinkTags(
-    String fullText, {
-    required bool isFinal,
-  }) {
-    if (fullText.isEmpty) {
-      return (content: '', reasoning: '');
-    }
-    final contentBuf = StringBuffer();
-    final reasoningBuf = StringBuffer();
-    bool inThink = false;
-    bool sawThinkTag = false;
-    int i = 0;
-
-    while (i < fullText.length) {
-      final lt = fullText.indexOf('<', i);
-      if (lt == -1) {
-        if (inThink) {
-          reasoningBuf.write(fullText.substring(i));
-        } else {
-          contentBuf.write(fullText.substring(i));
-        }
-        break;
-      }
-
-      if (lt > i) {
-        if (inThink) {
-          reasoningBuf.write(fullText.substring(i, lt));
-        } else {
-          contentBuf.write(fullText.substring(i, lt));
-        }
-      }
-
-      final remLower = fullText.substring(lt).toLowerCase();
-      if (!inThink) {
-        if (remLower.startsWith('<think>')) {
-          inThink = true;
-          sawThinkTag = true;
-          i = lt + 7;
-          continue;
-        }
-        if (remLower.startsWith('<thought>')) {
-          inThink = true;
-          sawThinkTag = true;
-          i = lt + 9;
-          continue;
-        }
-        if (remLower.startsWith('<|channel>thought')) {
-          inThink = true;
-          sawThinkTag = true;
-          i = lt + 17;
-          continue;
-        }
-        if (!isFinal &&
-            ('<think>'.startsWith(remLower) ||
-                '<thought>'.startsWith(remLower) ||
-                '<|channel>thought'.startsWith(remLower))) {
-          break;
-        }
-        int matchedControlLen = 0;
-        bool holdBackControl = false;
-        for (final token in _leakedControlTokens) {
-          if (remLower.startsWith(token)) {
-            matchedControlLen = token.length;
-            break;
-          }
-          if (!isFinal && token.startsWith(remLower)) {
-            holdBackControl = true;
-          }
-        }
-        if (matchedControlLen > 0) {
-          i = lt + matchedControlLen;
-          continue;
-        }
-        if (holdBackControl) {
-          break;
-        }
-        contentBuf.write('<');
-        i = lt + 1;
-      } else {
-        if (remLower.startsWith('</think>')) {
-          inThink = false;
-          i = lt + 8;
-          continue;
-        }
-        if (remLower.startsWith('</thought>')) {
-          inThink = false;
-          i = lt + 10;
-          continue;
-        }
-        if (remLower.startsWith('<channel|>')) {
-          inThink = false;
-          i = lt + 10;
-          continue;
-        }
-        if (!isFinal &&
-            ('</think>'.startsWith(remLower) ||
-                '</thought>'.startsWith(remLower) ||
-                '<channel|>'.startsWith(remLower))) {
-          break;
-        }
-        int matchedControlLen = 0;
-        bool holdBackControl = false;
-        for (final token in _leakedControlTokens) {
-          if (remLower.startsWith(token)) {
-            matchedControlLen = token.length;
-            break;
-          }
-          if (!isFinal && token.startsWith(remLower)) {
-            holdBackControl = true;
-          }
-        }
-        if (matchedControlLen > 0) {
-          i = lt + matchedControlLen;
-          continue;
-        }
-        if (holdBackControl) {
-          break;
-        }
-        reasoningBuf.write('<');
-        i = lt + 1;
-      }
-    }
-
-    final rawContent = contentBuf.toString();
-    final rawReasoning = reasoningBuf.toString();
-    return (
-      content: sawThinkTag ? rawContent.trimLeft() : rawContent,
-      reasoning: rawReasoning.trimLeft(),
-    );
-  }
-
   List<Map<String, dynamic>> _decodeHistoryList(dynamic rawHistory) {
     dynamic candidate = rawHistory;
     if (rawHistory is String && rawHistory.trim().isNotEmpty) {
@@ -1097,13 +957,13 @@ class RemotePaiosController extends ChangeNotifier
         copy['thoughtProcess'] = thought.toString();
       }
       if (!isUser && rawMessage.isNotEmpty) {
-        final split = _splitThinkTags(rawMessage, isFinal: true);
-        copy['message'] = split.content;
-        if (split.reasoning.trim().isNotEmpty) {
+        final split = splitThinkTags(rawMessage, isFinal: true);
+        copy['message'] = split.answer;
+        if (split.thought.trim().isNotEmpty) {
           final existingThought =
               (copy['thoughtProcess'] ?? '').toString().trim();
           if (existingThought.isEmpty) {
-            copy['thoughtProcess'] = split.reasoning.trim();
+            copy['thoughtProcess'] = split.thought.trim();
           }
         }
       } else {
@@ -1558,12 +1418,12 @@ class RemotePaiosController extends ChangeNotifier
         if (reasoningChunk.isNotEmpty) {
           _explicitReasoningBuffer += reasoningChunk;
         }
-        final split = _splitThinkTags(
+        final split = splitThinkTags(
           _rawStreamContentBuffer,
           isFinal: isFinal,
         );
-        _responseText = split.content;
-        final inlineThought = split.reasoning;
+        _responseText = split.answer;
+        final inlineThought = split.thought;
         if (_explicitReasoningBuffer.isNotEmpty && inlineThought.isNotEmpty) {
           _currentThoughtChunk = '$_explicitReasoningBuffer\n$inlineThought';
         } else if (_explicitReasoningBuffer.isNotEmpty) {
