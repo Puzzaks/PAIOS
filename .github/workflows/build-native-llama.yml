@@ -242,11 +242,11 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Vulkan SDK (direct LunarG installer, no deprecated actions/cache)
-        if: inputs.enable_vulkan != false
+        if: github.event_name != 'workflow_dispatch' || inputs.enable_vulkan != false
         continue-on-error: true
         shell: pwsh
         run: |
-          if ($env:VULKAN_SDK -and (Test-Path "$env:VULKAN_SDK")) {
+          if ($env:VULKAN_SDK -and (Test-Path "$env:VULKAN_SDK\Include\vulkan\vulkan.h") -and (Test-Path "$env:VULKAN_SDK\Bin\glslc.exe")) {
             Write-Host "Using preinstalled VULKAN_SDK=$env:VULKAN_SDK"
             exit 0
           }
@@ -254,7 +254,7 @@ jobs:
           $installer = "$env:TEMP\vulkan-sdk.exe"
           Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe" -OutFile $installer -UseBasicParsing
           & $installer --root $sdkRoot --accept-licenses --default-answer --confirm-command install
-          if ($LASTEXITCODE -eq 0 -and (Test-Path "$sdkRoot\Include\vulkan\vulkan.h")) {
+          if ($LASTEXITCODE -eq 0 -and (Test-Path "$sdkRoot\Include\vulkan\vulkan.h") -and (Test-Path "$sdkRoot\Bin\glslc.exe")) {
             "VULKAN_SDK=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "$sdkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             Write-Host "Installed Vulkan SDK to $sdkRoot"
@@ -305,7 +305,7 @@ jobs:
           '@ | Set-Content -Path native_work/wrapper/CMakeLists.txt -Encoding UTF8
 
           $vulkanFlag = "OFF"
-          if ("${{ inputs.enable_vulkan }}" -ne "false" -and $env:VULKAN_SDK -and (Test-Path "$env:VULKAN_SDK")) {
+          if ("${{ inputs.enable_vulkan }}" -ne "false" -and $env:VULKAN_SDK -and (Test-Path "$env:VULKAN_SDK\Include\vulkan\vulkan.h") -and (Test-Path "$env:VULKAN_SDK\Bin\glslc.exe")) {
             $vulkanFlag = "ON"
           }
           Write-Host "Configuring Windows x64 build with GGML_VULKAN=$vulkanFlag"
