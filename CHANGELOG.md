@@ -1,3 +1,7 @@
+## Update 1.12.4 ([1.12.4] - 2027-01-01) — Pre-Release
+#### Shizuku Release R8 Fix & In-App Diagnostics
+- **Fixed Shizuku "Service not running" in Release Builds (`proguard-rules.pro`, `PaiosFlutterEngineHolder.kt`, `PaiosShizukuPlugin.kt`, `model_llama.dart`)**: Added `-keep` rules for `rikka.shizuku.**`, `moe.shizuku.**`, `IPaiosShizukuService**`, and `PaiosShizukuUserService` (preventing R8 from stripping `IShizukuApplication$Stub` and obfuscating `BinderContainer.binder`), registered `PaiosShizukuPlugin` directly in `PaiosFlutterEngineHolder`, added sticky `BinderReceived` / `BinderDead` listeners + `requestBinderForNonProviderProcess` fallback, and added Shizuku status & action logging into **Logs & Analytics**.
+
 ## Update 1.12.3 ([1.12.3] - 2026-12-31) — Pre-Release
 #### Optional Shizuku Power Tools & Low-RAM Headroom
 - **Optional Shizuku Integration (`#111`, `PaiosShizukuPlugin.kt`, `PaiosShizukuUserService.kt`, `IPaiosShizukuService.aidl`, `shizuku_service.dart`, `model_llama.dart`, `engine_llama.dart`)**: Added optional `dev.rikka.shizuku:api/provider:13.1.5` support with a strictly allowlisted `UserService` (`am kill-all`, `dumpsys deviceidle whitelist`, `dumpsys meminfo`, `logcat`), **Shizuku Power Tools (Optional)** section in **Local GGUF** settings with live status, 1-tap **Grant Shizuku**, **Reclaim Background RAM** (with live freed-MB readout), **Auto-reclaim RAM before loading GGUF** toggle (`shizukuAutoReclaimRam`), and 1-tap **Whitelist from Doze** (`858` verified keys across all 6 locales).

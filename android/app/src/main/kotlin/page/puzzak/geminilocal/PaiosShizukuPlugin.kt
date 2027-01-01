@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuProvider
 
 class PaiosShizukuPlugin :
     FlutterPlugin,
@@ -69,17 +70,31 @@ class PaiosShizukuPlugin :
         }
     }
 
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        Log.i(TAG, "Shizuku binder received (uid=${runCatching { Shizuku.getUid() }.getOrDefault(-1)}, ver=${runCatching { Shizuku.getVersion() }.getOrDefault(-1)})")
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        Log.w(TAG, "Shizuku binder dead")
+        userService = null
+        userServiceBound = false
+    }
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
         if (executor.isShutdown) {
             executor = createExecutor()
         }
+        runCatching { Shizuku.addBinderReceivedListenerSticky(binderReceivedListener) }
+        runCatching { Shizuku.addBinderDeadListener(binderDeadListener) }
         methodChannel = MethodChannel(binding.binaryMessenger, METHOD_CHANNEL)
         methodChannel.setMethodCallHandler(this)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         methodChannel.setMethodCallHandler(null)
+        runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
+        runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
         for (listener in activePermissionListeners) {
             runCatching { Shizuku.removeRequestPermissionResultListener(listener) }
         }
@@ -102,7 +117,11 @@ class PaiosShizukuPlugin :
 
     private fun buildStatus(): Map<String, Any> {
         val installed = isShizukuInstalled()
-        val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        var binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!binderAlive && installed) {
+            runCatching { ShizukuProvider.requestBinderForNonProviderProcess(appContext) }
+            binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        }
         val permissionGranted = binderAlive && runCatching {
             !Shizuku.isPreV11() &&
                 Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
@@ -117,6 +136,7 @@ class PaiosShizukuPlugin :
         } else {
             -1
         }
+        Log.i(TAG, "getStatus: installed=$installed binderAlive=$binderAlive granted=$permissionGranted uid=$uid ver=$version")
         return mapOf(
             "installed" to installed,
             "binderAlive" to binderAlive,

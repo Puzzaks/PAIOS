@@ -74,6 +74,11 @@ object PaiosFlutterEngineHolder {
         } catch (e: Exception) {
             Log.e("PaiosEngineHolder", "Error registering PaiosLlamaPlugin", e)
         }
+        try {
+            engine.plugins.add(PaiosShizukuPlugin())
+        } catch (e: Exception) {
+            Log.e("PaiosEngineHolder", "Error registering PaiosShizukuPlugin", e)
+        }
 
         // Engine-scoped speech EventChannel so speechEventSink survives Activity recreation.
         EventChannel(

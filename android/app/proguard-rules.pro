@@ -27,3 +27,11 @@
 -keep interface page.puzzak.geminilocal.PaiosLlamaBridge$StreamCallback { *; }
 -keep class * implements page.puzzak.geminilocal.PaiosLlamaBridge$StreamCallback { *; }
 
+# Keep Shizuku API, Provider, AIDL stubs & PAIOS Shizuku UserService (R8 strips IShizukuApplication$Stub otherwise)
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+-keep class page.puzzak.geminilocal.IPaiosShizukuService** { *; }
+-keep class page.puzzak.geminilocal.PaiosShizukuUserService { *; }
+-dontwarn rikka.shizuku.**
+-dontwarn moe.shizuku.**
+

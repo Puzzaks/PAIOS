@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -75,6 +76,16 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
     setState(() {
       _shizukuStatus = status;
     });
+    if (mounted) {
+      final engine = Provider.of<AIEngine>(context, listen: false);
+      unawaited(
+        engine.log(
+          'shizuku',
+          'info',
+          'Shizuku status: installed=${status.installed}, binderAlive=${status.binderAlive}, granted=${status.permissionGranted}, uid=${status.uid}, ver=${status.version}',
+        ),
+      );
+    }
   }
 
   Future<void> _requestShizukuPermission() async {
@@ -98,6 +109,16 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
     setState(() => _shizukuBusy = true);
     try {
       final res = await ShizukuService.instance.reclaimBackgroundRam();
+      final int beforeMb = (res.availBeforeBytes / (1024 * 1024)).round();
+      final int afterMb = (res.availAfterBytes / (1024 * 1024)).round();
+      final int freedMb = (res.reclaimedBytes / (1024 * 1024)).round();
+      unawaited(
+        engine.log(
+          'shizuku',
+          res.ok ? 'info' : 'warning',
+          'Shizuku reclaim_ram: ok=${res.ok}, +$freedMb MB (${beforeMb}MB -> ${afterMb}MB)${res.error != null ? ' err=${res.error}' : ''}',
+        ),
+      );
       await engine.llamaService.refreshStatus();
       await _refreshShizukuStatus();
       if (!context.mounted) return;
@@ -135,6 +156,13 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
     setState(() => _shizukuBusy = true);
     try {
       final res = await ShizukuService.instance.whitelistFromDoze();
+      unawaited(
+        engine.log(
+          'shizuku',
+          res.ok ? 'info' : 'warning',
+          'Shizuku doze_whitelist: ok=${res.ok}${res.error != null ? ' err=${res.error}' : ''}',
+        ),
+      );
       if (!context.mounted) return;
       final String message = res.ok
           ? engine.dict.value('shizuku_doze_whitelist_toast')
