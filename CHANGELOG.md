@@ -1,3 +1,7 @@
+## Update 1.12.5 ([1.12.5] - 2027-01-01) — Pre-Release
+#### Shizuku Provider Permission Fix
+- **Fixed `ShizukuProvider` Manifest Permission (`AndroidManifest.xml`)**: Corrected `android:permission` on `rikka.shizuku.ShizukuProvider` from the non-existent `android.permission.INTERACT_BETWEEN_USERS` to **`android.permission.INTERACT_ACROSS_USERS_FULL`** so `shizuku_server` (ADB `shell` UID 2000) is no longer rejected with `SecurityException` when delivering the binder to PAIOS.
+
 ## Update 1.12.4 ([1.12.4] - 2027-01-01) — Pre-Release
 #### Shizuku Release R8 Fix & In-App Diagnostics
 - **Fixed Shizuku "Service not running" in Release Builds (`proguard-rules.pro`, `PaiosFlutterEngineHolder.kt`, `PaiosShizukuPlugin.kt`, `model_llama.dart`)**: Added `-keep` rules for `rikka.shizuku.**`, `moe.shizuku.**`, `IPaiosShizukuService**`, and `PaiosShizukuUserService` (preventing R8 from stripping `IShizukuApplication$Stub` and obfuscating `BinderContainer.binder`), registered `PaiosShizukuPlugin` directly in `PaiosFlutterEngineHolder`, added sticky `BinderReceived` / `BinderDead` listeners + `requestBinderForNonProviderProcess` fallback, and added Shizuku status & action logging into **Logs & Analytics**.
