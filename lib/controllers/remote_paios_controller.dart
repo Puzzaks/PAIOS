@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'package:geminilocal/services/web_token_storage.dart';
 import 'package:geminilocal/utils/think_tag_parser.dart';
 import 'web_image_picker_stub.dart'
     if (dart.library.js_interop) 'web_image_picker_web.dart';
@@ -94,6 +95,25 @@ class RemotePaiosController extends ChangeNotifier
   List<Map<String, dynamic>> get availableModels => _availableModels;
   bool get isFetchingModels => _isFetchingModels;
 
+  // Pairing & authentication state
+  bool _requiresPairing = false;
+  bool _isPairingPending = false;
+  String? _pairingCode;
+  String? _pairingRequestId;
+  int? _pairingExpiresInSec;
+  String? _pairingError;
+  bool _isSubmittingManualToken = false;
+  Timer? _pairingPollTimer;
+  bool _isPairingPollInFlight = false;
+
+  bool get requiresPairing => _requiresPairing;
+  bool get isPairingPending => _isPairingPending;
+  String? get pairingCode => _pairingCode;
+  String? get pairingRequestId => _pairingRequestId;
+  int? get pairingExpiresInSec => _pairingExpiresInSec;
+  String? get pairingError => _pairingError;
+  bool get isSubmittingManualToken => _isSubmittingManualToken;
+
   // Networking & sync lifecycle
   bool _isDisposed = false;
   bool _isHealthPollInFlight = false;
@@ -144,7 +164,7 @@ class RemotePaiosController extends ChangeNotifier
         return token;
       }
     } catch (_) {}
-    return null;
+    return readStoredWebToken();
   }
 
   static String _detectBaseUrl() {
@@ -178,13 +198,18 @@ class RemotePaiosController extends ChangeNotifier
     );
     _safeNotify();
 
-    await Future.wait<void>(<Future<void>>[
-      _fetchConfig(),
-      _fetchHealth(),
-      fetchChats(),
-    ]);
+    await _fetchHealth();
 
-    unawaited(_connectSseEvents());
+    if (!_requiresPairing) {
+      await Future.wait<void>(<Future<void>>[
+        _fetchConfig(),
+        fetchChats(),
+      ]);
+    }
+
+    if (!_requiresPairing) {
+      unawaited(_connectSseEvents());
+    }
 
     _heartbeatTimer?.cancel();
     _heartbeatTimer = Timer.periodic(
@@ -202,8 +227,264 @@ class RemotePaiosController extends ChangeNotifier
   void _onHeartbeatTick() {
     if (_isDisposed) return;
     unawaited(_fetchHealth(isHeartbeat: true));
-    if (!_sseConnected && !_isGenerating) {
+    if (!_requiresPairing && !_sseConnected && !_isGenerating) {
       unawaited(fetchChats());
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Session Pairing & Authentication
+  // ---------------------------------------------------------------------------
+
+  void _stopPairingPoll() {
+    _pairingPollTimer?.cancel();
+    _pairingPollTimer = null;
+    _isPairingPollInFlight = false;
+  }
+
+  void _handleUnauthorized() {
+    _apiToken = null;
+    clearStoredWebToken();
+    _sseConnectionGen++;
+    _sseReconnectTimer?.cancel();
+    _sseReconnectTimer = null;
+    unawaited(_sseSubscription?.cancel());
+    _sseSubscription = null;
+    _sseResponse?.abort();
+    _sseResponse = null;
+    _sseConnected = false;
+    if (!_requiresPairing) {
+      _requiresPairing = true;
+    }
+    _safeNotify();
+  }
+
+  /// Requests a 6-digit pairing code from the PAIOS host
+  /// (`POST /paios/v1/pair/request`) and polls `GET /paios/v1/pair/status/<id>`
+  /// until the user approves, denies, or the request expires.
+  Future<void> requestPairing({String? deviceName}) async {
+    if (_isDisposed) return;
+    _stopPairingPoll();
+    _isPairingPending = true;
+    _pairingError = null;
+    _pairingCode = null;
+    _pairingRequestId = null;
+    _pairingExpiresInSec = null;
+    _safeNotify();
+
+    final trimmedLabel = deviceName?.trim() ?? '';
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$_remoteBaseUrl/paios/v1/pair/request'),
+            headers: <String, String>{
+              ..._clientHeaders,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(<String, dynamic>{
+              'label': trimmedLabel.isNotEmpty ? trimmedLabel : 'PAIOS Web UI',
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (_isDisposed) return;
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map) {
+          final requestId = decoded['request_id']?.toString().trim() ?? '';
+          final code = decoded['code']?.toString().trim() ?? '';
+          final expires = (decoded['expires_in_seconds'] as num?)?.toInt();
+          if (requestId.isNotEmpty && code.isNotEmpty) {
+            _pairingRequestId = requestId;
+            _pairingCode = code;
+            _pairingExpiresInSec = expires;
+            _pairingError = null;
+            _safeNotify();
+
+            _pairingPollTimer = Timer.periodic(
+              const Duration(milliseconds: 1500),
+              (_) => unawaited(_pollPairingStatus()),
+            );
+            return;
+          }
+        }
+        _isPairingPending = false;
+        _pairingError = 'Unexpected pairing response from host.';
+        _safeNotify();
+      } else {
+        _isPairingPending = false;
+        _pairingError = 'Failed to request pairing code (HTTP ${resp.statusCode}).';
+        _safeNotify();
+      }
+    } catch (_) {
+      if (_isDisposed) return;
+      _isPairingPending = false;
+      _pairingError = 'Could not reach PAIOS host to start pairing.';
+      _safeNotify();
+    }
+  }
+
+  Future<void> _pollPairingStatus() async {
+    if (_isDisposed ||
+        !_isPairingPending ||
+        _pairingRequestId == null ||
+        _isPairingPollInFlight) {
+      return;
+    }
+    _isPairingPollInFlight = true;
+    final currentRequestId = _pairingRequestId!;
+    try {
+      final resp = await http
+          .get(
+            Uri.parse(
+              '$_remoteBaseUrl/paios/v1/pair/status/${Uri.encodeComponent(currentRequestId)}',
+            ),
+            headers: _clientHeaders,
+          )
+          .timeout(const Duration(seconds: 5));
+
+      if (_isDisposed || _pairingRequestId != currentRequestId) return;
+
+      if (resp.statusCode == 404) {
+        _stopPairingPoll();
+        _isPairingPending = false;
+        _pairingCode = null;
+        _pairingRequestId = null;
+        _pairingExpiresInSec = null;
+        _pairingError = 'Pairing request expired. Please request a new code.';
+        _safeNotify();
+        return;
+      }
+
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is! Map) return;
+        final status = decoded['status']?.toString().trim().toLowerCase() ?? '';
+        if (status == 'pending') {
+          final remaining = (decoded['expires_in_seconds'] as num?)?.toInt();
+          if (remaining != null && remaining != _pairingExpiresInSec) {
+            _pairingExpiresInSec = remaining;
+            _safeNotify();
+          }
+          return;
+        }
+
+        if (status == 'approved') {
+          _stopPairingPoll();
+          final token = decoded['token']?.toString().trim() ?? '';
+          if (token.isEmpty) {
+            _isPairingPending = false;
+            _pairingCode = null;
+            _pairingRequestId = null;
+            _pairingExpiresInSec = null;
+            _pairingError =
+                'Pairing was approved, but no session token was returned. Please retry.';
+            _safeNotify();
+            return;
+          }
+
+          saveStoredWebToken(token);
+          _apiToken = token;
+          _requiresPairing = false;
+          _isPairingPending = false;
+          _pairingCode = null;
+          _pairingRequestId = null;
+          _pairingExpiresInSec = null;
+          _pairingError = null;
+          _safeNotify();
+
+          await Future.wait<void>(<Future<void>>[
+            _fetchConfig(),
+            _fetchHealth(),
+            fetchChats(),
+          ]);
+          if (!_requiresPairing && !_isDisposed) {
+            unawaited(_connectSseEvents());
+          }
+          return;
+        }
+
+        if (status == 'denied' || status == 'expired') {
+          _stopPairingPoll();
+          _isPairingPending = false;
+          _pairingCode = null;
+          _pairingRequestId = null;
+          _pairingExpiresInSec = null;
+          _pairingError = status == 'denied'
+              ? 'Pairing request was denied on the host device.'
+              : 'Pairing request expired. Please request a new code.';
+          _safeNotify();
+        }
+      }
+    } catch (_) {
+      // Transient network hiccup; next poll tick will retry.
+    } finally {
+      _isPairingPollInFlight = false;
+    }
+  }
+
+  /// Validates and stores a manually pasted Bearer token against the host.
+  Future<void> submitManualToken(String token) async {
+    if (_isDisposed || _isSubmittingManualToken) return;
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) {
+      _pairingError = 'Please enter a valid Bearer token.';
+      _safeNotify();
+      return;
+    }
+
+    _isSubmittingManualToken = true;
+    _pairingError = null;
+    _safeNotify();
+
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('$_remoteBaseUrl/paios/v1/config'),
+            headers: <String, String>{
+              ..._clientHeaders,
+              'Authorization': 'Bearer $trimmed',
+            },
+          )
+          .timeout(const Duration(seconds: 6));
+
+      if (_isDisposed) return;
+
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        _stopPairingPoll();
+        saveStoredWebToken(trimmed);
+        _apiToken = trimmed;
+        _requiresPairing = false;
+        _isPairingPending = false;
+        _pairingCode = null;
+        _pairingRequestId = null;
+        _pairingExpiresInSec = null;
+        _pairingError = null;
+        _isSubmittingManualToken = false;
+        _safeNotify();
+
+        await Future.wait<void>(<Future<void>>[
+          _fetchConfig(),
+          _fetchHealth(),
+          fetchChats(),
+        ]);
+        if (!_requiresPairing && !_isDisposed) {
+          unawaited(_connectSseEvents());
+        }
+      } else if (resp.statusCode == 401) {
+        _isSubmittingManualToken = false;
+        _pairingError = 'Invalid or revoked Bearer token.';
+        _safeNotify();
+      } else {
+        _isSubmittingManualToken = false;
+        _pairingError = 'Could not verify token (HTTP ${resp.statusCode}).';
+        _safeNotify();
+      }
+    } catch (_) {
+      if (_isDisposed) return;
+      _isSubmittingManualToken = false;
+      _pairingError = 'Could not reach PAIOS host to verify token.';
+      _safeNotify();
     }
   }
 
@@ -513,6 +794,10 @@ class RemotePaiosController extends ChangeNotifier
             headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 5));
+      if (resp.statusCode == 401) {
+        _handleUnauthorized();
+        return;
+      }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final decoded = jsonDecode(resp.body);
         if (decoded is Map) {
@@ -644,6 +929,10 @@ class RemotePaiosController extends ChangeNotifier
             headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 8));
+      if (resp.statusCode == 401) {
+        _handleUnauthorized();
+        return;
+      }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final decoded = jsonDecode(resp.body);
         if (decoded is Map && decoded['data'] is List) {
@@ -682,6 +971,11 @@ class RemotePaiosController extends ChangeNotifier
             }),
           )
           .timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 401) {
+        _enableThinking = previous;
+        _handleUnauthorized();
+        return;
+      }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final decoded = jsonDecode(resp.body);
         if (decoded is Map) {
@@ -726,6 +1020,10 @@ class RemotePaiosController extends ChangeNotifier
             }),
           )
           .timeout(const Duration(seconds: 60));
+      if (resp.statusCode == 401) {
+        _handleUnauthorized();
+        return;
+      }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         await Future.wait<void>(<Future<void>>[
           _fetchConfig(),
@@ -788,12 +1086,25 @@ class RemotePaiosController extends ChangeNotifier
           final online = map['running'] == true || map['ok'] == true;
           final activeModelName = _extractModelName(map);
           final isDemo = map['isDemoMode'] == true;
+          final requireAuth = map['requireAuth'] == true;
 
           final wasDisconnected = _isRemoteDisconnected;
+          final wasRequiresPairing = _requiresPairing;
           _consecutiveHealthFailures = 0;
           _isRemoteDisconnected = false;
           _isDemoMode = isDemo;
           _isAiCoreAvailable = online;
+          if (requireAuth && (_apiToken == null || _apiToken!.isEmpty)) {
+            _requiresPairing = true;
+          } else if (!requireAuth && _requiresPairing) {
+            _stopPairingPoll();
+            _requiresPairing = false;
+            _isPairingPending = false;
+            _pairingCode = null;
+            _pairingRequestId = null;
+            _pairingExpiresInSec = null;
+            _pairingError = null;
+          }
           if (!online) {
             _status = 'unavailable';
           } else if (!isHeartbeat) {
@@ -813,7 +1124,9 @@ class RemotePaiosController extends ChangeNotifier
           };
           _safeNotify();
 
-          if (wasDisconnected && online) {
+          if (((wasDisconnected && online) ||
+                  (wasRequiresPairing && !_requiresPairing)) &&
+              !_requiresPairing) {
             unawaited(_fetchConfig());
             unawaited(fetchChats());
             if (_currentChat != '0' && !_isGenerating) {
@@ -849,11 +1162,13 @@ class RemotePaiosController extends ChangeNotifier
   @override
   Future<void> reconnectRemote() async {
     _consecutiveHealthFailures = 0;
+    await _fetchHealth();
+    if (_requiresPairing) return;
     await Future.wait<void>(<Future<void>>[
-      _fetchHealth(),
       _fetchConfig(),
       fetchChats(),
     ]);
+    if (_requiresPairing) return;
     if (_currentChat != '0' && !_isGenerating) {
       unawaited(_refreshActiveChatSilently(_currentChat));
     }
@@ -876,6 +1191,10 @@ class RemotePaiosController extends ChangeNotifier
             headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 8));
+      if (resp.statusCode == 401) {
+        _handleUnauthorized();
+        return;
+      }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final decoded = jsonDecode(resp.body);
         dynamic rawList;
@@ -1044,6 +1363,10 @@ class RemotePaiosController extends ChangeNotifier
             headers: _requestHeaders,
           )
           .timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 401) {
+        _handleUnauthorized();
+        return;
+      }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final decoded = jsonDecode(resp.body);
         if (decoded is Map) {
@@ -1151,6 +1474,14 @@ class RemotePaiosController extends ChangeNotifier
       );
       if (_isDisposed || gen != _sseConnectionGen) {
         response.abort();
+        return;
+      }
+
+      if (response.statusCode == 401) {
+        response.abort();
+        if (gen == _sseConnectionGen) {
+          _handleUnauthorized();
+        }
         return;
       }
 
@@ -1268,11 +1599,11 @@ class RemotePaiosController extends ChangeNotifier
   }
 
   void _scheduleSseReconnect() {
-    if (_isDisposed) return;
+    if (_isDisposed || _requiresPairing) return;
     _sseReconnectTimer?.cancel();
     _sseReconnectTimer = Timer(const Duration(seconds: 3), () {
       _sseReconnectTimer = null;
-      if (!_isDisposed && !_sseConnected) {
+      if (!_isDisposed && !_requiresPairing && !_sseConnected) {
         unawaited(_connectSseEvents());
       }
     });
@@ -1676,6 +2007,11 @@ class RemotePaiosController extends ChangeNotifier
       }
       _activeStreamResponse = streamResp;
 
+      if (streamResp.statusCode == 401) {
+        _handleUnauthorized();
+        throw const _RemoteApiException('Session expired. Please pair again.');
+      }
+
       if (streamResp.statusCode < 200 || streamResp.statusCode >= 300) {
         final errBody = await streamResp.textStream.join();
         String errText = 'HTTP ${streamResp.statusCode}';
@@ -1830,7 +2166,7 @@ class RemotePaiosController extends ChangeNotifier
     _streamingMessageTime = null;
     _safeNotify();
     try {
-      await http
+      final resp = await http
           .post(
             Uri.parse('$_remoteBaseUrl/paios/v1/control'),
             headers: <String, String>{
@@ -1840,6 +2176,9 @@ class RemotePaiosController extends ChangeNotifier
             body: jsonEncode(const <String, dynamic>{'action': 'cancel'}),
           )
           .timeout(const Duration(seconds: 2));
+      if (resp.statusCode == 401) {
+        _handleUnauthorized();
+      }
     } catch (_) {}
   }
 
@@ -1909,6 +2248,7 @@ class RemotePaiosController extends ChangeNotifier
   @override
   void dispose() {
     _isDisposed = true;
+    _stopPairingPoll();
     _sseConnectionGen++;
     _activeStreamGen++;
     _heartbeatTimer?.cancel();

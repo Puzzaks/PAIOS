@@ -272,6 +272,39 @@ extension AIEngineStreaming on AIEngine {
     return <M3xTool>[...prioritized, ...mcpTools, ...otherTools];
   }
 
+  bool _isKnownActiveTool(Map<String, dynamic> toolMap) {
+    final rawCall = M3xToolCall.fromJson(toolMap);
+    final canonName = _canonicalizeToolName(rawCall.tool).trim();
+    if (canonName.isEmpty) return false;
+    final lowerName = canonName.toLowerCase();
+
+    if (_collectActivePromptTools()
+        .any((t) => t.name.toLowerCase() == lowerName)) {
+      return true;
+    }
+
+    if (toolRegistry.get(canonName) != null ||
+        toolRegistry.tools.any((t) => t.name.toLowerCase() == lowerName)) {
+      return true;
+    }
+
+    final internalMod = InternalToolsService.moduleForTool(canonName);
+    if (internalMod != null && isExtensionEnabled(internalMod.id)) {
+      return true;
+    }
+
+    final bool matchesMcp = _mcpServers.any((s) {
+      if (!s.enabled || s.enabledTools.isEmpty) return false;
+      if (s.orchestratorToolName.toLowerCase() == lowerName) return true;
+      if (lowerName == 'paios_mcp' &&
+          (rawCall.app?.trim().toLowerCase() == 'paios_mcp')) {
+        return true;
+      }
+      return s.enabledTools.any((t) => t.name.toLowerCase() == lowerName);
+    });
+    return matchesMcp;
+  }
+
   /// Re-initialises the session specifically for silent continuation.
   /// Uses [generateContinuation] which embeds the original question + partial text
   /// as a system directive — no user turn, so the model continues without addressing anyone.
@@ -1144,6 +1177,7 @@ extension AIEngineStreaming on AIEngine {
     // Ensure engine is ready with current attachment cue in instructions
     if (!isInitializing) {
       await initEngine(
+        includeTools: !hasAttachedImage,
         hasAttachedImage: hasAttachedImage,
         maxHistoryCharsOverride: retryHistoryBudget,
         maxSystemPromptCharsOverride: retrySystemPromptBudget,
@@ -1586,30 +1620,46 @@ extension AIEngineStreaming on AIEngine {
                 userPrompt: effectiveUserPrompt,
               );
               if (toolMap != null) {
-                _activeToolHandling = true;
-                final sub = _aiSubscription;
-                _aiSubscription = null;
-                unawaited(sub?.cancel());
-                try {
-                  await _handleToolCall(toolMap, originalPrompt: effectiveUserPrompt);
-                } catch (e, st) {
+                if (!_isKnownActiveTool(toolMap)) {
+                  final unknownToolName =
+                      M3xToolCall.fromJson(toolMap).tool.trim();
                   await log(
                     "mesh",
-                    "error",
-                    "Unhandled error in _handleToolCall: $e\n$st",
+                    "warning",
+                    "Ignoring unknown/hallucinated tool call '$unknownToolName' (toolFreeFallbackUsed=$_toolFreeFallbackUsed).",
                     sendRemote: false,
                   );
-                  if (!_disposed) {
-                    _resetTurnLifecycleFlags();
-                    streamingMessageTime = null;
-                    streamingUserMessageTime = null;
-                    _completeActiveTraceWithError(e.toString());
-                    _notify();
+                  if (myGenId != _streamGenerationId || _disposed) return;
+                  if (!_toolFreeFallbackUsed) {
+                    await _triggerToolFreeFallbackAnswer(effectiveUserPrompt);
+                    break;
                   }
-                } finally {
-                  _activeToolHandling = false;
+                } else {
+                  _activeToolHandling = true;
+                  final sub = _aiSubscription;
+                  _aiSubscription = null;
+                  unawaited(sub?.cancel());
+                  try {
+                    await _handleToolCall(toolMap, originalPrompt: effectiveUserPrompt);
+                  } catch (e, st) {
+                    await log(
+                      "mesh",
+                      "error",
+                      "Unhandled error in _handleToolCall: $e\n$st",
+                      sendRemote: false,
+                    );
+                    if (!_disposed) {
+                      _resetTurnLifecycleFlags();
+                      streamingMessageTime = null;
+                      streamingUserMessageTime = null;
+                      _completeActiveTraceWithError(e.toString());
+                      _notify();
+                    }
+                  } finally {
+                    _activeToolHandling = false;
+                  }
+                  break;
                 }
-                break;
               }
 
               final bool shouldContinue = _shouldContinueOnDone(doneReason, responseText);

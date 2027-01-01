@@ -34,7 +34,7 @@ class Prompt{
   }
 
   static const String _attachedImageCue =
-      '[An image is attached to the current user message. Answer directly from what you see in the image.]';
+      '[An image is attached directly to this message and you can already see it. Answer directly in plain text — never call a tool or output JSON to inspect the image.]';
   static const int defaultContinuationTailChars = 450;
   static const int defaultContinuationPersonaChars = 240;
   static const int defaultContinuationQuestionChars = 220;
@@ -521,7 +521,9 @@ class Prompt{
       );
     }
     if (hasAttachedImage) {
-      guidelines.add("Answer directly using the attached image.");
+      guidelines.add(
+        "An image is attached directly to this message and you can already see it. Answer directly in plain text — never call a tool or output JSON to inspect the image.",
+      );
     }
     if (shareLocale) {
       guidelines.add(

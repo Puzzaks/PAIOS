@@ -1238,7 +1238,7 @@ class LlamaLocalService extends ChangeNotifier {
       _safeNotifyListeners();
       return false;
     }
-    if (_deviceInfo == null) {
+    if (_deviceInfo == null || _localModels.isEmpty) {
       await refreshStatus();
     }
     _isLoadingModel = true;

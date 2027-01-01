@@ -1305,6 +1305,14 @@ class PaiosLocalAiServer {
       };
       if (token != null) {
         payload['token'] = token;
+        request.response.headers.add(
+          HttpHeaders.setCookieHeader,
+          'paios_token=$token; Path=/; SameSite=Strict',
+        );
+        request.response.headers.set(
+          HttpHeaders.cacheControlHeader,
+          'no-store',
+        );
       }
       await _sendJson(request, HttpStatus.ok, payload);
       return;
@@ -3608,27 +3616,6 @@ class PaiosLocalAiServer {
     await response.close();
   }
 
-  String _injectWebUiTokenIntoHtml(String html) {
-    final tokenMeta =
-        '<meta name="paios-token" content="$_apiToken">'
-        '<script>window.__PAIOS_TOKEN__=${jsonEncode(_apiToken)};</script>';
-    if (html.contains('</head>')) {
-      return html.replaceFirst('</head>', '$tokenMeta</head>');
-    }
-    if (html.contains('<head>')) {
-      return html.replaceFirst('<head>', '<head>$tokenMeta');
-    }
-    return '$tokenMeta$html';
-  }
-
-  void _attachWebUiSessionCookie(HttpResponse response) {
-    response.headers.add(
-      HttpHeaders.setCookieHeader,
-      'paios_token=$_apiToken; Path=/; SameSite=Strict',
-    );
-    response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-  }
-
   static String _contentTypeForPath(String assetPath) {
     final lower = assetPath.toLowerCase();
     if (lower.endsWith('.html')) return 'text/html; charset=utf-8';
@@ -3689,12 +3676,9 @@ class PaiosLocalAiServer {
         _contentTypeForPath(assetKey),
       );
       if (relPath == 'index.html') {
-        _attachWebUiSessionCookie(response);
-        final injected = _injectWebUiTokenIntoHtml(utf8.decode(bytes));
-        response.add(utf8.encode(injected));
-      } else {
-        response.add(bytes);
+        response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
       }
+      response.add(bytes);
       await response.close();
       return true;
     } catch (_) {
@@ -3706,7 +3690,7 @@ class PaiosLocalAiServer {
           HttpHeaders.contentTypeHeader,
           'text/html; charset=utf-8',
         );
-        _attachWebUiSessionCookie(response);
+        response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
         final fallbackHtml =
             '<!DOCTYPE html>'
             '<html lang="en">'
@@ -3721,7 +3705,7 @@ class PaiosLocalAiServer {
             '<li><a href="/v1/models">/v1/models</a></li>'
             '</ul>'
             '</body></html>';
-        response.write(_injectWebUiTokenIntoHtml(fallbackHtml));
+        response.write(fallbackHtml);
         await response.close();
         return true;
       }
