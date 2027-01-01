@@ -88,6 +88,8 @@ class PaiosEvalTrace {
     String? finalThought,
     int? elapsedMs,
     int? tokens,
+    int? ttftMs,
+    double? tokPerSec,
     String? errorMsg,
   }) {
     rawUntrimmedText = rawUntrimmed;
@@ -110,6 +112,9 @@ class PaiosEvalTrace {
       deletedTailChars = 0;
       deletedTailText = '';
     }
+    if (ttftMs != null && ttftMs >= 0) {
+      this.ttftMs = ttftMs;
+    }
     if (elapsedMs != null && elapsedMs >= 0) {
       totalMs = elapsedMs;
     }
@@ -119,7 +124,9 @@ class PaiosEvalTrace {
     if (tokenCount <= 0 && committedText.trim().isNotEmpty) {
       tokenCount = committedText.trim().split(RegExp(r'\s+')).length;
     }
-    if (totalMs > 0 && tokenCount > 0) {
+    if (tokPerSec != null && tokPerSec > 0) {
+      tokensPerSec = double.parse(tokPerSec.toStringAsFixed(2));
+    } else if (totalMs > 0 && tokenCount > 0) {
       tokensPerSec =
           double.parse(((tokenCount * 1000.0) / totalMs).toStringAsFixed(2));
     } else {
@@ -318,12 +325,16 @@ class PaiosTurnTraceCollector {
     required String chatKey,
     String? thoughtProcess,
     int? totalTokens,
+    int? ttftMs,
+    double? tokPerSec,
     String? error,
   }) {
     if (_completed) return;
     _completed = true;
     _stopwatch.stop();
-    if (!_recordedTtft) {
+    if (ttftMs != null && ttftMs >= 0) {
+      trace.ttftMs = ttftMs;
+    } else if (!_recordedTtft) {
       trace.ttftMs = _stopwatch.elapsedMilliseconds;
     }
     trace.chatKey = chatKey;
@@ -333,6 +344,8 @@ class PaiosTurnTraceCollector {
       finalThought: thoughtProcess,
       elapsedMs: _stopwatch.elapsedMilliseconds,
       tokens: totalTokens,
+      ttftMs: ttftMs,
+      tokPerSec: tokPerSec,
       errorMsg: error,
     );
     onEvent?.call(

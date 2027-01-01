@@ -1,20 +1,26 @@
 package page.puzzak.geminilocal
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 /**
@@ -27,6 +33,11 @@ import org.json.JSONObject
  */
 object PaiosLlamaRuntime {
     private const val TAG = "PaiosLlamaRuntime"
+    private const val NATIVE_STDERR_TAG = "PaiosNativeStderr"
+    private const val NATIVE_LOG_BUFFER_MAX = 64
+    private const val NATIVE_LOG_MAX_LINE_CHARS = 600
+    private const val NATIVE_LOG_INFO_WINDOW_MS = 1000L
+    private const val NATIVE_LOG_INFO_MAX_PER_WINDOW = 40
     private const val FLUTTER_PREFS = "FlutterSharedPreferences"
     private const val INFERENCE_WAKELOCK_TIMEOUT_MS = 15L * 60L * 1000L
 
@@ -106,6 +117,130 @@ object PaiosLlamaRuntime {
     private val inferenceKeepAliveLock = Any()
     private var inferenceKeepAliveCount: Int = 0
     private var inferenceWakeLock: PowerManager.WakeLock? = null
+
+    // ── Native Stderr Capture & Diagnostics Log Ring Buffer (#162) ───────────
+
+    private val nativeStderrPipeInstalled = AtomicBoolean(false)
+    private val nativeLogLock = Any()
+    private val recentNativeLogs = ArrayDeque<Pair<String, String>>(NATIVE_LOG_BUFFER_MAX)
+
+    @Volatile
+    var nativeLogSink: ((level: String, message: String) -> Unit)? = null
+
+    fun emitNativeLog(level: String, message: String) {
+        val clean = message.trim()
+        if (clean.isEmpty()) return
+        val normalizedLevel = when (level.lowercase(Locale.ROOT)) {
+            "error", "e" -> "error"
+            "warn", "warning", "w" -> "warn"
+            else -> "info"
+        }
+        val clipped = if (clean.length > NATIVE_LOG_MAX_LINE_CHARS) {
+            clean.substring(0, NATIVE_LOG_MAX_LINE_CHARS) + "…"
+        } else {
+            clean
+        }
+        synchronized(nativeLogLock) {
+            while (recentNativeLogs.size >= NATIVE_LOG_BUFFER_MAX) {
+                recentNativeLogs.removeFirst()
+            }
+            recentNativeLogs.addLast(normalizedLevel to clipped)
+        }
+        runCatching {
+            nativeLogSink?.invoke(normalizedLevel, clipped)
+        }
+    }
+
+    fun replayNativeLogs(sink: (level: String, message: String) -> Unit) {
+        val snapshot = synchronized(nativeLogLock) {
+            recentNativeLogs.toList()
+        }
+        for ((level, msg) in snapshot) {
+            runCatching { sink(level, msg) }
+        }
+    }
+
+    private fun classifyNativeLogLevel(line: String): String {
+        val lower = line.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("error") ||
+                lower.contains("fail") ||
+                lower.contains("abort") ||
+                lower.contains("oom") ||
+                lower.contains("fatal") -> "error"
+            lower.contains("warn") ||
+                lower.contains("low") ||
+                lower.contains("fallback") -> "warn"
+            else -> "info"
+        }
+    }
+
+    fun installNativeStderrPipe() {
+        if (!nativeStderrPipeInstalled.compareAndSet(false, true)) return
+        runCatching {
+            val pipeFds = Os.pipe()
+            val readFd = pipeFds[0]
+            val writeFd = pipeFds[1]
+            Os.dup2(writeFd, OsConstants.STDERR_FILENO)
+            runCatching { Os.close(writeFd) }
+
+            val readerThread = Thread({
+                var windowStartMs = SystemClock.elapsedRealtime()
+                var infoInWindow = 0
+                var lastInfoLine: String? = null
+                try {
+                    FileInputStream(readFd).bufferedReader().use { reader ->
+                        while (true) {
+                            val rawLine = reader.readLine() ?: break
+                            val segment = if (rawLine.contains('\r')) {
+                                rawLine.substringAfterLast('\r')
+                            } else {
+                                rawLine
+                            }
+                            val line = segment.trim()
+                            if (line.isEmpty()) continue
+                            // Skip llama.cpp loading dot spam (e.g. "....")
+                            if (line.all { it == '.' || it == ' ' || it == '\t' }) continue
+
+                            val level = classifyNativeLogLevel(line)
+                            when (level) {
+                                "error" -> Log.e(NATIVE_STDERR_TAG, line)
+                                "warn" -> Log.w(NATIVE_STDERR_TAG, line)
+                                else -> Log.i(NATIVE_STDERR_TAG, line)
+                            }
+
+                            if (level == "info") {
+                                if (line == lastInfoLine) continue
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - windowStartMs >= NATIVE_LOG_INFO_WINDOW_MS) {
+                                    windowStartMs = now
+                                    infoInWindow = 0
+                                }
+                                if (infoInWindow >= NATIVE_LOG_INFO_MAX_PER_WINDOW) {
+                                    continue
+                                }
+                                infoInWindow += 1
+                                lastInfoLine = line
+                            } else {
+                                lastInfoLine = null
+                            }
+
+                            emitNativeLog(level, line)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Native stderr reader terminated: ${t.message}")
+                } finally {
+                    runCatching { Os.close(readFd) }
+                }
+            }, "paios-native-stderr")
+            readerThread.isDaemon = true
+            readerThread.start()
+        }.onFailure { err ->
+            nativeStderrPipeInstalled.set(false)
+            Log.w(TAG, "Failed to install native stderr pipe: ${err.message}")
+        }
+    }
 
     // ── Keep-Alive WakeLock & Foreground Service ──────────────────────────────
 
@@ -229,10 +364,75 @@ object PaiosLlamaRuntime {
         if (npuMode == 2) {
             runCatching {
                 val helperPath = File(appCtx.applicationInfo.nativeLibraryDir, "libg4_helper.so").absolutePath
-                android.system.Os.setenv("G4_HELPER_EXE", helperPath, true)
+                Os.setenv("G4_HELPER_EXE", helperPath, true)
             }.onFailure { err ->
                 Log.w(TAG, "Failed to set G4_HELPER_EXE: ${err.message}")
             }
+        }
+    }
+
+    private fun computeGgufTotalSizeMb(modelPath: String?): Long {
+        if (modelPath.isNullOrBlank()) return 0L
+        return runCatching {
+            val file = File(modelPath)
+            if (!file.exists() || !file.isFile) return@runCatching 0L
+            val shardMatch = SPLIT_SHARD_REGEX.matchEntire(file.name)
+            val totalBytes = if (shardMatch != null) {
+                val prefix = shardMatch.groupValues[1]
+                val parent = file.parentFile
+                val shards = parent?.listFiles()?.filter { candidate ->
+                    candidate.isFile &&
+                        SPLIT_SHARD_REGEX.matchEntire(candidate.name)?.groupValues?.get(1) == prefix
+                }
+                if (!shards.isNullOrEmpty()) {
+                    shards.sumOf { it.length() }
+                } else {
+                    file.length()
+                }
+            } else {
+                file.length()
+            }
+            totalBytes / (1024L * 1024L)
+        }.getOrDefault(0L)
+    }
+
+    fun configureG4MemoryGuardEnv(appCtx: Context, npuMode: Int, modelPath: String? = null) {
+        if (npuMode != 2) return
+        runCatching {
+            val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(memInfo)
+
+            val availMb = memInfo.availMem / (1024L * 1024L)
+            val totalRamMb = memInfo.totalMem / (1024L * 1024L)
+            val modelSizeMb = computeGgufTotalSizeMb(modelPath)
+
+            val baseFloorMb = if (totalRamMb in 1L until 8192L) 4096L else 5120L
+            val rawMinFreeMb = maxOf(baseFloorMb, modelSizeMb + 1800L)
+            val safeMinFreeMb = if (totalRamMb > 0L) {
+                minOf(rawMinFreeMb, (totalRamMb * 75L) / 100L)
+            } else {
+                rawMinFreeMb
+            }
+
+            Os.setenv("G4NPU_MIN_FREE_MB", safeMinFreeMb.toString(), true)
+
+            val disableExperts = !modelPath.isNullOrBlank() && (memInfo.lowMemory || availMb < safeMinFreeMb)
+            val expertsMode = if (disableExperts) "0" else "rot"
+            Os.setenv("G4NPU_EXPERTS", expertsMode, true)
+
+            val level = if (disableExperts || memInfo.lowMemory) "warn" else "info"
+            val msg =
+                "[G4NPU] guard: avail=${availMb}MB, total=${totalRamMb}MB, " +
+                    "model=${modelSizeMb}MB, minFree=${safeMinFreeMb}MB, experts=$expertsMode"
+            if (level == "warn") {
+                Log.w(TAG, msg)
+            } else {
+                Log.i(TAG, msg)
+            }
+            emitNativeLog(level, msg)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to configure G4 memory guard env: ${err.message}")
         }
     }
 
@@ -255,6 +455,7 @@ object PaiosLlamaRuntime {
             packCacheDir.absolutePath,
             npuMode
         )
+        configureG4MemoryGuardEnv(appCtx, npuMode)
         val json = JSONObject(raw)
         if (json.optBoolean("ok", false)) {
             backendInitialized = true
@@ -331,6 +532,7 @@ object PaiosLlamaRuntime {
 
             // Clear cached model state before C++ calls unload_locked() so callers never see stale state on failure
             clearLoadedState()
+            configureG4MemoryGuardEnv(appCtx, npuMode, modelPath)
 
             val raw = PaiosLlamaBridge.nativeLoadModel(
                 modelPath,

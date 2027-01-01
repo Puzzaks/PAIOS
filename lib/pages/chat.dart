@@ -1088,8 +1088,18 @@ class ChatPageState extends State<ChatPage> {
                                                                           .isNotEmpty
                                                                       ? engine
                                                                           .status
-                                                                      : engine.dict.value(
-                                                                          "chat_aicore_unavailable_desc")),
+                                                                      : (_isRemoteApiActive(
+                                                                                  engine) ||
+                                                                              _isLlamaBackend(
+                                                                                  engine)
+                                                                          ? engine
+                                                                              .dict
+                                                                              .value(
+                                                                                  "chat_error_title")
+                                                                          : engine
+                                                                              .dict
+                                                                              .value(
+                                                                                  "chat_aicore_unavailable_desc"))),
                                                       style: textTheme
                                                           .bodySmall
                                                           ?.copyWith(

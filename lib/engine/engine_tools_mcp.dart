@@ -536,20 +536,28 @@ extension AIEngineToolsMcp on AIEngine {
               ? args['downsample'] as bool
               : config.downsampleImages;
           try {
-            final res = (isLlamaBackend && llamaService.isModelLoaded)
-                ? await llamaService.generateInternalInference(
-                    instructions: '',
+            final res = (isRemoteApiBackend && isRemoteApiReady)
+                ? await _generateInternalInferenceRemoteApi(
                     prompt: promptText,
+                    instructions: '',
                     maxTokens: tokens > 0 ? tokens : 512,
                     temperature: temperature,
                   )
-                : await gemini.generateText(
-                    prompt: promptText,
-                    imageBase64: (imageBase64 != null && imageBase64.isNotEmpty)
-                        ? imageBase64
-                        : null,
-                    downsample: downsample,
-                  );
+                : (isLlamaBackend && llamaService.isModelLoaded)
+                    ? await llamaService.generateInternalInference(
+                        instructions: '',
+                        prompt: promptText,
+                        maxTokens: tokens > 0 ? tokens : 512,
+                        temperature: temperature,
+                      )
+                    : await gemini.generateText(
+                        prompt: promptText,
+                        imageBase64:
+                            (imageBase64 != null && imageBase64.isNotEmpty)
+                                ? imageBase64
+                                : null,
+                        downsample: downsample,
+                      );
             return {
               'prompt': promptText,
               'response': res,

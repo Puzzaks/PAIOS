@@ -10,7 +10,9 @@ import '../../services/remote_openai_service.dart';
 import '../support/elements.dart';
 
 class RemoteApiModelSettingsPage extends StatefulWidget {
-  const RemoteApiModelSettingsPage({super.key});
+  final bool embedded;
+
+  const RemoteApiModelSettingsPage({super.key, this.embedded = false});
 
   @override
   State<RemoteApiModelSettingsPage> createState() =>
@@ -617,6 +619,8 @@ class _RemoteApiModelSettingsPageState
 
         return SliverPageScaffold(
           title: 'Remote OpenAI API (BYOK)',
+          embedded: widget.embedded,
+          showBackButton: true,
           bottomSpacing: 40,
           children: [
             const SizedBox(height: 12),

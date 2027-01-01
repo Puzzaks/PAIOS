@@ -129,6 +129,8 @@ extension AIEngineRemoteApi on AIEngine {
     }
 
     await _exitDemoModeForLocalGguf();
+    await _statusSubscription?.cancel();
+    _statusSubscription = null;
     if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
       modelInfo = {};
     }

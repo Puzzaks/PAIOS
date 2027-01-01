@@ -7,6 +7,24 @@
   },
   {
     "type": "link",
+    "collection": "advancedlinks",
+    "name": "Tensor G6 NPU Kernels (HuggingFace)",
+    "value": "https://huggingface.co/xThr45hx/Tensor_G6-NPU-kernels"
+  },
+  {
+    "type": "link",
+    "collection": "modeldocs",
+    "name": "llama.cpp (Local GGUF Engine)",
+    "value": "https://github.com/ggml-org/llama.cpp"
+  },
+  {
+    "type": "link",
+    "collection": "modeldocs",
+    "name": "Pixel Tensor G6 NPU Backend (pixel-tensor-npu)",
+    "value": "https://github.com/xThr45hx-npu/pixel-tensor-npu"
+  },
+  {
+    "type": "link",
     "collection": "modeldocs",
     "name": "Gemini Nano Availability",
     "value": "https://developers.google.com/ml-kit/genai#prompt-device"

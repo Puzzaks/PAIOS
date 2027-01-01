@@ -5,6 +5,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/storage/file_access_service.dart';
 import 'package:intl/intl.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:provider/provider.dart';
 import 'package:geminilocal/pages/support/paios_motion_blur.dart';
 import 'package:share_plus/share_plus.dart';
@@ -151,8 +152,10 @@ class PromptViewerPageState extends State<PromptViewerPage> {
                   body: CustomScrollView(
                     slivers: [
                       SliverToBoxAdapter(
-                        child: PaiosMotionBlur(
-                          child: Column(
+                        child: M3xAdaptiveContentFrame(
+                          maxWidth: 880.0,
+                          child: PaiosMotionBlur(
+                            child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               content.isEmpty
@@ -181,6 +184,7 @@ class PromptViewerPageState extends State<PromptViewerPage> {
                                 ),
                             ],
                           ),
+                        ),
                         ),
                       ),
                     ],

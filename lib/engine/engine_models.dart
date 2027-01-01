@@ -249,6 +249,7 @@ extension AIEngineModels on AIEngine {
 
   bool get isAiCoreKnownUnavailable {
     if (isDemoMode) return false;
+    if (isRemoteApiBackend && isRemoteApiReady) return false;
     if (isLlamaBackend &&
         (llamaService.isModelLoaded || llamaService.isLoadingModel)) {
       return false;
@@ -387,7 +388,7 @@ extension AIEngineModels on AIEngine {
   /// `demo_mode_enabled` to Hive so only explicit user taps in [setDemoMode]
   /// lock the preference.
   Future<bool> _maybeAutoEnableUnsupportedDebugDemo() async {
-    if (isLlamaBackend) return false;
+    if (isLlamaBackend || isRemoteApiBackend) return false;
     if (_disposed) return false;
     final shouldActivate = AIEngine.shouldAutoEnableUnsupportedDebugDemo(
       isDebugMode: kDebugMode,
@@ -460,6 +461,19 @@ extension AIEngineModels on AIEngine {
       notifyRemoteConfigChanged('model');
       _notify();
     } else {
+      if (isRemoteApiBackend) {
+        if (modelInfo['isDemoMode'] == true) {
+          modelInfo = {};
+        }
+        isAvailable = isRemoteApiReady;
+        isInitialized = isRemoteApiReady;
+        isError = false;
+        status = '';
+        await log("demo", "info", "PAIOS Demo Mode disabled", sendRemote: false);
+        notifyRemoteConfigChanged('model');
+        _notify();
+        return;
+      }
       if (isLlamaBackend) {
         if (modelInfo['isDemoMode'] == true) {
           modelInfo = {};
@@ -511,14 +525,18 @@ extension AIEngineModels on AIEngine {
       llamaService.isModelLoaded &&
       llamaService.supportsThinking;
 
-  bool get isActiveBackendThinkingAvailable => isLlamaBackend
-      ? isLlamaThinkingAvailable
-      : (isNanoV4Active || isThinkingModeAvailable);
+  bool get isActiveBackendThinkingAvailable {
+    if (isRemoteApiBackend) return true;
+    return isLlamaBackend
+        ? isLlamaThinkingAvailable
+        : (isNanoV4Active || isThinkingModeAvailable);
+  }
 
   bool get effectiveEnableThinking =>
       isActiveBackendThinkingAvailable ? config.enableThinking : false;
 
   String get activeModelName {
+    if (isRemoteApiBackend) return activeRemoteApiModelName;
     if (isLlamaBackend) {
       if (llamaService.isLoadingModel) {
         return dict.value('gguf_loading');
@@ -728,10 +746,10 @@ extension AIEngineModels on AIEngine {
     _notify();
   }
 
-  bool get showPerformanceStats => config.showPerformanceStats;
   Future<void> setShowPerformanceStats(bool value) async {
     config.showPerformanceStats = value;
     await config.saveModelConfig();
+    notifyRemoteConfigChanged('model');
     _notify();
   }
 

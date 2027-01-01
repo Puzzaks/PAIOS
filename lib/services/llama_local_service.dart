@@ -7,7 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../parts/gemini.dart';
-import 'llama_ffi_bridge.dart';
+import 'llama_ffi_bridge_stub.dart'
+    if (dart.library.ffi) 'llama_ffi_bridge.dart';
 
 class LlamaDeviceInfo {
   final String abi;
@@ -334,6 +335,13 @@ class LlamaLocalService extends ChangeNotifier {
       EventChannel('page.puzzak.paios/llama_events');
   static const EventChannel _downloadEventChannel =
       EventChannel('page.puzzak.paios/llama_download_events');
+  static const EventChannel _nativeLogEventChannel =
+      EventChannel('page.puzzak.paios/llama_native_logs');
+
+  static final RegExp _g4NpuMoeModelRegex = RegExp(
+    r'g4npu|moe|a1b|lfm2\.5-8b',
+    caseSensitive: false,
+  );
 
   static const List<CuratedGgufPreset> curatedPresets = [
     CuratedGgufPreset(
@@ -756,6 +764,7 @@ class LlamaLocalService extends ChangeNotifier {
   bool _downloadCancelled = false;
   bool _usingNativeDownloader = false;
   StreamSubscription<dynamic>? _nativeDownloadSub;
+  StreamSubscription<dynamic>? _nativeLogSub;
   Completer<String?>? _nativeDownloadCompleter;
   bool _disposed = false;
   bool _backendInitializedOnce = false;
@@ -882,6 +891,8 @@ class LlamaLocalService extends ChangeNotifier {
     int nCtx = 4096,
     String kvCacheType = 'f16',
     bool npuMode = false,
+    bool isG4Npu = false,
+    String? modelName,
   }) {
     if (modelBytes <= 0) return 0;
     final String normalizedKv = kvCacheType.trim().toLowerCase();
@@ -889,6 +900,14 @@ class LlamaLocalService extends ChangeNotifier {
         ? 0.30
         : (normalizedKv == 'q8_0' ? 0.55 : 1.0);
     final int kvBytes = (nCtx * 64 * 1024 * kvMult).round();
+    final bool isG4MoeOrLarge = npuMode &&
+        isG4Npu &&
+        ((modelName != null && _g4NpuMoeModelRegex.hasMatch(modelName)) ||
+            modelBytes >= 3500 * 1024 * 1024);
+    if (isG4MoeOrLarge) {
+      const int g4MoeOverheadBytes = 1024 * 1024 * 1024;
+      return (modelBytes * 2.0).round() + kvBytes + g4MoeOverheadBytes;
+    }
     final double modelMult = npuMode ? 1.8 : 1.15;
     return (modelBytes * modelMult).round() + kvBytes;
   }
@@ -899,6 +918,8 @@ class LlamaLocalService extends ChangeNotifier {
     String kvCacheType = 'f16',
     int ramReserveMb = 1536,
     bool npuMode = false,
+    bool isG4Npu = false,
+    String? modelName,
   }) {
     if (_deviceInfo == null ||
         _deviceInfo!.totalRamBytes <= 0 ||
@@ -913,6 +934,8 @@ class LlamaLocalService extends ChangeNotifier {
       nCtx: nCtx,
       kvCacheType: kvCacheType,
       npuMode: npuMode,
+      isG4Npu: isG4Npu,
+      modelName: modelName,
     );
     final int totalUsable = (_deviceInfo!.totalRamBytes * 0.55).round();
     final int availRam = _deviceInfo!.availRamBytes;
@@ -1080,8 +1103,42 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  void _ensureNativeLogStreamAttached() {
+    if (_disposed || _nativeLogSub != null || kIsWeb || !Platform.isAndroid) {
+      return;
+    }
+    try {
+      _nativeLogSub = _nativeLogEventChannel.receiveBroadcastStream().listen(
+        (dynamic event) {
+          if (_disposed) return;
+          if (event is Map) {
+            final rawLevel =
+                event['level']?.toString().trim().toLowerCase() ?? 'info';
+            final level = rawLevel.isNotEmpty ? rawLevel : 'info';
+            final message = event['message']?.toString().trim() ?? '';
+            if (message.isNotEmpty) {
+              _log(level, '[native] $message');
+            }
+          } else if (event is String) {
+            final message = event.trim();
+            if (message.isNotEmpty) {
+              _log('info', '[native] $message');
+            }
+          }
+        },
+        onError: (_) {
+          // Best-effort native log stream; ignore missing channel errors.
+        },
+        cancelOnError: false,
+      );
+    } catch (_) {
+      // Ignore on environments without native log event channel.
+    }
+  }
+
   Future<void> refreshStatus() async {
     if (!_supportsLocalLlama) return;
+    _ensureNativeLogStreamAttached();
     if (_isWindowsPlatform) {
       try {
         final rawInfo = await LlamaFfiBridge.instance.getDeviceInfo();
@@ -1742,6 +1799,8 @@ class LlamaLocalService extends ChangeNotifier {
       await for (final dynamic event in rawStream) {
         if (event is Map) {
           final aiEvent = AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
+          int? doneTtftMs;
+          double? doneTps;
           if (event['status'] == 'Loading' && event['prefillTotal'] != null) {
             _prefillProcessed =
                 LlamaDeviceInfo._asInt(event['prefillProcessed']);
@@ -1756,25 +1815,36 @@ class LlamaLocalService extends ChangeNotifier {
             final respMap = rawResp is Map ? rawResp : null;
             final tokenCount = resp?.tokenCount ?? 0;
             final genTimeMs = resp?.generationTimeMs ?? 0;
-            final ttftMs = (respMap?['ttftMs'] as num?)?.toInt() ?? 0;
-            final rawTps = respMap?['tps'];
+            final rawTtft = respMap?['ttftMs'] ?? resp?.ttftMs;
+            final int? parsedTtftMs = rawTtft is num
+                ? rawTtft.toInt()
+                : (rawTtft is String ? int.tryParse(rawTtft) : null);
+            doneTtftMs =
+                (parsedTtftMs != null && parsedTtftMs >= 0) ? parsedTtftMs : null;
+            final int ttftMsForCalc = doneTtftMs ?? 0;
+            final rawTps =
+                respMap?['tps'] ?? respMap?['tokPerSec'] ?? resp?.tokPerSec;
             final double? nativeTps = rawTps is num && rawTps.toDouble() > 0
                 ? rawTps.toDouble()
                 : null;
-            final int decodeMs =
-                (ttftMs > 0 && genTimeMs > ttftMs) ? (genTimeMs - ttftMs) : genTimeMs;
+            final int decodeMs = (ttftMsForCalc > 0 && genTimeMs > ttftMsForCalc)
+                ? (genTimeMs - ttftMsForCalc)
+                : genTimeMs;
             final double tpsVal = nativeTps ??
-                (decodeMs > 0 ? (tokenCount * 1000.0 / decodeMs) : 0.0);
+                (decodeMs > 0 && tokenCount > 0
+                    ? (tokenCount * 1000.0 / decodeMs)
+                    : 0.0);
+            doneTps = tpsVal > 0 ? tpsVal : null;
             if (seqId == 0) {
-              _lastDoneTtftMs = ttftMs > 0 ? ttftMs : null;
-              _lastDoneTps = tpsVal > 0 ? tpsVal : null;
+              _lastDoneTtftMs = doneTtftMs;
+              _lastDoneTps = doneTps;
               _lastDoneGenTimeMs = genTimeMs > 0 ? genTimeMs : null;
               _lastDoneTokenCount = tokenCount > 0 ? tokenCount : null;
             }
             final tps = tpsVal.toStringAsFixed(1);
             _log(
               'info',
-              'GGUF: Generation completed: ${tokenCount}t in ${genTimeMs}ms ($tps t/s, ttft=${ttftMs}ms)',
+              'GGUF: Generation completed: ${tokenCount}t in ${genTimeMs}ms ($tps t/s, ttft=${doneTtftMs ?? 0}ms)',
             );
           } else if (aiEvent.status == AiEventStatus.error) {
             _resetPrefillProgress();
@@ -1808,12 +1878,32 @@ class LlamaLocalService extends ChangeNotifier {
                 tokenCount: origResp.tokenCount,
                 generationTimeMs: origResp.generationTimeMs,
                 finishReason: origResp.finishReason,
+                ttftMs: doneTtftMs ?? origResp.ttftMs,
+                tokPerSec: doneTps ?? origResp.tokPerSec,
               ),
               error: aiEvent.error,
               reason: aiEvent.reason,
               thought: parsed.thought.isNotEmpty
                   ? parsed.thought
                   : aiEvent.thought,
+            );
+          } else if (aiEvent.status == AiEventStatus.done &&
+              aiEvent.response != null) {
+            final origResp = aiEvent.response!;
+            yield AiEvent(
+              status: aiEvent.status,
+              response: AiResponse(
+                text: origResp.text,
+                chunk: origResp.chunk,
+                tokenCount: origResp.tokenCount,
+                generationTimeMs: origResp.generationTimeMs,
+                finishReason: origResp.finishReason,
+                ttftMs: doneTtftMs ?? origResp.ttftMs,
+                tokPerSec: doneTps ?? origResp.tokPerSec,
+              ),
+              error: aiEvent.error,
+              reason: aiEvent.reason,
+              thought: aiEvent.thought,
             );
           } else {
             yield aiEvent;
@@ -3242,6 +3332,11 @@ class LlamaLocalService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    final logSub = _nativeLogSub;
+    _nativeLogSub = null;
+    if (logSub != null) {
+      unawaited(logSub.cancel().catchError((_) {}));
+    }
     _downloadQueue.clear();
     cancelDownload();
     super.dispose();

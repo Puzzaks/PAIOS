@@ -58,6 +58,14 @@ extension AIEngineStreaming on AIEngine {
       _notify();
       return;
     }
+    if (isRemoteApiBackend && !isDemoMode) {
+      return _initRemoteApiEngine(
+        includeTools: includeTools,
+        hasAttachedImage: hasAttachedImage,
+        maxHistoryCharsOverride: maxHistoryCharsOverride,
+        maxSystemPromptCharsOverride: maxSystemPromptCharsOverride,
+      );
+    }
     if (isInitializing) return;
     final int myInitToken = ++_initToken;
     isInitializing = true;
@@ -219,7 +227,8 @@ extension AIEngineStreaming on AIEngine {
       if (t.name == 'query_local_ai' || t.name == 'get_ai_status') {
         return false;
       }
-      if (t.name == 'query_aicore_documentation' && isLlamaBackend) {
+      if (t.name == 'query_aicore_documentation' &&
+          (isLlamaBackend || isRemoteApiBackend)) {
         return false;
       }
       if (t.app == 'paios_mcp') {
@@ -500,6 +509,9 @@ extension AIEngineStreaming on AIEngine {
     if (isLlamaBackend) {
       unawaited(llamaService.cancelGeneration());
     }
+    if (isRemoteApiBackend) {
+      remoteApiService.cancelGeneration();
+    }
     final bool wasSynthesizing = _isSynthesizing;
     final bool hasPreservableContent = lastPrompt.isNotEmpty ||
         responseText.trim().isNotEmpty ||
@@ -524,6 +536,7 @@ extension AIEngineStreaming on AIEngine {
       }
     }
     _activeTurnChatId = null;
+    _activeTurnUsedLlama = false;
     _clearTurnVisualMemory();
     _resetTurnLifecycleFlags();
     _toolFreeFallbackUsed = false;
@@ -604,6 +617,7 @@ extension AIEngineStreaming on AIEngine {
     cumulativeGenerationMs = 0;
     cumulativeTokenCount = 0;
     _firstTokenMs = null;
+    _activeTurnUsedLlama = false;
     streamingUserMessageTime = DateTime.now();
     streamingMessageTime = DateTime.now();
     status = _dictValueOrFallback('sending_prompt', 'Sending prompt...');
@@ -841,7 +855,8 @@ extension AIEngineStreaming on AIEngine {
                 _clearThoughtChunk();
                 streamingMessageTime = null;
                 streamingUserMessageTime = null;
-                final perfStats = _consumeTurnPerformanceStats();
+                final perfStats =
+                    _consumeTurnPerformanceStats(committedText: finalAnswer);
                 if (!_disposed && Hive.isBoxOpen('paios_storage')) {
                   await chatData.appendMessage(
                     user: 'Gemini',
@@ -863,7 +878,9 @@ extension AIEngineStreaming on AIEngine {
                   chatKey: chatData.currentChat,
                   thoughtProcess:
                       trimmedThought.isNotEmpty ? trimmedThought : null,
-                  totalTokens: cumulativeTokenCount,
+                  totalTokens: perfStats.tokenCount ?? cumulativeTokenCount,
+                  ttftMs: perfStats.ttftMs,
+                  tokPerSec: perfStats.tokPerSec,
                 );
                 if (submittedViaVoice) {
                   await _tagRecentContextMessagesViaVoice(count: 1);
@@ -1010,6 +1027,7 @@ extension AIEngineStreaming on AIEngine {
     cumulativeGenerationMs = 0;
     cumulativeTokenCount = 0;
     _firstTokenMs = null;
+    _activeTurnUsedLlama = false;
     streamingUserMessageTime = DateTime.now();
     streamingMessageTime = DateTime.now();
     status = _dictValueOrFallback('sending_prompt', 'Sending prompt...');
@@ -1322,6 +1340,7 @@ extension AIEngineStreaming on AIEngine {
 
           case AiEventStatus.done:
             receivedTerminalEvent = true;
+            _generationStopwatch.stop();
             _appendThoughtChunk(event.thought);
             if (event.response != null) {
               final doneResp = event.response!;
@@ -1343,6 +1362,8 @@ extension AIEngineStreaming on AIEngine {
                   generationTimeMs:
                       doneResp.generationTimeMs ?? response.generationTimeMs,
                   finishReason: doneResp.finishReason ?? response.finishReason,
+                  ttftMs: doneResp.ttftMs ?? response.ttftMs,
+                  tokPerSec: doneResp.tokPerSec ?? response.tokPerSec,
                 );
               }
             }
@@ -1595,6 +1616,7 @@ extension AIEngineStreaming on AIEngine {
 
               if (shouldContinue) {
                 // Model was cut off by timeout / token limit / mid-JSON — snapshot stats, start silent continuation
+                _generationStopwatch.start();
                 cumulativeGenerationMs += response.generationTimeMs?.toInt() ?? 0;
                 cumulativeTokenCount += response.tokenCount?.toInt() ?? 0;
                 if (_isMissingFinishReason(doneReason) &&
@@ -2002,6 +2024,7 @@ extension AIEngineStreaming on AIEngine {
 
           case AiEventStatus.done:
             receivedTerminalEvent = true;
+            _generationStopwatch.stop();
             _appendThoughtChunk(event.thought);
             if (event.response != null) {
               final doneResp = event.response!;
@@ -2026,6 +2049,8 @@ extension AIEngineStreaming on AIEngine {
                   generationTimeMs:
                       doneResp.generationTimeMs ?? response.generationTimeMs,
                   finishReason: doneResp.finishReason ?? response.finishReason,
+                  ttftMs: doneResp.ttftMs ?? response.ttftMs,
+                  tokPerSec: doneResp.tokPerSec ?? response.tokPerSec,
                 );
               }
             }
@@ -2053,6 +2078,7 @@ extension AIEngineStreaming on AIEngine {
 
             final bool shouldContinue = _shouldContinueOnDone(doneReason, responseText);
             if (shouldContinue) {
+              _generationStopwatch.start();
               cumulativeGenerationMs += response.generationTimeMs?.toInt() ?? 0;
               cumulativeTokenCount += response.tokenCount?.toInt() ?? 0;
               if (_isMissingFinishReason(doneReason)) {
@@ -2262,6 +2288,7 @@ extension AIEngineStreaming on AIEngine {
 
           case AiEventStatus.done:
             receivedTerminalEvent = true;
+            _generationStopwatch.stop();
             _appendThoughtChunk(event.thought);
             if (event.response != null) {
               final doneResp = event.response!;
@@ -2277,6 +2304,8 @@ extension AIEngineStreaming on AIEngine {
                   generationTimeMs:
                       doneResp.generationTimeMs ?? response.generationTimeMs,
                   finishReason: doneResp.finishReason ?? response.finishReason,
+                  ttftMs: doneResp.ttftMs ?? response.ttftMs,
+                  tokPerSec: doneResp.tokPerSec ?? response.tokPerSec,
                 );
               }
             }
@@ -2355,6 +2384,7 @@ extension AIEngineStreaming on AIEngine {
                 _continuationCount <= 1 &&
                 _shouldContinueOnDone(contDoneReason, responseText)) {
               _continuationZeroAddedRetried = true;
+              _generationStopwatch.start();
               await log("model", "info",
                   "Continuation #$_continuationCount added 0 chars; retrying once with tail anchor.",
                   sendRemote: false);
@@ -2372,6 +2402,7 @@ extension AIEngineStreaming on AIEngine {
 
             if (cutAgain) {
               // Snapshot this session's stats into cumulative before starting the next round
+              _generationStopwatch.start();
               cumulativeGenerationMs += response.generationTimeMs?.toInt() ?? 0;
               cumulativeTokenCount += response.tokenCount?.toInt() ?? 0;
               if (_isMissingFinishReason(contDoneReason) &&
@@ -2491,7 +2522,9 @@ extension AIEngineStreaming on AIEngine {
                 responseText = "";
                 final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
                 final commitTime = streamingMessageTime ?? DateTime.now();
-                final perfStats = _consumeTurnPerformanceStats();
+                final perfStats = _consumeTurnPerformanceStats(
+                  committedText: committedSynthesis,
+                );
                 if (!_disposed && Hive.isBoxOpen('paios_storage')) {
                   await chatData.appendMessage(
                     user: "Gemini",
@@ -2571,7 +2604,9 @@ extension AIEngineStreaming on AIEngine {
             responseText = "";
             final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
             final commitTime = streamingMessageTime ?? DateTime.now();
-            final perfStats = _consumeTurnPerformanceStats();
+            final perfStats = _consumeTurnPerformanceStats(
+              committedText: committedSynthesis,
+            );
             if (!_disposed && Hive.isBoxOpen('paios_storage')) {
               await chatData.appendMessage(
                 user: "Gemini",
@@ -2665,7 +2700,8 @@ extension AIEngineStreaming on AIEngine {
     streamingUserMessageTime = null;
     lastPrompt = "";
     _currentSynthesisPrompt = "";
-    final perfStats = _consumeTurnPerformanceStats();
+    final perfStats =
+        _consumeTurnPerformanceStats(committedText: cleanedMessage);
     if (_disposed || !Hive.isBoxOpen('paios_storage')) {
       return;
     }
@@ -2711,8 +2747,10 @@ extension AIEngineStreaming on AIEngine {
       committedText: cleanedMessage,
       chatKey: switchedCommitted ? targetChatId : chatData.currentChat,
       thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
-      totalTokens:
-          cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0),
+      totalTokens: perfStats.tokenCount ??
+          (cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0)),
+      ttftMs: perfStats.ttftMs,
+      tokPerSec: perfStats.tokPerSec,
     );
     await log("mesh", "info", logNote);
     _checkAndTriggerTitle();
@@ -3305,6 +3343,7 @@ extension AIEngineStreaming on AIEngine {
 
           case AiEventStatus.done:
             receivedTerminalEvent = true;
+            _generationStopwatch.stop();
             _appendThoughtChunk(event.thought);
             if (event.response != null) {
               final doneResp = event.response!;
@@ -3330,6 +3369,8 @@ extension AIEngineStreaming on AIEngine {
                   generationTimeMs:
                       doneResp.generationTimeMs ?? response.generationTimeMs,
                   finishReason: doneResp.finishReason ?? response.finishReason,
+                  ttftMs: doneResp.ttftMs ?? response.ttftMs,
+                  tokPerSec: doneResp.tokPerSec ?? response.tokPerSec,
                 );
               }
             }
@@ -3375,6 +3416,7 @@ extension AIEngineStreaming on AIEngine {
             final bool shouldContinue = _shouldContinueOnDone(doneReason, responseText);
 
             if (shouldContinue) {
+              _generationStopwatch.start();
               cumulativeGenerationMs += response.generationTimeMs?.toInt() ?? 0;
               cumulativeTokenCount += response.tokenCount?.toInt() ?? 0;
               if (_isMissingFinishReason(doneReason) &&

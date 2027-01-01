@@ -36,6 +36,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -69,6 +70,7 @@ class PaiosLlamaPlugin :
         private const val METHOD_CHANNEL = "page.puzzak.paios/llama"
         private const val EVENT_CHANNEL = "page.puzzak.paios/llama_events"
         private const val DOWNLOAD_EVENT_CHANNEL = "page.puzzak.paios/llama_download_events"
+        private const val NATIVE_LOG_EVENT_CHANNEL = "page.puzzak.paios/llama_native_logs"
         private const val REQUEST_PICK_GGUF = 4209
         private const val PARALLEL_CONNECTIONS = 3
         private const val PARALLEL_MIN_BYTES = 8L * 1024L * 1024L
@@ -87,6 +89,7 @@ class PaiosLlamaPlugin :
     private lateinit var methodChannel: MethodChannel
     private lateinit var eventChannel: EventChannel
     private lateinit var downloadEventChannel: EventChannel
+    private lateinit var nativeLogEventChannel: EventChannel
     private lateinit var appContext: Context
 
     private lateinit var modelsDir: File
@@ -102,11 +105,13 @@ class PaiosLlamaPlugin :
     private var pendingPickResult: MethodChannel.Result? = null
     private var memoryTrimCallbacks: ComponentCallbacks2? = null
 
-    @Volatile
-    private var currentStreamCancelled: AtomicBoolean? = null
+    private val activeStreamCancels = ConcurrentHashMap<Int, AtomicBoolean>()
 
     @Volatile
     private var downloadEventSink: EventChannel.EventSink? = null
+
+    @Volatile
+    private var nativeLogEventSink: EventChannel.EventSink? = null
 
     @Volatile
     private var activeDownloadJob: Job? = null
@@ -137,6 +142,8 @@ class PaiosLlamaPlugin :
         eventChannel = EventChannel(binding.binaryMessenger, EVENT_CHANNEL)
         eventChannel.setStreamHandler(this)
 
+        PaiosLlamaRuntime.installNativeStderrPipe()
+
         downloadEventChannel = EventChannel(binding.binaryMessenger, DOWNLOAD_EVENT_CHANNEL)
         downloadEventChannel.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -147,6 +154,37 @@ class PaiosLlamaPlugin :
                 downloadEventSink = null
             }
         })
+
+        nativeLogEventChannel = EventChannel(binding.binaryMessenger, NATIVE_LOG_EVENT_CHANNEL)
+        nativeLogEventChannel.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                nativeLogEventSink = events
+                if (events != null) {
+                    PaiosLlamaRuntime.replayNativeLogs { level, msg ->
+                        mainHandler.post {
+                            if (nativeLogEventSink === events) {
+                                events.success(mapOf("level" to level, "message" to msg))
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                nativeLogEventSink = null
+            }
+        })
+
+        PaiosLlamaRuntime.nativeLogSink = { level, msg ->
+            val sink = nativeLogEventSink
+            if (sink != null) {
+                mainHandler.post {
+                    if (nativeLogEventSink === sink) {
+                        sink.success(mapOf("level" to level, "message" to msg))
+                    }
+                }
+            }
+        }
 
         val trimCallbacks = object : ComponentCallbacks2 {
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
@@ -159,11 +197,11 @@ class PaiosLlamaPlugin :
                 val nativePssMB = bytesToMb((snap["appNativePssBytes"] as? Long) ?: 0L)
                 val swapFreeMB = bytesToMb((snap["swapFreeBytes"] as? Long) ?: 0L)
                 val lowMem = (snap["lowMemory"] as? Boolean) ?: false
-                Log.w(
-                    TAG,
+                val msg =
                     "[PaiosMem] onLowMemory() availMB=$availMB appPssMB=$appPssMB " +
                         "nativePssMB=$nativePssMB swapFreeMB=$swapFreeMB lowMem=$lowMem"
-                )
+                Log.w(TAG, msg)
+                PaiosLlamaRuntime.emitNativeLog("warn", msg)
                 maybeNotifyCriticalMemory(availMB, "onLowMemory")
             }
 
@@ -182,8 +220,10 @@ class PaiosLlamaPlugin :
                 @Suppress("DEPRECATION")
                 if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || lowMem) {
                     Log.w(TAG, msg)
+                    PaiosLlamaRuntime.emitNativeLog("warn", msg)
                 } else {
                     Log.i(TAG, msg)
+                    PaiosLlamaRuntime.emitNativeLog("info", msg)
                 }
                 @Suppress("DEPRECATION")
                 val isCriticalTrim =
@@ -207,7 +247,10 @@ class PaiosLlamaPlugin :
         eventChannel.setStreamHandler(null)
         downloadEventChannel.setStreamHandler(null)
         downloadEventSink = null
-        currentStreamCancelled?.set(true)
+        nativeLogEventChannel.setStreamHandler(null)
+        nativeLogEventSink = null
+        PaiosLlamaRuntime.nativeLogSink = null
+        cancelAllActiveStreams()
         abortActiveDownloadConnections()
         activeDownloadJob?.cancel()
         activeDownloadJob = null
@@ -306,6 +349,12 @@ class PaiosLlamaPlugin :
             "unloadModel" -> handleUnloadModel(result)
 
             "cancel" -> {
+                val seqId = call.argument<Number>("seqId")?.toInt()
+                if (seqId != null) {
+                    activeStreamCancels.remove(seqId)?.set(true)
+                } else {
+                    cancelAllActiveStreams()
+                }
                 PaiosLlamaRuntime.cancelGeneration()
                 result.success(true)
             }
@@ -397,6 +446,13 @@ class PaiosLlamaPlugin :
 
     // ── EventChannel.StreamHandler ────────────────────────────────────────────
 
+    private fun cancelAllActiveStreams() {
+        for ((_, flag) in activeStreamCancels) {
+            flag.set(true)
+        }
+        activeStreamCancels.clear()
+    }
+
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         if (events == null) return
 
@@ -412,8 +468,7 @@ class PaiosLlamaPlugin :
         val imagePath = (args?.get("imagePath") as? String)?.trim() ?: ""
 
         val cancelled = AtomicBoolean(false)
-        currentStreamCancelled?.set(true)
-        currentStreamCancelled = cancelled
+        activeStreamCancels.put(seqId, cancelled)?.set(true)
 
         mainHandler.post {
             if (!cancelled.get()) {
@@ -423,6 +478,7 @@ class PaiosLlamaPlugin :
 
         if (!PaiosLlamaBridge.isLibraryLoaded) {
             val err = PaiosLlamaBridge.loadError ?: "Native library libpaios_llama.so is not loaded"
+            activeStreamCancels.remove(seqId, cancelled)
             mainHandler.post {
                 if (!cancelled.get()) {
                     events.success(mapOf("status" to "Error", "error" to err))
@@ -478,6 +534,7 @@ class PaiosLlamaPlugin :
                 val finalTokenCount = if (genTokens > 0) genTokens else streamedTokenCount
                 val elapsedMs = maxOf(1L, SystemClock.elapsedRealtime() - startTimeMs)
                 val fullText = sb.toString()
+                activeStreamCancels.remove(seqId, cancelled)
                 mainHandler.post {
                     if (!cancelled.get()) {
                         events.success(
@@ -500,6 +557,7 @@ class PaiosLlamaPlugin :
             }
 
             override fun onError(error: String) {
+                activeStreamCancels.remove(seqId, cancelled)
                 mainHandler.post {
                     if (!cancelled.get()) {
                         events.success(
@@ -532,9 +590,17 @@ class PaiosLlamaPlugin :
     }
 
     override fun onCancel(arguments: Any?) {
-        currentStreamCancelled?.set(true)
-        currentStreamCancelled = null
-        PaiosLlamaRuntime.cancelGeneration()
+        val args = arguments as? Map<*, *>
+        val seqId = (args?.get("seqId") as? Number)?.toInt()
+        if (seqId != null) {
+            activeStreamCancels.remove(seqId)?.set(true)
+            if (activeStreamCancels.isEmpty()) {
+                PaiosLlamaRuntime.cancelGeneration()
+            }
+        } else {
+            cancelAllActiveStreams()
+            PaiosLlamaRuntime.cancelGeneration()
+        }
     }
 
     // ── Device / SoC Detection ────────────────────────────────────────────────
@@ -932,8 +998,10 @@ class PaiosLlamaPlugin :
                         "lowMem=$lowMem"
                 if (lowMem || !loadOk) {
                     Log.w(TAG, memLog)
+                    PaiosLlamaRuntime.emitNativeLog("warn", memLog)
                 } else {
                     Log.i(TAG, memLog)
+                    PaiosLlamaRuntime.emitNativeLog("info", memLog)
                 }
                 val map = LinkedHashMap(jsonObjectToMap(json))
                 if (json.has("vulkan_available")) {
@@ -976,9 +1044,12 @@ class PaiosLlamaPlugin :
                         "appPss=${appPssBeforeMB}MB -> ${appPssAfterMB}MB, " +
                         "dmaBuf=${dmaAfterMB}MB, lowMem=$lowMem"
                 if (recoveredAvailMB < -64L || (wasNpu && recoveredAvailMB <= 0L && availAfterMB < 1024L)) {
-                    Log.w(TAG, "$memLog — potential vendor NPU/DMA-BUF retention")
+                    val warnMsg = "$memLog — potential vendor NPU/DMA-BUF retention"
+                    Log.w(TAG, warnMsg)
+                    PaiosLlamaRuntime.emitNativeLog("warn", warnMsg)
                 } else {
                     Log.i(TAG, memLog)
+                    PaiosLlamaRuntime.emitNativeLog("info", memLog)
                 }
                 mainHandler.post { result.success(true) }
             } catch (t: Throwable) {

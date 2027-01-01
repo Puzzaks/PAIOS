@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-31T03:15:00Z",
+  "items": [
+    {
+      "id": "paios-v1-11-ga-welcome",
+      "category": "release",
+      "icon": "auto_awesome",
+      "priority": 100,
+      "minAppVersion": "1.11.0",
+      "maxAppVersion": null,
+      "targetFlavors": ["all"],
+      "startsAt": "2026-12-30T00:00:00Z",
+      "expiresAt": null,
+      "installedPackageCheck": null,
+      "title": {
+        "en": "Welcome to PAIOS v1.11 — Local GGUF & Universal Android",
+        "uk": "Вітаємо у PAIOS v1.11 — Локальні GGUF для будь-якого Android"
+      },
+      "body": {
+        "en": "PAIOS now runs open-weight GGUF models (Qwen, Gemma, Llama, RWKV-7) 100% offline alongside Android AICore, complete with an in-app HuggingFace Explorer, Thinking Mode, Assistant Overlay parity, and LAN Web UI.",
+        "uk": "PAIOS тепер запускає відкриті GGUF-моделі (Qwen, Gemma, Llama, RWKV-7) 100% офлайн поруч із Android AICore — із вбудованим HuggingFace Explorer, Thinking Mode, оверлеєм асистента та локальним Web UI."
+      },
+      "ctaLabel": {
+        "en": "Read Release Notes",
+        "uk": "Читати список змін"
+      },
+      "ctaUrl": "https://github.com/Puzzaks/PAIOS/releases/tag/v1.11.100"
+    },
+    {
+      "id": "join-paios-testing-2026",
+      "category": "community",
+      "icon": "science",
+      "priority": 80,
+      "minAppVersion": "1.11.0",
+      "maxAppVersion": null,
+      "targetFlavors": ["all"],
+      "startsAt": "2026-12-30T00:00:00Z",
+      "expiresAt": null,
+      "installedPackageCheck": null,
+      "title": {
+        "en": "Join PAIOS Early Testing",
+        "uk": "Приєднуйтесь до тестування PAIOS"
+      },
+      "body": {
+        "en": "Want early access to v1.12 builds (Tensor G4 NPU, GGUF Vision/Audio, Remote OpenAI-compatible APIs)? Join our Telegram testing community and help shape what ships next.",
+        "uk": "Хочете ранній доступ до збірок v1.12 (Tensor G4 NPU, GGUF Vision/Audio, підтримка зовнішніх OpenAI-сумісних API)? Приєднуйтесь до нашої спільноти тестувальників у Telegram!"
+      },
+      "ctaLabel": {
+        "en": "Join Testing Group",
+        "uk": "Долучитись до тестування"
+      },
+      "ctaUrl": "https://forms.gle/jsnCGHUdtScygRh2A"
+    }
+  ]
+}

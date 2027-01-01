@@ -3,13 +3,16 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:provider/provider.dart';
 
 import '../../engine.dart';
 import '../support/elements.dart';
 
 class AiCoreModelSettingsPage extends StatelessWidget {
-  const AiCoreModelSettingsPage({super.key});
+  final bool embedded;
+
+  const AiCoreModelSettingsPage({super.key, this.embedded = false});
 
   bool get _isAndroid {
     if (kIsWeb) return false;
@@ -289,14 +292,18 @@ class AiCoreModelSettingsPage extends StatelessWidget {
                 engine.modelInfo["isDemoMode"] == true);
 
         return Scaffold(
+          backgroundColor: embedded ? Colors.transparent : null,
           appBar: AppBar(
+            backgroundColor: embedded ? Colors.transparent : null,
             title: Text(engine.dict.value("settings_model_aicore_title")),
           ),
           body: SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 40),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+            child: M3xAdaptiveContentFrame(
+              maxWidth: 880.0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                 Category.settings(
                   title: engine.dict.value("aicore_channel"),
                   context: context,
@@ -656,6 +663,7 @@ class AiCoreModelSettingsPage extends StatelessWidget {
                   ],
                 ]),
               ],
+            ),
             ),
           ),
         );

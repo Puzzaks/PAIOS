@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:provider/provider.dart';
 
 import '../../engine.dart';
@@ -13,7 +14,9 @@ import '../support/elements.dart';
 import 'hf_explorer.dart';
 
 class LlamaModelSettingsPage extends StatefulWidget {
-  const LlamaModelSettingsPage({super.key});
+  final bool embedded;
+
+  const LlamaModelSettingsPage({super.key, this.embedded = false});
 
   @override
   State<LlamaModelSettingsPage> createState() => _LlamaModelSettingsPageState();
@@ -41,12 +44,17 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
     }
   }
 
-  String _cpuModeLabel(AIEngine engine, LlamaDeviceInfo? info) {
+  bool _isX64Abi(LlamaDeviceInfo? info) {
     final String abi = (info?.abi ?? '').trim().toLowerCase();
-    if (abi.contains('x86_64') ||
+    return abi.contains('x86_64') ||
         abi.contains('amd64') ||
         abi == 'x64' ||
-        (abi.isEmpty && _isWindows)) {
+        (abi.isEmpty && _isWindows);
+  }
+
+  String _cpuModeLabel(AIEngine engine, LlamaDeviceInfo? info) {
+    final String abi = (info?.abi ?? '').trim().toLowerCase();
+    if (_isX64Abi(info)) {
       return engine.dict.value("gguf_device_x64_cpu_mode");
     }
     if (abi.contains('arm64') ||
@@ -735,14 +743,18 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
         ];
 
         return Scaffold(
+          backgroundColor: widget.embedded ? Colors.transparent : null,
           appBar: AppBar(
+            backgroundColor: widget.embedded ? Colors.transparent : null,
             title: Text(engine.dict.value("settings_model_llama_title")),
           ),
           body: SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 40),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+            child: M3xAdaptiveContentFrame(
+              maxWidth: 880.0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                 Category.settings(
                   title: engine.dict.value("gguf_section_title"),
                   context: context,
@@ -1216,7 +1228,7 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                   if (showVulkanToggle) ...[
                     CardContents.turn(
                       title: engine.dict.value("gguf_gpu_toggle"),
-                      subtitle: _isAndroid
+                      subtitle: (_isAndroid && !_isX64Abi(info))
                           ? engine.dict.value("gguf_gpu_toggle_desc")
                           : engine.dict.value("gguf_gpu_toggle_desc_desktop"),
                       action: () {
@@ -1537,41 +1549,59 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                     )
                   else
                     for (final LocalGgufModel model in llama.localModels)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 12,
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    model.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: textTheme.titleSmall?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 4,
+                      Builder(
+                        builder: (BuildContext context) {
+                          final RamFitLevel localRamFit = llama.evaluateRamFit(
+                            model.sizeBytes,
+                            nCtx: engine.llamaContextSize,
+                            kvCacheType: engine.llamaKvCacheType,
+                            ramReserveMb: engine.config.llamaRamReserveMb,
+                            npuMode: anyNpuActive,
+                            isG4Npu: info?.g4NpuSupported == true,
+                            modelName: model.name,
+                          );
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 12,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
                                     crossAxisAlignment:
-                                        WrapCrossAlignment.center,
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        engine.convertSize(
-                                          model.sizeBytes,
-                                          false,
-                                        ),
-                                        style: textTheme.bodySmall?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
+                                        model.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.titleSmall?.copyWith(
+                                          fontWeight: FontWeight.w600,
                                         ),
                                       ),
+                                      const SizedBox(height: 2),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            engine.convertSize(
+                                              model.sizeBytes,
+                                              false,
+                                            ),
+                                            style: textTheme.bodySmall?.copyWith(
+                                              color:
+                                                  colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                          _buildRamFitBadge(
+                                            context,
+                                            engine,
+                                            localRamFit,
+                                          ),
                                       if (model.hasVision)
                                         Container(
                                           padding: const EdgeInsets.symmetric(
@@ -1728,6 +1758,8 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                             ),
                           ],
                         ),
+                      );
+                        },
                       ),
                   CardContents.tapIcon(
                     title: engine.dict.value("gguf_import_file"),
@@ -1785,6 +1817,8 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                           kvCacheType: engine.llamaKvCacheType,
                           ramReserveMb: engine.config.llamaRamReserveMb,
                           npuMode: anyNpuActive,
+                          isG4Npu: info?.g4NpuSupported == true,
+                          modelName: preset.name,
                         );
 
                         return Padding(
@@ -1952,13 +1986,16 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                       HapticFeedback.lightImpact();
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) => const HfExplorerPage(),
+                          builder: (_) => HfExplorerPage(
+                            embedded: widget.embedded,
+                          ),
                         ),
                       );
                     },
                   ),
                 ]),
               ],
+            ),
             ),
           ),
         );

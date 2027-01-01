@@ -8,11 +8,13 @@ import 'package:flutter/services.dart';
 import 'package:geminilocal/pages/chat.dart';
 import 'package:geminilocal/pages/chats.dart';
 import 'package:geminilocal/pages/intro.dart';
+import 'package:geminilocal/pages/settings.dart';
 import 'package:geminilocal/pages/settings/ambient_server_dashboard.dart';
 import 'package:geminilocal/pages/settings/model_llama.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/services/runtime_policy.dart';
 import 'package:m3x_geofence/m3x_geofence.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xWindowSizeClass;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'engine.dart';
@@ -168,12 +170,30 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
           return route.isFirst;
         });
         if (!alreadyOpen) {
-          nav.push(
-            MaterialPageRoute(
-              builder: (_) => const LlamaModelSettingsPage(),
-              settings: const RouteSettings(name: 'LlamaModelSettingsPage'),
-            ),
-          );
+          final BuildContext? ctx = paiosNavigatorKey.currentContext;
+          final bool isSplit = ctx != null &&
+              M3xWindowSizeClass.fromWidth(MediaQuery.sizeOf(ctx).width)
+                  .isSplit;
+          if (isSplit) {
+            nav.push(
+              MaterialPageRoute<void>(
+                builder: (_) => SettingsPage(
+                  initialSection: SettingsSection.model,
+                  initialDetailSubpageBuilder: (_) =>
+                      const LlamaModelSettingsPage(embedded: true),
+                  initialDetailSubpageName: 'LlamaModelSettingsPage',
+                ),
+                settings: const RouteSettings(name: 'SettingsPage'),
+              ),
+            );
+          } else {
+            nav.push(
+              MaterialPageRoute(
+                builder: (_) => const LlamaModelSettingsPage(),
+                settings: const RouteSettings(name: 'LlamaModelSettingsPage'),
+              ),
+            );
+          }
         }
       });
     }

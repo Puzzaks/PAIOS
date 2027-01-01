@@ -306,7 +306,9 @@ class ModelSettingsState extends State<ModelSettings> {
                     HapticFeedback.lightImpact();
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => const AiCoreModelSettingsPage(),
+                        builder: (_) => AiCoreModelSettingsPage(
+                          embedded: widget.embedded,
+                        ),
                       ),
                     );
                   },
@@ -326,7 +328,9 @@ class ModelSettingsState extends State<ModelSettings> {
                     HapticFeedback.lightImpact();
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => const LlamaModelSettingsPage(),
+                        builder: (_) => LlamaModelSettingsPage(
+                          embedded: widget.embedded,
+                        ),
                       ),
                     );
                   },
@@ -347,7 +351,9 @@ class ModelSettingsState extends State<ModelSettings> {
                   HapticFeedback.lightImpact();
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => const RemoteApiModelSettingsPage(),
+                      builder: (_) => RemoteApiModelSettingsPage(
+                        embedded: widget.embedded,
+                      ),
                     ),
                   );
                 },

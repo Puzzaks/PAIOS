@@ -78,6 +78,7 @@ abstract class PaiosChatController extends ChangeNotifier {
   int? get responseTokenCount;
   String get responseText;
   ScrollController get scroller;
+  bool get showPerformanceStats => false;
   int? get speakingMessageIndex;
   String get status;
   DateTime? get streamingMessageTime;

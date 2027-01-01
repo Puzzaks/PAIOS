@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:provider/provider.dart';
 
 import '../../engine.dart';
@@ -8,8 +9,9 @@ import '../../services/llama_local_service.dart';
 
 class HfExplorerPage extends StatefulWidget {
   final String? initialQuery;
+  final bool embedded;
 
-  const HfExplorerPage({super.key, this.initialQuery});
+  const HfExplorerPage({super.key, this.initialQuery, this.embedded = false});
 
   @override
   State<HfExplorerPage> createState() => _HfExplorerPageState();
@@ -1561,7 +1563,9 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
         final LlamaLocalService llama = engine.llamaService;
 
         return Scaffold(
+          backgroundColor: widget.embedded ? Colors.transparent : null,
           appBar: AppBar(
+            backgroundColor: widget.embedded ? Colors.transparent : null,
             title: Text(
               engine.dict.value('hf_search_title'),
               maxLines: 1,
@@ -1578,8 +1582,10 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
               ),
             ],
           ),
-          body: Column(
-            children: [
+          body: M3xAdaptiveContentFrame(
+            maxWidth: 880.0,
+            child: Column(
+              children: [
               if (llama.isDownloading)
                 _buildPinnedDownloadBanner(context, engine, llama),
               if (llama.queuedDownloads.isNotEmpty)
@@ -1822,6 +1828,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
                 ),
               ),
             ],
+          ),
           ),
         );
       },

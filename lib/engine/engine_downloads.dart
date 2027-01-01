@@ -246,12 +246,15 @@ extension AIEngineDownloads on AIEngine {
     unawaited(getNetworkStatus());
     if ((isLlamaBackend && llamaService.isModelLoaded) ||
         (isRemoteApiBackend && isRemoteApiReady)) {
+      await _statusSubscription?.cancel();
+      _statusSubscription = null;
       if (modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
         modelInfo = {};
       }
       isAvailable = true;
       isInitialized = true;
       isError = false;
+      status = '';
       _isInitialAiCoreProbing = false;
       _notify();
       return;
@@ -330,6 +333,7 @@ extension AIEngineDownloads on AIEngine {
         await _handleDownloadChannelEvent(event);
       },
       onError: (e) async {
+        if (isRemoteApiBackend || isLlamaBackend) return;
         await log("model", "error", e.toString());
         analyzeError("Received new status: ", e);
       },
@@ -547,6 +551,7 @@ extension AIEngineDownloads on AIEngine {
   @visibleForTesting
   Future<void> handleDownloadStatus(String downloadStatus) async {
     if (_disposed) return;
+    if (isRemoteApiBackend || isLlamaBackend) return;
     if (_isInitialAiCoreProbing) {
       _isInitialAiCoreProbing = false;
     }

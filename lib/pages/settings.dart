@@ -45,8 +45,15 @@ enum SettingsSection {
 
 class SettingsPage extends StatefulWidget {
   final SettingsSection? initialSection;
+  final WidgetBuilder? initialDetailSubpageBuilder;
+  final String? initialDetailSubpageName;
 
-  const SettingsPage({super.key, this.initialSection});
+  const SettingsPage({
+    super.key,
+    this.initialSection,
+    this.initialDetailSubpageBuilder,
+    this.initialDetailSubpageName,
+  });
 
   @override
   SettingsPageState createState() => SettingsPageState();
@@ -87,6 +94,8 @@ class SettingsPageState extends State<SettingsPage> {
   bool _hasRequestedReview = false;
   bool _isSyncingOnline = false;
   SettingsSection? _selectedSection;
+  WidgetBuilder? _pendingInitialSubpageBuilder;
+  String? _pendingInitialSubpageName;
   GlobalKey<NavigatorState> _detailNavKey = GlobalKey<NavigatorState>();
   bool _detailCanPop = false;
   late _SettingsDetailNavObserver _detailNavObserver =
@@ -103,6 +112,8 @@ class SettingsPageState extends State<SettingsPage> {
   }
 
   void _resetDetailNavigator() {
+    _pendingInitialSubpageBuilder = null;
+    _pendingInitialSubpageName = null;
     _detailNavKey = GlobalKey<NavigatorState>();
     _detailNavObserver =
         _SettingsDetailNavObserver(onStackChanged: _syncDetailCanPop);
@@ -185,6 +196,8 @@ class SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _selectedSection = widget.initialSection;
+    _pendingInitialSubpageBuilder = widget.initialDetailSubpageBuilder;
+    _pendingInitialSubpageName = widget.initialDetailSubpageName;
     if (_isAndroid) {
       _checkAssistantStatus();
     }
@@ -728,6 +741,13 @@ class SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildNestedDetailNavigator(SettingsSection section) {
+    final WidgetBuilder? initialSubpageBuilder =
+        (_pendingInitialSubpageBuilder != null &&
+                section == widget.initialSection)
+            ? _pendingInitialSubpageBuilder
+            : null;
+    final String? initialSubpageName = _pendingInitialSubpageName;
+
     return KeyedSubtree(
       key: ValueKey<String>('settings_detail_nav_${section.name}'),
       child: Navigator(
@@ -735,15 +755,28 @@ class SettingsPageState extends State<SettingsPage> {
         observers: [_detailNavObserver],
         onGenerateInitialRoutes:
             (NavigatorState navigator, String initialRoute) {
-          return [
-            MaterialPageRoute<void>(
-              settings: RouteSettings(name: 'settings_detail_${section.name}'),
-              builder: (BuildContext _) => _buildDetailSection(
-                section,
-                embedded: true,
-              ),
+          final Route<void> baseRoute = MaterialPageRoute<void>(
+            settings: RouteSettings(name: 'settings_detail_${section.name}'),
+            builder: (BuildContext _) => _buildDetailSection(
+              section,
+              embedded: true,
             ),
-          ];
+          );
+          if (initialSubpageBuilder != null) {
+            _pendingInitialSubpageBuilder = null;
+            _pendingInitialSubpageName = null;
+            return <Route<dynamic>>[
+              baseRoute,
+              MaterialPageRoute<void>(
+                settings: RouteSettings(
+                  name: initialSubpageName ??
+                      'settings_detail_${section.name}_subpage',
+                ),
+                builder: initialSubpageBuilder,
+              ),
+            ];
+          }
+          return <Route<dynamic>>[baseRoute];
         },
       ),
     );

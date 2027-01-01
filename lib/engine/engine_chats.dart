@@ -124,40 +124,91 @@ extension AIEngineChats on AIEngine {
   }
 
   ({int? ttftMs, int? generationTimeMs, int? tokenCount, double? tokPerSec})
-      _consumeTurnPerformanceStats() {
+      _consumeTurnPerformanceStats({String? committedText}) {
+    final bool usedLlama = isLlamaBackend || _activeTurnUsedLlama;
     final int stopwatchMs = _generationStopwatch.elapsedMilliseconds;
     final int responseGenMs = response.generationTimeMs?.toInt() ?? 0;
     final int llamaDoneGenMs =
-        isLlamaBackend ? (llamaService.lastDoneGenTimeMs ?? 0) : 0;
-    final int totalMs = stopwatchMs > 0
-        ? stopwatchMs
-        : (cumulativeGenerationMs > 0
-            ? cumulativeGenerationMs
-            : (responseGenMs > 0 ? responseGenMs : llamaDoneGenMs));
-    final int totalTokens = isDemoMode
+        usedLlama ? (llamaService.lastDoneGenTimeMs ?? 0) : 0;
+
+    final int totalMs;
+    if (_continuationCount > 0 && cumulativeGenerationMs > 0) {
+      final int lastPassMs = responseGenMs > 0
+          ? responseGenMs
+          : (llamaDoneGenMs > 0 ? llamaDoneGenMs : 0);
+      totalMs = lastPassMs > 0
+          ? (cumulativeGenerationMs + lastPassMs)
+          : (stopwatchMs > 0 ? stopwatchMs : cumulativeGenerationMs);
+    } else if (usedLlama && llamaDoneGenMs > 0) {
+      totalMs = llamaDoneGenMs;
+    } else if (responseGenMs > 0) {
+      totalMs = responseGenMs;
+    } else if (stopwatchMs > 0) {
+      totalMs = stopwatchMs;
+    } else {
+      totalMs = cumulativeGenerationMs;
+    }
+
+    final int? respTokens =
+        (response.tokenCount != null && response.tokenCount! > 0)
+            ? response.tokenCount!.toInt()
+            : null;
+    final int? llamaTokens = usedLlama &&
+            llamaService.lastDoneTokenCount != null &&
+            llamaService.lastDoneTokenCount! > 0
+        ? llamaService.lastDoneTokenCount!
+        : null;
+
+    int totalTokens = isDemoMode
         ? (cumulativeTokenCount > 0
             ? cumulativeTokenCount
-            : (response.tokenCount?.toInt() ?? 0))
-        : (cumulativeTokenCount +
-            (response.tokenCount?.toInt() ??
-                (isLlamaBackend ? (llamaService.lastDoneTokenCount ?? 0) : 0)));
-    final int? nativeLlamaTtft =
-        isLlamaBackend ? llamaService.lastDoneTtftMs : null;
-    final int? ttft = (isLlamaBackend &&
-            _continuationCount == 0 &&
-            nativeLlamaTtft != null &&
-            nativeLlamaTtft > 0)
-        ? nativeLlamaTtft
-        : (_firstTokenMs ?? nativeLlamaTtft);
+            : (respTokens ?? 0))
+        : (cumulativeTokenCount + (respTokens ?? llamaTokens ?? 0));
+
+    if (totalTokens <= 0) {
+      final String textForEstimate =
+          (committedText != null && committedText.trim().isNotEmpty)
+              ? committedText.trim()
+              : (responseText.trim().isNotEmpty
+                  ? responseText.trim()
+                  : response.text.trim());
+      if (textForEstimate.isNotEmpty) {
+        totalTokens = (textForEstimate.length / 4).ceil().clamp(1, 1000000);
+      }
+    }
+
+    final int? respTtft =
+        (response.ttftMs != null && response.ttftMs! >= 0)
+            ? response.ttftMs
+            : null;
+    final int? nativeLlamaTtft = usedLlama &&
+            llamaService.lastDoneTtftMs != null &&
+            llamaService.lastDoneTtftMs! >= 0
+        ? llamaService.lastDoneTtftMs
+        : null;
+    final int? ttft = _continuationCount > 0
+        ? (_firstTokenMs ?? respTtft ?? nativeLlamaTtft)
+        : (respTtft ??
+            (usedLlama
+                ? (nativeLlamaTtft ?? _firstTokenMs)
+                : (_firstTokenMs ?? nativeLlamaTtft)));
     _firstTokenMs = null;
 
+    final double? respTps =
+        (response.tokPerSec != null && response.tokPerSec! > 0)
+            ? response.tokPerSec
+            : null;
+    final double? nativeLlamaTps = usedLlama &&
+            llamaService.lastDoneTps != null &&
+            llamaService.lastDoneTps! > 0
+        ? llamaService.lastDoneTps
+        : null;
+
     double? tokPerSec;
-    if (isLlamaBackend &&
-        _continuationCount == 0 &&
-        totalTokens > 0 &&
-        llamaService.lastDoneTps != null &&
-        llamaService.lastDoneTps! > 0) {
-      tokPerSec = llamaService.lastDoneTps!;
+    if (_continuationCount == 0 && respTps != null) {
+      tokPerSec = respTps;
+    } else if (_continuationCount == 0 && nativeLlamaTps != null) {
+      tokPerSec = nativeLlamaTps;
     } else if (totalTokens > 0 && totalMs > 0) {
       final int decodeMs =
           (ttft != null && totalMs > ttft) ? (totalMs - ttft) : totalMs;
@@ -165,7 +216,13 @@ extension AIEngineChats on AIEngine {
       if (safeDecodeMs > 0) {
         tokPerSec = totalTokens / (safeDecodeMs / 1000.0);
       }
+    } else if (respTps != null) {
+      tokPerSec = respTps;
+    } else if (nativeLlamaTps != null) {
+      tokPerSec = nativeLlamaTps;
     }
+
+    _activeTurnUsedLlama = false;
 
     return (
       ttftMs: ttft,
@@ -233,7 +290,8 @@ extension AIEngineChats on AIEngine {
     final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
     final aiTime = streamingMessageTime ?? DateTime.now();
     final userTime = streamingUserMessageTime ?? aiTime;
-    final perfStats = _consumeTurnPerformanceStats();
+    final perfStats =
+        _consumeTurnPerformanceStats(committedText: committedResponse);
     final capturedPrompt = lastPrompt;
     final capturedImagePath = chatData.lastImagePath;
     final capturedImageDescription = chatData.lastImageDescription?.trim();
@@ -283,8 +341,10 @@ extension AIEngineChats on AIEngine {
         committedText: committedResponse,
         chatKey: targetChatId,
         thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
-        totalTokens:
-            cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0),
+        totalTokens: perfStats.tokenCount ??
+            (cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0)),
+        ttftMs: perfStats.ttftMs,
+        tokPerSec: perfStats.tokPerSec,
       );
       return;
     }
@@ -309,8 +369,10 @@ extension AIEngineChats on AIEngine {
       committedText: committedResponse,
       chatKey: chatData.currentChat,
       thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
-      totalTokens:
-          cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0),
+      totalTokens: perfStats.tokenCount ??
+          (cumulativeTokenCount + (response.tokenCount?.toInt() ?? 0)),
+      ttftMs: perfStats.ttftMs,
+      tokPerSec: perfStats.tokPerSec,
     );
   }
 

@@ -1385,6 +1385,7 @@ class PaiosLocalAiServer {
         'enableThinking': engine.enableThinking,
         'thinkingAvailable': engine.isActiveBackendThinkingAvailable,
         'showLiveThoughts': engine.showLiveThoughts,
+        'showPerformanceStats': engine.showPerformanceStats,
         'inferenceBackend': engine.inferenceBackend,
         'llamaModelLoaded': engine.llamaService.isModelLoaded,
         'llamaModelName': engine.llamaService.loadedModelName,
@@ -3227,6 +3228,14 @@ class PaiosLocalAiServer {
               (body['show_live_thoughts'] ?? body['showLiveThoughts']) == true;
           await engine.setShowLiveThoughts(live);
         }
+        if (body.containsKey('show_performance_stats') ||
+            body.containsKey('showPerformanceStats')) {
+          final showPerf =
+              (body['show_performance_stats'] ??
+                      body['showPerformanceStats']) ==
+                  true;
+          await engine.setShowPerformanceStats(showPerf);
+        }
         if (backend != null &&
             backend.isNotEmpty &&
             (backend == 'aicore' || backend == 'llama_cpp')) {
@@ -3279,6 +3288,7 @@ class PaiosLocalAiServer {
             'enableThinking': engine.enableThinking,
             'thinkingAvailable': engine.isActiveBackendThinkingAvailable,
             'showLiveThoughts': engine.showLiveThoughts,
+            'showPerformanceStats': engine.showPerformanceStats,
             'inferenceBackend': engine.inferenceBackend,
             'activeModelName': activeVariantModelId,
             'llamaModelLoaded': engine.llamaService.isModelLoaded,
@@ -3409,6 +3419,7 @@ class PaiosLocalAiServer {
             'enableThinking': engine.enableThinking,
             'thinkingAvailable': engine.isActiveBackendThinkingAvailable,
             'showLiveThoughts': engine.showLiveThoughts,
+            'showPerformanceStats': engine.showPerformanceStats,
           },
         );
         break;

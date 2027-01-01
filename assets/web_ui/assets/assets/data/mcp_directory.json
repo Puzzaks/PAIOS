@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-31T03:15:00Z",
+  "servers": [
+    {
+      "id": "deepwiki",
+      "name": "DeepWiki",
+      "mention": "deepwiki",
+      "category": "documentation",
+      "description": {
+        "en": "Explore and query AI-indexed documentation for public GitHub repositories.",
+        "uk": "Пошук і запити до AI-індексованої документації публічних GitHub-репозиторіїв."
+      },
+      "url": "https://mcp.deepwiki.com/mcp",
+      "authType": "none",
+      "requiresSetup": false,
+      "homepageUrl": "https://deepwiki.com",
+      "tags": ["docs", "github", "free", "no-auth"]
+    },
+    {
+      "id": "context7",
+      "name": "Context7 Docs",
+      "mention": "context7",
+      "category": "documentation",
+      "description": {
+        "en": "Up-to-date, version-specific library and framework documentation for developers.",
+        "uk": "Актуальна документація бібліотек і фреймворків для розробників."
+      },
+      "url": "https://mcp.context7.com/mcp",
+      "authType": "none",
+      "requiresSetup": false,
+      "homepageUrl": "https://context7.com",
+      "tags": ["docs", "dev", "free"]
+    },
+    {
+      "id": "semgrep",
+      "name": "Semgrep Security",
+      "mention": "semgrep",
+      "category": "developer",
+      "description": {
+        "en": "Static code analysis and security vulnerability scanning via Semgrep MCP.",
+        "uk": "Статичний аналіз коду та перевірка вразливостей через Semgrep MCP."
+      },
+      "url": "https://mcp.semgrep.ai/mcp",
+      "authType": "none",
+      "requiresSetup": false,
+      "homepageUrl": "https://semgrep.dev",
+      "tags": ["security", "code", "dev"]
+    },
+    {
+      "id": "github-copilot-mcp",
+      "name": "GitHub Official MCP",
+      "mention": "github",
+      "category": "developer",
+      "description": {
+        "en": "Inspect repositories, issues, pull requests, and code via GitHub's official remote MCP server.",
+        "uk": "Робота з репозиторіями, issues та pull requests через офіційний сервер GitHub MCP."
+      },
+      "url": "https://api.githubcopilot.com/mcp/",
+      "authType": "bearer",
+      "requiresSetup": true,
+      "setupHint": "Paste a GitHub Personal Access Token (PAT) as the Bearer token.",
+      "homepageUrl": "https://github.com/github/github-mcp-server",
+      "tags": ["github", "dev", "bearer"]
+    }
+  ]
+}

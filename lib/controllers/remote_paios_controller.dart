@@ -76,6 +76,7 @@ class RemotePaiosController extends ChangeNotifier
   bool _enableThinking = false;
   bool _thinkingAvailable = false;
   bool _showLiveThoughts = true;
+  bool _showPerformanceStats = false;
   String _inferenceBackend = 'aicore';
   String? _llamaModelName;
   List<Map<String, dynamic>> _availableModels = const <Map<String, dynamic>>[];
@@ -352,6 +353,9 @@ class RemotePaiosController extends ChangeNotifier
   ScrollController get scroller => _scroller;
 
   @override
+  bool get showPerformanceStats => _showPerformanceStats;
+
+  @override
   int? get speakingMessageIndex => null;
 
   @override
@@ -551,6 +555,11 @@ class RemotePaiosController extends ChangeNotifier
           if (map['showLiveThoughts'] is bool &&
               _showLiveThoughts != map['showLiveThoughts']) {
             _showLiveThoughts = map['showLiveThoughts'] as bool;
+            configUpdated = true;
+          }
+          if (map['showPerformanceStats'] is bool &&
+              _showPerformanceStats != map['showPerformanceStats']) {
+            _showPerformanceStats = map['showPerformanceStats'] as bool;
             configUpdated = true;
           }
           if (map['inferenceBackend'] is String) {
@@ -1319,88 +1328,90 @@ class RemotePaiosController extends ChangeNotifier
       }
 
       final choices = decoded['choices'];
-      if (choices is! List || choices.isEmpty) return;
-      final first = choices.first;
-      if (first is! Map) return;
-
-      final delta = first['delta'];
-      final message = first['message'];
       String contentChunk = '';
       String reasoningChunk = '';
       bool mutated = false;
 
-      if (delta is Map) {
-        final statusRaw = delta['paios_status'];
-        if (statusRaw is String &&
-            statusRaw.trim().isNotEmpty &&
-            isViewingRequestChat()) {
-          _status = statusRaw.trim();
-          mutated = true;
-        }
+      if (choices is List && choices.isNotEmpty) {
+        final first = choices.first;
+        if (first is Map) {
+          final delta = first['delta'];
+          final message = first['message'];
 
-        final toolCallRaw = delta['paios_tool_call'];
-        if (toolCallRaw != null && isViewingRequestChat()) {
-          if (_isLoading) {
-            _isLoading = false;
-          }
-          // Discard any stray pre-tool-call stream draft (e.g. a leading `{`)
-          // so it does not linger as a ghost AI bubble beside the tool pill.
-          _responseText = '';
-          _rawStreamContentBuffer = '';
-          final toolCallJson =
-              toolCallRaw is String ? toolCallRaw : jsonEncode(toolCallRaw);
-          final isDuplicate = _context.isNotEmpty &&
-              _context.last is Map &&
-              _context.last['user'] == 'Gemini' &&
-              _context.last['message'] == toolCallJson;
-          if (!isDuplicate) {
-            _context = List<dynamic>.from(_context)
-              ..add(<String, dynamic>{
-                'user': 'Gemini',
-                'message': toolCallJson,
-                'time': DateTime.now().millisecondsSinceEpoch,
-                'author': _assistantAuthorLabel,
-              });
-            _contextSize = _context.length;
-          }
-          mutated = true;
-        }
+          if (delta is Map) {
+            final statusRaw = delta['paios_status'];
+            if (statusRaw is String &&
+                statusRaw.trim().isNotEmpty &&
+                isViewingRequestChat()) {
+              _status = statusRaw.trim();
+              mutated = true;
+            }
 
-        final toolResultRaw = delta['paios_tool_result'];
-        if (toolResultRaw != null && isViewingRequestChat()) {
-          if (_isLoading) {
-            _isLoading = false;
-          }
-          final resultJson = toolResultRaw is String
-              ? toolResultRaw
-              : jsonEncode(toolResultRaw);
-          _context = List<dynamic>.from(_context)
-            ..add(<String, dynamic>{
-              'user': 'System',
-              'message': '[TOOL RESULT: $resultJson]',
-              'time': DateTime.now().millisecondsSinceEpoch,
-            });
-          _contextSize = _context.length;
-          _clearTransientSubAgentStatus();
-          mutated = true;
-        }
+            final toolCallRaw = delta['paios_tool_call'];
+            if (toolCallRaw != null && isViewingRequestChat()) {
+              if (_isLoading) {
+                _isLoading = false;
+              }
+              // Discard any stray pre-tool-call stream draft (e.g. a leading `{`)
+              // so it does not linger as a ghost AI bubble beside the tool pill.
+              _responseText = '';
+              _rawStreamContentBuffer = '';
+              final toolCallJson =
+                  toolCallRaw is String ? toolCallRaw : jsonEncode(toolCallRaw);
+              final isDuplicate = _context.isNotEmpty &&
+                  _context.last is Map &&
+                  _context.last['user'] == 'Gemini' &&
+                  _context.last['message'] == toolCallJson;
+              if (!isDuplicate) {
+                _context = List<dynamic>.from(_context)
+                  ..add(<String, dynamic>{
+                    'user': 'Gemini',
+                    'message': toolCallJson,
+                    'time': DateTime.now().millisecondsSinceEpoch,
+                    'author': _assistantAuthorLabel,
+                  });
+                _contextSize = _context.length;
+              }
+              mutated = true;
+            }
 
-        if (delta['content'] != null) {
-          contentChunk = delta['content'].toString();
-        }
-        if (delta['reasoning_content'] != null) {
-          reasoningChunk = delta['reasoning_content'].toString();
-        } else if (delta['thought'] != null) {
-          reasoningChunk = delta['thought'].toString();
-        }
-      } else if (message is Map) {
-        if (message['content'] != null) {
-          contentChunk = message['content'].toString();
-        }
-        if (message['reasoning_content'] != null) {
-          reasoningChunk = message['reasoning_content'].toString();
-        } else if (message['thought'] != null) {
-          reasoningChunk = message['thought'].toString();
+            final toolResultRaw = delta['paios_tool_result'];
+            if (toolResultRaw != null && isViewingRequestChat()) {
+              if (_isLoading) {
+                _isLoading = false;
+              }
+              final resultJson = toolResultRaw is String
+                  ? toolResultRaw
+                  : jsonEncode(toolResultRaw);
+              _context = List<dynamic>.from(_context)
+                ..add(<String, dynamic>{
+                  'user': 'System',
+                  'message': '[TOOL RESULT: $resultJson]',
+                  'time': DateTime.now().millisecondsSinceEpoch,
+                });
+              _contextSize = _context.length;
+              _clearTransientSubAgentStatus();
+              mutated = true;
+            }
+
+            if (delta['content'] != null) {
+              contentChunk = delta['content'].toString();
+            }
+            if (delta['reasoning_content'] != null) {
+              reasoningChunk = delta['reasoning_content'].toString();
+            } else if (delta['thought'] != null) {
+              reasoningChunk = delta['thought'].toString();
+            }
+          } else if (message is Map) {
+            if (message['content'] != null) {
+              contentChunk = message['content'].toString();
+            }
+            if (message['reasoning_content'] != null) {
+              reasoningChunk = message['reasoning_content'].toString();
+            } else if (message['thought'] != null) {
+              reasoningChunk = message['thought'].toString();
+            }
+          }
         }
       }
 
@@ -1433,6 +1444,63 @@ class RemotePaiosController extends ChangeNotifier
         }
         _responseGenerationTimeMs = stopwatch.elapsedMilliseconds;
         mutated = true;
+      }
+
+      final rawTrace = decoded['paios_trace'];
+      if (rawTrace is Map && isViewingRequestChat()) {
+        final int? ttftMs = (rawTrace['ttft_ms'] as num?)?.toInt();
+        final double? tokPerSec =
+            (rawTrace['tokens_per_sec'] as num?)?.toDouble();
+        final int? tokenCount = (rawTrace['token_count'] as num?)?.toInt();
+        final int? totalMs = (rawTrace['total_ms'] as num?)?.toInt();
+
+        if (tokenCount != null && tokenCount > 0) {
+          _responseTokenCount = tokenCount;
+        }
+        if (totalMs != null && totalMs >= 0) {
+          _responseGenerationTimeMs = totalMs;
+        }
+
+        if (ttftMs != null || tokPerSec != null || tokenCount != null) {
+          final String committedText = _responseText.isNotEmpty
+              ? _responseText
+              : (rawTrace['committed_text']?.toString() ?? '');
+          if (committedText.trim().isNotEmpty ||
+              _currentThoughtChunk.trim().isNotEmpty) {
+            final nextContext = List<dynamic>.from(_context);
+            final bool matchesLast = nextContext.isNotEmpty &&
+                nextContext.last is Map &&
+                ((nextContext.last as Map)['user'] == 'Gemini' ||
+                    (nextContext.last as Map)['user'] == 'Model') &&
+                (nextContext.last as Map)['message']?.toString() ==
+                    committedText;
+            if (matchesLast) {
+              final updated = Map<String, dynamic>.from(
+                nextContext.last as Map,
+              );
+              if (ttftMs != null) updated['ttftMs'] = ttftMs;
+              if (tokPerSec != null) updated['tokPerSec'] = tokPerSec;
+              if (tokenCount != null) updated['tokenCount'] = tokenCount;
+              nextContext[nextContext.length - 1] = updated;
+            } else {
+              nextContext.add(<String, dynamic>{
+                'user': 'Gemini',
+                'message': committedText,
+                'time': (_streamingMessageTime ?? DateTime.now())
+                    .millisecondsSinceEpoch,
+                'author': _assistantAuthorLabel,
+                if (_currentThoughtChunk.trim().isNotEmpty)
+                  'thoughtProcess': _currentThoughtChunk.trim(),
+                if (ttftMs != null) 'ttftMs': ttftMs,
+                if (tokPerSec != null) 'tokPerSec': tokPerSec,
+                if (tokenCount != null) 'tokenCount': tokenCount,
+              });
+            }
+            _context = nextContext;
+            _contextSize = _context.length;
+            mutated = true;
+          }
+        }
       }
 
       if (mutated) {

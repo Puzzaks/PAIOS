@@ -1,6 +1,13 @@
 part of '../engine.dart';
 
+final Expando<bool> _activeTurnUsedLlamaStore =
+    Expando<bool>('activeTurnUsedLlama');
+
 extension AIEngineLlama on AIEngine {
+  bool get _activeTurnUsedLlama => _activeTurnUsedLlamaStore[this] ?? false;
+  set _activeTurnUsedLlama(bool value) =>
+      _activeTurnUsedLlamaStore[this] = value;
+
   // Local llama.cpp / GGUF inference backend controls (AICore remains default)
   String get inferenceBackend => config.inferenceBackend;
   bool get isLlamaBackend => config.inferenceBackend == 'llama_cpp';
@@ -62,6 +69,8 @@ extension AIEngineLlama on AIEngine {
     await config.saveLlamaConfig();
     if (normalized == AppConfig.backendRemoteApi) {
       await _exitDemoModeForLocalGguf();
+      await _statusSubscription?.cancel();
+      _statusSubscription = null;
       _isInitialAiCoreProbing = false;
       if (llamaService.isModelLoaded) {
         unawaited(
@@ -295,6 +304,7 @@ extension AIEngineLlama on AIEngine {
       }
       final bool effectiveNpuMode =
           config.llamaUseNpu && (llamaService.deviceInfo?.anyNpuSupported ?? false);
+      final bool isG4Npu = llamaService.deviceInfo?.g4NpuSupported == true;
       final int reserveMb = config.llamaRamReserveMb.clamp(0, 4096);
       final int reserveBytes = reserveMb * 1024 * 1024;
       final int availRamBytes = llamaService.deviceInfo?.availRamBytes ?? 0;
@@ -303,6 +313,8 @@ extension AIEngineLlama on AIEngine {
         nCtx: llamaContextSize,
         kvCacheType: llamaKvCacheType,
         npuMode: effectiveNpuMode,
+        isG4Npu: isG4Npu,
+        modelName: path,
       );
       final RamFitLevel fit = llamaService.evaluateRamFit(
         modelBytes,
@@ -310,6 +322,8 @@ extension AIEngineLlama on AIEngine {
         kvCacheType: llamaKvCacheType,
         ramReserveMb: reserveMb,
         npuMode: effectiveNpuMode,
+        isG4Npu: isG4Npu,
+        modelName: path,
       );
       if (modelBytes > 0) {
         final int estMb = (estimatedNeedBytes / (1024 * 1024)).round();
@@ -321,6 +335,15 @@ extension AIEngineLlama on AIEngine {
             'GGUF pre-load RAM check: est=${estMb}MB, avail=${availMb}MB, reserve=${reserveMb}MB, npu=$effectiveNpuMode, fit=${fit.name}',
           ),
         );
+        if (effectiveNpuMode && isG4Npu && fit == RamFitLevel.mayOom) {
+          unawaited(
+            log(
+              'model',
+              'warning',
+              'G4 NPU RAM pressure warning: estimated footprint (${estMb}MB, avail=${availMb}MB) may OOM; G4 NPU MoE expert offloading will be guarded/clamped to prevent an OOM crash at prefill.',
+            ),
+          );
+        }
         if (reserveMb > 0 &&
             availRamBytes > 0 &&
             (availRamBytes - estimatedNeedBytes) < reserveBytes) {
@@ -510,6 +533,7 @@ extension AIEngineLlama on AIEngine {
     String? systemInstructions,
     List<Map<String, String>>? chatHistory,
   }) async* {
+    _activeTurnUsedLlama = true;
     if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
       await llamaService.loadModel(
         llamaModelPath,

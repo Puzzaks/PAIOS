@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xWindowSizeClass;
 import 'package:provider/provider.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/engine.dart';
@@ -88,6 +89,23 @@ void openSettingsPage(BuildContext context) {
 }
 
 void openLlamaModelSettingsPage(BuildContext context) {
+  final bool isSplit =
+      M3xWindowSizeClass.fromWidth(MediaQuery.sizeOf(context).width).isSplit;
+  if (isSplit) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => SettingsPage(
+          initialSection: SettingsSection.model,
+          initialDetailSubpageBuilder: (BuildContext _) =>
+              const LlamaModelSettingsPage(embedded: true),
+          initialDetailSubpageName: 'LlamaModelSettingsPage',
+        ),
+        settings: const RouteSettings(name: 'SettingsPage'),
+      ),
+    );
+    return;
+  }
   Navigator.push(
     context,
     MaterialPageRoute<void>(
@@ -118,6 +136,20 @@ Future<void> openNewsPage(BuildContext context) {
 }
 
 void openLogsPage(BuildContext context) {
+  final bool isSplit =
+      M3xWindowSizeClass.fromWidth(MediaQuery.sizeOf(context).width).isSplit;
+  if (isSplit) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => const SettingsPage(
+          initialSection: SettingsSection.logs,
+        ),
+        settings: const RouteSettings(name: 'SettingsPage'),
+      ),
+    );
+    return;
+  }
   Navigator.push(
     context,
     MaterialPageRoute<void>(

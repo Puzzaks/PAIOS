@@ -98,16 +98,36 @@ class AiResponse {
   final String? chunk;
   final int? generationTimeMs;
   final String? finishReason;
+  final int? ttftMs;
+  final double? tokPerSec;
 
-  const AiResponse({required this.text, this.tokenCount, this.chunk, this.generationTimeMs, this.finishReason});
+  const AiResponse({
+    required this.text,
+    this.tokenCount,
+    this.chunk,
+    this.generationTimeMs,
+    this.finishReason,
+    this.ttftMs,
+    this.tokPerSec,
+  });
 
   factory AiResponse.fromMap(Map<String, dynamic> map) {
+    final rawTtft = map['ttftMs'];
+    final int? parsedTtft = rawTtft is num
+        ? rawTtft.toInt()
+        : (rawTtft is String ? int.tryParse(rawTtft) : null);
+    final rawTps = map['tokPerSec'] ?? map['tps'];
+    final double? parsedTps = rawTps is num
+        ? rawTps.toDouble()
+        : (rawTps is String ? double.tryParse(rawTps) : null);
     return AiResponse(
       text: (map['text'] ?? '').toString(),
       chunk: map['chunk']?.toString(),
       tokenCount: (map['tokenCount'] as num?)?.toInt(),
       generationTimeMs: (map['generationTimeMs'] as num?)?.toInt(),
       finishReason: map['reason']?.toString(),
+      ttftMs: parsedTtft,
+      tokPerSec: parsedTps,
     );
   }
 
@@ -116,6 +136,8 @@ class AiResponse {
       'text': text,
       if (tokenCount != null) 'tokenCount': tokenCount,
       if (generationTimeMs != null) 'generationTimeMs': generationTimeMs,
+      if (ttftMs != null) 'ttftMs': ttftMs,
+      if (tokPerSec != null) 'tokPerSec': tokPerSec,
     };
   }
 }

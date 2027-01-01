@@ -77,6 +77,8 @@ class AIEngine extends md.ChangeNotifier
         '${isRemoteApiBackend ? "remote-api" : (isLlamaBackend ? (llamaUseGpu ? "llama-gpu" : (llamaUseNpu && (llamaService.deviceInfo?.isTensorG6 ?? false) ? "llama-npu" : "llama-cpu")) : "aicore")}|gen=${isLoading ? 1 : 0}',
   );
   FrameJankMonitor get frameJankMonitor => _frameJankMonitor;
+  @override
+  bool get showPerformanceStats => config.showPerformanceStats;
   bool get verboseDebugLogging => config.verboseDebugLogging;
   Future<void> setVerboseDebugLogging(bool enabled) async {
     await config.setVerboseDebugLogging(enabled);
@@ -324,41 +326,6 @@ class AIEngine extends md.ChangeNotifier
       (isRemoteApiBackend && isRemoteApiReady) ||
       (isLlamaBackend && llamaService.isModelLoaded) ||
       (!isLlamaBackend && !isRemoteApiBackend && isAvailable);
-
-  bool get isAiCoreKnownUnavailable =>
-      (isRemoteApiBackend && isRemoteApiReady)
-          ? false
-          : AIEngineModels(this).isAiCoreKnownUnavailable;
-
-  String get activeModelName => isRemoteApiBackend
-      ? activeRemoteApiModelName
-      : AIEngineModels(this).activeModelName;
-
-  bool get isActiveBackendThinkingAvailable => isRemoteApiBackend
-      ? true
-      : AIEngineModels(this).isActiveBackendThinkingAvailable;
-
-  Future<void> initEngine({
-    bool includeTools = true,
-    bool hasAttachedImage = false,
-    int? maxHistoryCharsOverride,
-    int? maxSystemPromptCharsOverride,
-  }) {
-    if (isRemoteApiBackend && !isDemoMode) {
-      return _initRemoteApiEngine(
-        includeTools: includeTools,
-        hasAttachedImage: hasAttachedImage,
-        maxHistoryCharsOverride: maxHistoryCharsOverride,
-        maxSystemPromptCharsOverride: maxSystemPromptCharsOverride,
-      );
-    }
-    return AIEngineStreaming(this).initEngine(
-      includeTools: includeTools,
-      hasAttachedImage: hasAttachedImage,
-      maxHistoryCharsOverride: maxHistoryCharsOverride,
-      maxSystemPromptCharsOverride: maxSystemPromptCharsOverride,
-    );
-  }
 
   String lastAiCoreError = "";
   String unsupportedReason = "";
@@ -823,7 +790,7 @@ class AIEngine extends md.ChangeNotifier
   }
 
   Future<void> pickImageAttachment() async {
-    if (isLlamaBackend) return;
+    if (!isActiveBackendVisionAvailable) return;
     try {
       final res = await gemini.pickImage();
       if (res != null && res['bytes'] is Uint8List) {

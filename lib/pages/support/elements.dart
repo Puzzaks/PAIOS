@@ -1084,9 +1084,11 @@ class text {
   }
 
   static String? _formatPerfStatsLabel(Map rawLine) {
-    final dynamic rawTtft = rawLine['ttftMs'];
-    final dynamic rawTokPerSec = rawLine['tokPerSec'];
-    final dynamic rawTokenCount = rawLine['tokenCount'];
+    final dynamic rawTtft = rawLine['ttftMs'] ?? rawLine['ttft_ms'];
+    final dynamic rawTokPerSec =
+        rawLine['tokPerSec'] ?? rawLine['tokens_per_sec'];
+    final dynamic rawTokenCount =
+        rawLine['tokenCount'] ?? rawLine['token_count'];
 
     final int? ttftMs = rawTtft is num ? rawTtft.toInt() : null;
     final double? tokPerSec =
@@ -1500,8 +1502,8 @@ class text {
 
     final bool effectiveShowLiveThoughts = showLiveThoughts ??
         _readControllerBool(controller, (d) => d.showLiveThoughts, true);
-    final bool effectiveShowPerformanceStats = showPerformanceStats ??
-        _readControllerBool(controller, (d) => d.showPerformanceStats, false);
+    final bool effectiveShowPerformanceStats =
+        showPerformanceStats ?? (controller?.showPerformanceStats ?? false);
 
     final bool effectiveSpeechAvailable =
         isSpeechAvailable ?? (controller?.isSpeechAvailable ?? false);

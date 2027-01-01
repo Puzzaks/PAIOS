@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geminilocal/engine.dart';
+import 'package:geminilocal/pages/settings.dart';
 import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/settings/model_remote_api.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/services/llama_local_service.dart';
 import 'package:geminilocal/services/remote_openai_service.dart';
+import 'package:m3x_ui/m3x_ui.dart' show M3xWindowSizeClass;
 import 'package:provider/provider.dart';
 
 String _ggufModelStem(LocalGgufModel model) {
@@ -639,13 +641,44 @@ Future<void> showModelSelectorDialog(
                                     if (dialogContext.mounted) {
                                       Navigator.of(dialogContext).pop();
                                     }
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute<void>(
-                                        builder: (_) =>
-                                            const RemoteApiModelSettingsPage(),
-                                      ),
-                                    );
+                                    final bool isSplit =
+                                        M3xWindowSizeClass.fromWidth(
+                                      MediaQuery.sizeOf(context).width,
+                                    ).isSplit;
+                                    final bool insideSettings = context
+                                            .findAncestorWidgetOfExactType<
+                                                SettingsPage>() !=
+                                        null;
+                                    if (isSplit && !insideSettings) {
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute<void>(
+                                          builder: (_) => SettingsPage(
+                                            initialSection:
+                                                SettingsSection.model,
+                                            initialDetailSubpageBuilder: (_) =>
+                                                const RemoteApiModelSettingsPage(
+                                              embedded: true,
+                                            ),
+                                            initialDetailSubpageName:
+                                                'RemoteApiModelSettingsPage',
+                                          ),
+                                          settings: const RouteSettings(
+                                            name: 'SettingsPage',
+                                          ),
+                                        ),
+                                      );
+                                    } else {
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute<void>(
+                                          builder: (_) =>
+                                              RemoteApiModelSettingsPage(
+                                            embedded: insideSettings && isSplit,
+                                          ),
+                                        ),
+                                      );
+                                    }
                                     return;
                                   }
                                   if (dialogContext.mounted) {
@@ -672,13 +705,31 @@ Future<void> showModelSelectorDialog(
                 TextButton.icon(
                   onPressed: () {
                     Navigator.of(dialogContext).pop();
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const ModelSettings(),
-                        settings: const RouteSettings(name: 'ModelSettings'),
-                      ),
-                    );
+                    final bool isSplit = M3xWindowSizeClass.fromWidth(
+                      MediaQuery.sizeOf(context).width,
+                    ).isSplit;
+                    final bool insideSettings = context
+                            .findAncestorWidgetOfExactType<SettingsPage>() !=
+                        null;
+                    if (isSplit && !insideSettings) {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (context) => const SettingsPage(
+                            initialSection: SettingsSection.model,
+                          ),
+                          settings: const RouteSettings(name: 'SettingsPage'),
+                        ),
+                      );
+                    } else {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const ModelSettings(),
+                          settings: const RouteSettings(name: 'ModelSettings'),
+                        ),
+                      );
+                    }
                   },
                   icon: const Icon(Icons.tune_rounded, size: 18),
                   label: Text(
