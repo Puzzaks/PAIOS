@@ -37,6 +37,9 @@ import 'package:geminilocal/services/mcp_subagent_pipeline.dart';
 import 'package:geminilocal/services/remote_openai_service.dart';
 import 'package:geminilocal/services/speech_bridge_service.dart';
 import 'package:geminilocal/services/toast_service.dart';
+import 'package:geminilocal/engine/parsing/continuation_stitcher.dart';
+import 'package:geminilocal/engine/parsing/cutoff_heuristics.dart';
+import 'package:geminilocal/engine/parsing/tool_call_extractor.dart';
 
 part 'engine/model_variants.dart';
 part 'engine/engine_local_server.dart';

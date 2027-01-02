@@ -8,332 +8,14 @@ import 'package:http/http.dart' as http;
 
 import '../parts/gemini.dart';
 import 'dart_parallel_downloader.dart';
+import 'llama/llama_model_catalog.dart' as llama_catalog;
+import 'llama/llama_models.dart';
+import 'llama/llama_think_parser.dart' as llama_think;
 import 'llama_ffi_bridge_stub.dart'
     if (dart.library.ffi) 'llama_ffi_bridge.dart';
 
-class LlamaDeviceInfo {
-  final String abi;
-  final String socModel;
-  final String deviceModel;
-  final String board;
-  final String kernelsDir;
-  final String modelsDir;
-  final String backends;
-  final bool isTensorG6;
-  final bool isTensorG4;
-  final bool hasEdgeTpuLib;
-  final bool kernelsInstalled;
-  final bool g4KernelsInstalled;
-  final String? g4KernelsDir;
-  final bool libraryLoaded;
-  final bool npuActive;
-  final String? loadedModelPath;
-  final String? loadedModelDesc;
-  final String? loadError;
-  final int totalRamBytes;
-  final int availRamBytes;
-  final bool lowMemory;
-  final int freeStorageBytes;
-  final int totalStorageBytes;
-  final int thermalStatus;
-  final bool gpuActive;
-  final bool vulkanAvailable;
-  final int cpuCores;
-  final int nCtxTrain;
-  final bool supportsThinking;
-  final bool supportsVision;
-  final String? loadedMmprojPath;
-  final int appPssBytes;
-  final int appNativePssBytes;
-  final int ramThresholdBytes;
-  final int swapFreeBytes;
-  final int vramFreeBytes;
-  final int vramTotalBytes;
-
-  bool get g6NpuSupported => isTensorG6 && kernelsInstalled;
-  bool get g4NpuSupported => isTensorG4 && g4KernelsInstalled;
-  bool get anyNpuSupported => g6NpuSupported || g4NpuSupported;
-
-  const LlamaDeviceInfo({
-    required this.abi,
-    required this.socModel,
-    required this.deviceModel,
-    required this.board,
-    required this.kernelsDir,
-    required this.modelsDir,
-    required this.backends,
-    required this.isTensorG6,
-    this.isTensorG4 = false,
-    required this.hasEdgeTpuLib,
-    required this.kernelsInstalled,
-    this.g4KernelsInstalled = false,
-    this.g4KernelsDir,
-    required this.libraryLoaded,
-    required this.npuActive,
-    this.loadedModelPath,
-    this.loadedModelDesc,
-    this.loadError,
-    this.totalRamBytes = 0,
-    this.availRamBytes = 0,
-    this.lowMemory = false,
-    this.freeStorageBytes = 0,
-    this.totalStorageBytes = 0,
-    this.thermalStatus = 0,
-    this.gpuActive = false,
-    this.vulkanAvailable = false,
-    this.cpuCores = 8,
-    this.nCtxTrain = 0,
-    this.supportsThinking = false,
-    this.supportsVision = false,
-    this.loadedMmprojPath,
-    this.appPssBytes = 0,
-    this.appNativePssBytes = 0,
-    this.ramThresholdBytes = 0,
-    this.swapFreeBytes = 0,
-    this.vramFreeBytes = 0,
-    this.vramTotalBytes = 0,
-  });
-
-  static String? _nonEmptyString(dynamic value) {
-    if (value == null) return null;
-    final s = value.toString().trim();
-    if (s.isEmpty || s == 'null') return null;
-    return s;
-  }
-
-  static bool _asBool(dynamic value) {
-    if (value is bool) return value;
-    if (value is num) return value != 0;
-    if (value is String) {
-      final lower = value.trim().toLowerCase();
-      return lower == 'true' || lower == '1';
-    }
-    return false;
-  }
-
-  static int _asInt(dynamic value) {
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value.trim()) ?? 0;
-    return 0;
-  }
-
-  factory LlamaDeviceInfo.fromMap(Map<dynamic, dynamic> map) {
-    return LlamaDeviceInfo(
-      abi: (map['abi'] ?? '').toString(),
-      socModel: (map['socModel'] ?? '').toString(),
-      deviceModel: (map['deviceModel'] ?? '').toString(),
-      board: (map['board'] ?? '').toString(),
-      kernelsDir: (map['kernelsDir'] ?? '').toString(),
-      modelsDir: (map['modelsDir'] ?? '').toString(),
-      backends: (map['backends'] ?? '').toString(),
-      isTensorG6: _asBool(map['isTensorG6']),
-      isTensorG4: _asBool(map['isTensorG4']),
-      hasEdgeTpuLib: _asBool(map['hasEdgeTpuLib']),
-      kernelsInstalled: _asBool(map['kernelsInstalled']),
-      g4KernelsInstalled: _asBool(map['g4KernelsInstalled']),
-      g4KernelsDir: _nonEmptyString(map['g4KernelsDir']),
-      libraryLoaded: _asBool(map['libraryLoaded']),
-      npuActive: _asBool(map['npuActive']),
-      loadedModelPath: _nonEmptyString(map['loadedModelPath']),
-      loadedModelDesc: _nonEmptyString(map['loadedModelDesc']),
-      loadError: _nonEmptyString(map['loadError']),
-      totalRamBytes: _asInt(map['totalRamBytes']),
-      availRamBytes: _asInt(map['availRamBytes']),
-      lowMemory: _asBool(map['lowMemory']),
-      freeStorageBytes: _asInt(map['freeStorageBytes']),
-      totalStorageBytes: _asInt(map['totalStorageBytes']),
-      thermalStatus: _asInt(map['thermalStatus']),
-      gpuActive: _asBool(map['gpuActive']),
-      vulkanAvailable: _asBool(map['vulkanAvailable']),
-      cpuCores: _asInt(map['cpuCores']) > 0 ? _asInt(map['cpuCores']) : 8,
-      nCtxTrain: _asInt(map['nCtxTrain']),
-      supportsThinking: _asBool(map['supportsThinking']),
-      supportsVision: _asBool(map['supportsVision'] ?? map['supports_vision']),
-      loadedMmprojPath:
-          _nonEmptyString(map['loadedMmprojPath'] ?? map['mmproj_path']),
-      appPssBytes: _asInt(map['appPssBytes']),
-      appNativePssBytes: _asInt(map['appNativePssBytes']),
-      ramThresholdBytes: _asInt(map['ramThresholdBytes']),
-      swapFreeBytes: _asInt(map['swapFreeBytes']),
-      vramFreeBytes: _asInt(map['vramFreeBytes']),
-      vramTotalBytes: _asInt(map['vramTotalBytes']),
-    );
-  }
-}
-
-class ParsedThinkResult {
-  final String thought;
-  final String text;
-  final bool isInsideThink;
-
-  const ParsedThinkResult({
-    required this.thought,
-    required this.text,
-    required this.isInsideThink,
-  });
-}
-
-enum RamFitLevel { fits, tight, mayOom, unknown }
-
-class LlamaStorageBreakdown {
-  final int ggufModelsBytes;
-  final int ggufModelsCount;
-  final int npuKernelsBytes;
-  final int npuPackCacheBytes;
-  final int chatImagesBytes;
-  final int chatImagesCount;
-  final int hiveDbBytes;
-  final int freeStorageBytes;
-  final int totalStorageBytes;
-  final int totalRamBytes;
-  final int availRamBytes;
-
-  const LlamaStorageBreakdown({
-    this.ggufModelsBytes = 0,
-    this.ggufModelsCount = 0,
-    this.npuKernelsBytes = 0,
-    this.npuPackCacheBytes = 0,
-    this.chatImagesBytes = 0,
-    this.chatImagesCount = 0,
-    this.hiveDbBytes = 0,
-    this.freeStorageBytes = 0,
-    this.totalStorageBytes = 0,
-    this.totalRamBytes = 0,
-    this.availRamBytes = 0,
-  });
-
-  int get totalPaiosBytes =>
-      ggufModelsBytes +
-      npuKernelsBytes +
-      npuPackCacheBytes +
-      chatImagesBytes +
-      hiveDbBytes;
-
-  static int _asInt(dynamic value) {
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value.trim()) ?? 0;
-    return 0;
-  }
-
-  factory LlamaStorageBreakdown.fromMap(Map<dynamic, dynamic> map) {
-    return LlamaStorageBreakdown(
-      ggufModelsBytes: _asInt(map['ggufModelsBytes']),
-      ggufModelsCount: _asInt(map['ggufModelsCount']),
-      npuKernelsBytes: _asInt(map['npuKernelsBytes']),
-      npuPackCacheBytes: _asInt(map['npuPackCacheBytes']),
-      chatImagesBytes: _asInt(map['chatImagesBytes']),
-      chatImagesCount: _asInt(map['chatImagesCount']),
-      hiveDbBytes: _asInt(map['hiveDbBytes']),
-      freeStorageBytes: _asInt(map['freeStorageBytes']),
-      totalStorageBytes: _asInt(map['totalStorageBytes']),
-      totalRamBytes: _asInt(map['totalRamBytes']),
-      availRamBytes: _asInt(map['availRamBytes']),
-    );
-  }
-}
-
-class LocalGgufModel {
-  final String name;
-  final String path;
-  final int sizeBytes;
-  final List<String> shardPaths;
-  final int shardCount;
-  final int expectedShardCount;
-  final String? mmprojPath;
-  final int mmprojSizeBytes;
-
-  const LocalGgufModel({
-    required this.name,
-    required this.path,
-    required this.sizeBytes,
-    this.shardPaths = const <String>[],
-    this.shardCount = 1,
-    this.expectedShardCount = 1,
-    this.mmprojPath,
-    this.mmprojSizeBytes = 0,
-  });
-
-  bool get isSplit => expectedShardCount > 1;
-  bool get isComplete => shardCount >= expectedShardCount;
-  bool get hasVision => mmprojPath != null && mmprojPath!.isNotEmpty;
-
-  factory LocalGgufModel.fromMap(Map<dynamic, dynamic> map) {
-    final rawSize = map['sizeBytes'];
-    final int parsedSize = rawSize is int
-        ? rawSize
-        : (rawSize is num
-            ? rawSize.toInt()
-            : int.tryParse(rawSize?.toString() ?? '') ?? 0);
-    final rawMmprojSize = map['mmprojSizeBytes'];
-    final int parsedMmprojSize = rawMmprojSize is int
-        ? rawMmprojSize
-        : (rawMmprojSize is num
-            ? rawMmprojSize.toInt()
-            : int.tryParse(rawMmprojSize?.toString() ?? '') ?? 0);
-    final path = (map['path'] ?? '').toString();
-    final rawMmproj = map['mmprojPath']?.toString().trim();
-    return LocalGgufModel(
-      name: (map['name'] ?? '').toString(),
-      path: path,
-      sizeBytes: parsedSize,
-      shardPaths: path.isNotEmpty ? <String>[path] : const <String>[],
-      mmprojPath:
-          (rawMmproj != null && rawMmproj.isNotEmpty && rawMmproj != 'null')
-              ? rawMmproj
-              : null,
-      mmprojSizeBytes: parsedMmprojSize,
-    );
-  }
-}
-
-class QueuedGgufDownload {
-  final String id;
-  final String repoId;
-  final String filename;
-  final String displayName;
-  final int expectedBytes;
-  final int shardIndex;
-  final int shardTotal;
-  final String url;
-  final String? hfToken;
-
-  const QueuedGgufDownload({
-    required this.id,
-    required this.repoId,
-    required this.filename,
-    required this.displayName,
-    this.expectedBytes = 0,
-    this.shardIndex = 1,
-    this.shardTotal = 1,
-    required this.url,
-    this.hfToken,
-  });
-
-  bool get isSplitShard => shardTotal > 1;
-  String get shardLabel => isSplitShard ? '$shardIndex/$shardTotal' : '';
-}
-
-class CuratedGgufPreset {
-  final String id;
-  final String name;
-  final String filename;
-  final String url;
-  final String sizeLabel;
-  final String descriptionKey;
-  final int approxBytes;
-
-  const CuratedGgufPreset({
-    required this.id,
-    required this.name,
-    required this.filename,
-    required this.url,
-    required this.sizeLabel,
-    required this.descriptionKey,
-    required this.approxBytes,
-  });
-}
+export 'llama/llama_model_catalog.dart';
+export 'llama/llama_models.dart';
 
 class LlamaLocalService extends ChangeNotifier {
   static const MethodChannel _methodChannel =
@@ -345,403 +27,15 @@ class LlamaLocalService extends ChangeNotifier {
   static const EventChannel _nativeLogEventChannel =
       EventChannel('page.puzzak.paios/llama_native_logs');
 
-  static final RegExp _g4NpuMoeModelRegex = RegExp(
-    r'g4npu|moe|a1b|lfm2\.5-8b',
-    caseSensitive: false,
-  );
+  static const List<CuratedGgufPreset> curatedPresets =
+      llama_catalog.curatedGgufPresets;
 
-  static const List<CuratedGgufPreset> curatedPresets = [
-    CuratedGgufPreset(
-      id: 'qwen25_1_5b',
-      name: 'Qwen2.5 1.5B Instruct (Q4_K_M)',
-      filename: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
-      url:
-          'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
-      sizeLabel: '~1.0 GB',
-      descriptionKey: 'gguf_preset_qwen25_desc',
-      approxBytes: 1117320512,
-    ),
-    CuratedGgufPreset(
-      id: 'gemma3_1b',
-      name: 'Gemma 3 1B Instruct (Q4_K_M)',
-      filename: 'google_gemma-3-1b-it-Q4_K_M.gguf',
-      url:
-          'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
-      sizeLabel: '~0.8 GB',
-      descriptionKey: 'gguf_preset_gemma3_desc',
-      approxBytes: 806058240,
-    ),
-    CuratedGgufPreset(
-      id: 'llama32_3b',
-      name: 'Llama 3.2 3B Instruct (Q4_K_M)',
-      filename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-      url:
-          'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-      sizeLabel: '~2.0 GB',
-      descriptionKey: 'gguf_preset_llama32_desc',
-      approxBytes: 2019377696,
-    ),
-  ];
+  static final RegExp splitShardRegex = llama_catalog.splitGgufShardRegex;
 
-  static final RegExp splitShardRegex = RegExp(
-    r'^(.*)-(\d{5})-of-(\d{5})\.gguf$',
-    caseSensitive: false,
-  );
-
-  static String _basename(String path) {
-    final normalized = path.replaceAll('\\', '/');
-    return normalized.split('/').last.trim();
-  }
-
-  static String _dirname(String path) {
-    final normalized = path.replaceAll('\\', '/');
-    final idx = normalized.lastIndexOf('/');
-    return idx >= 0 ? normalized.substring(0, idx) : '';
-  }
-
-  static String _cleanModelDisplayName(String filename) {
-    final base = _basename(filename);
-    final shardMatch = splitShardRegex.firstMatch(base);
-    if (shardMatch != null) {
-      final clean = shardMatch.group(1)?.trim() ?? '';
-      if (clean.isNotEmpty) return clean;
-    }
-    if (base.toLowerCase().endsWith('.gguf')) {
-      final stripped = base.substring(0, base.length - 5).trim();
-      if (stripped.isNotEmpty) return stripped;
-    }
-    return base;
-  }
-
-  static final RegExp _mmprojQuantTokenRegex = RegExp(
-    r'^(?:iq[1-4](?:_[a-z0-9]+)?|q[2-8](?:_[0-9a-z]+)?|f16|bf16|f32|fp16|fp32|int4|int8)$',
-    caseSensitive: false,
-  );
-
-  static final RegExp _paramTokenRegex = RegExp(
-    r'^\d+(?:\.\d+)?[bm]$',
-    caseSensitive: false,
-  );
-
-  static const Set<String> _mmprojNoiseTokens = <String>{
-    'gguf',
-    'mmproj',
-    'model',
-    'models',
-    'instruct',
-    'chat',
-    'it',
-    'hf',
-    'qat',
-    'vision',
-    'projector',
-    'clip',
-    'bartowski',
-    'unsloth',
-    'lmstudio',
-    'community',
-    'quantized',
-    'ggml',
-    'org',
-    'k',
-    'm',
-    's',
-    'l',
-    'xl',
-    'xs',
-    'xxs',
-  };
-
-  static bool _isMmprojFilename(String filename) {
-    final lower = _basename(filename).toLowerCase();
-    return lower.endsWith('.gguf') && lower.contains('mmproj');
-  }
-
-  static String _repoSlug(String repoId) {
-    final trimmed = repoId.trim();
-    if (trimmed.isEmpty) return '';
-    return trimmed
-        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '_')
-        .replaceAll(RegExp(r'_+'), '_')
-        .replaceAll(RegExp(r'^_+|_+$'), '');
-  }
-
-  static Set<String> _extractModelTokens(String raw) {
-    final cleaned = raw.toLowerCase().endsWith('.gguf')
-        ? raw.substring(0, raw.length - 5).toLowerCase()
-        : raw.toLowerCase();
-    final parts = cleaned.split(RegExp(r'[^a-z0-9.]+'));
-    final tokens = <String>{};
-    for (final rawPart in parts) {
-      final part = rawPart.replaceAll(RegExp(r'^\.+|\.+$'), '');
-      if (part.isEmpty) continue;
-      if (_mmprojNoiseTokens.contains(part)) continue;
-      if (_mmprojQuantTokenRegex.hasMatch(part)) continue;
-      tokens.add(part);
-    }
-    return tokens;
-  }
-
-  static int _mmprojPrecisionRank(String filename) {
-    final lower = _basename(filename).toLowerCase();
-    if (lower.contains('bf16')) return 1;
-    if (lower.contains('f16')) return 0;
-    if (lower.contains('q8_0')) return 2;
-    if (lower.contains('f32')) return 3;
-    return 4;
-  }
-
-  static LocalGgufModel? _findCompanionMmproj(
-    LocalGgufModel model,
-    List<LocalGgufModel> dirMmprojs, {
-    required int chatModelsInDir,
-  }) {
-    if (dirMmprojs.isEmpty) return null;
-    final modelFile = _basename(model.path.isNotEmpty ? model.path : model.name);
-    final modelStem = _cleanModelDisplayName(modelFile).toLowerCase();
-    final modelTokens = _extractModelTokens(modelStem);
-    final modelParamTokens =
-        modelTokens.where(_paramTokenRegex.hasMatch).toSet();
-
-    LocalGgufModel? bestMatch;
-    int bestTier = 999;
-    double bestScore = -1.0;
-    int bestRank = 999;
-
-    for (final mm in dirMmprojs) {
-      final mmFile = _basename(mm.path.isNotEmpty ? mm.path : mm.name);
-      final mmLower = mmFile.toLowerCase();
-      final mmStem = _cleanModelDisplayName(mmFile).toLowerCase();
-      final rank = _mmprojPrecisionRank(mmFile);
-
-      int? tier;
-      double score = 0.0;
-
-      // Tier 1: Direct <model-stem>.mmproj.gguf / <model-stem>-mmproj*.gguf
-      if (mmLower == '$modelStem.mmproj.gguf' ||
-          mmLower == '$modelStem-mmproj.gguf' ||
-          mmLower == '${modelStem}_mmproj.gguf' ||
-          mmStem.startsWith('$modelStem.mmproj') ||
-          mmStem.startsWith('$modelStem-mmproj') ||
-          mmStem.startsWith('${modelStem}_mmproj')) {
-        tier = 1;
-        score = 100.0;
-      }
-
-      // Tier 2: <repo-slug>__mmproj-...gguf collision-free naming
-      if (tier == null && mmFile.contains('__')) {
-        final slugPrefix = mmFile.split('__').first.trim();
-        final slugLower = slugPrefix.toLowerCase();
-        if (slugLower.isNotEmpty &&
-            modelFile.toLowerCase().startsWith('${slugLower}__')) {
-          tier = 2;
-          score = 95.0;
-        } else {
-          final slugTokens = _extractModelTokens(slugPrefix);
-          final slugParamTokens =
-              slugTokens.where(_paramTokenRegex.hasMatch).toSet();
-          final paramConflict = modelParamTokens.isNotEmpty &&
-              slugParamTokens.isNotEmpty &&
-              modelParamTokens.intersection(slugParamTokens).isEmpty;
-          if (!paramConflict &&
-              slugTokens.isNotEmpty &&
-              modelTokens.isNotEmpty) {
-            final shared = modelTokens.intersection(slugTokens);
-            final denom = modelTokens.length < slugTokens.length
-                ? modelTokens.length
-                : slugTokens.length;
-            final ratio = denom > 0 ? shared.length / denom : 0.0;
-            if ((shared.length >= 2 && ratio >= 0.5) ||
-                (shared.length == 1 && denom == 1 && shared.first.length >= 3)) {
-              tier = 2;
-              score = shared.length * 10.0 + ratio;
-            }
-          }
-        }
-      }
-
-      // Tier 3: Shared normalized model tokens in filename
-      if (tier == null && !mmFile.contains('__')) {
-        final mmTokens = _extractModelTokens(mmStem);
-        final mmParamTokens = mmTokens.where(_paramTokenRegex.hasMatch).toSet();
-        final paramConflict = modelParamTokens.isNotEmpty &&
-            mmParamTokens.isNotEmpty &&
-            modelParamTokens.intersection(mmParamTokens).isEmpty;
-        if (!paramConflict && mmTokens.isNotEmpty && modelTokens.isNotEmpty) {
-          final shared = modelTokens.intersection(mmTokens);
-          final denom = modelTokens.length < mmTokens.length
-              ? modelTokens.length
-              : mmTokens.length;
-          final ratio = denom > 0 ? shared.length / denom : 0.0;
-          if ((shared.length >= 2 && ratio >= 0.5) ||
-              (shared.length == 1 && denom == 1 && shared.first.length >= 3)) {
-            tier = 3;
-            score = shared.length * 10.0 + ratio;
-          }
-        } else if (mmTokens.isEmpty && chatModelsInDir == 1) {
-          // Generic mmproj-F16.gguf when it's the sole model in the directory.
-          tier = 4;
-          score = 1.0;
-        }
-      }
-
-      if (tier != null) {
-        final bool isBetter = tier < bestTier ||
-            (tier == bestTier && score > bestScore) ||
-            (tier == bestTier && score == bestScore && rank < bestRank);
-        if (isBetter) {
-          bestMatch = mm;
-          bestTier = tier;
-          bestScore = score;
-          bestRank = rank;
-        }
-      }
-    }
-
-    return bestMatch;
-  }
-
-  static List<LocalGgufModel> groupLocalModels(List<LocalGgufModel> rawModels) {
-    if (rawModels.isEmpty) return const <LocalGgufModel>[];
-    final List<LocalGgufModel> singles = <LocalGgufModel>[];
-    final Map<String, List<LocalGgufModel>> mmprojByDir =
-        <String, List<LocalGgufModel>>{};
-    final Map<
-            String,
-            ({
-              String baseName,
-              int expectedCount,
-              List<({int index, LocalGgufModel model})> shards,
-            })>
-        splitGroups = {};
-
-    for (final model in rawModels) {
-      final filename = _basename(model.path.isNotEmpty ? model.path : model.name);
-      if (_isMmprojFilename(filename)) {
-        final dirKey = _dirname(model.path).toLowerCase();
-        mmprojByDir.putIfAbsent(dirKey, () => <LocalGgufModel>[]).add(model);
-        continue;
-      }
-
-      final match = splitShardRegex.firstMatch(filename);
-      if (match == null) {
-        singles.add(
-          LocalGgufModel(
-            name: model.name,
-            path: model.path,
-            sizeBytes: model.sizeBytes,
-            shardPaths: model.shardPaths.isNotEmpty
-                ? model.shardPaths
-                : (model.path.isNotEmpty ? <String>[model.path] : const <String>[]),
-            shardCount: 1,
-            expectedShardCount: 1,
-            mmprojPath: model.mmprojPath,
-            mmprojSizeBytes: model.mmprojSizeBytes,
-          ),
-        );
-        continue;
-      }
-
-      final baseName = match.group(1)!.trim();
-      final shardIndex = int.tryParse(match.group(2)!) ?? 1;
-      final expectedCount = int.tryParse(match.group(3)!) ?? 1;
-      if (expectedCount <= 1) {
-        singles.add(
-          LocalGgufModel(
-            name: model.name,
-            path: model.path,
-            sizeBytes: model.sizeBytes,
-            shardPaths: model.path.isNotEmpty ? <String>[model.path] : const <String>[],
-            shardCount: 1,
-            expectedShardCount: 1,
-            mmprojPath: model.mmprojPath,
-            mmprojSizeBytes: model.mmprojSizeBytes,
-          ),
-        );
-        continue;
-      }
-
-      final dirKey = _dirname(model.path).toLowerCase();
-      final groupKey = '$dirKey|${baseName.toLowerCase()}|$expectedCount';
-      final group = splitGroups.putIfAbsent(
-        groupKey,
-        () => (
-          baseName: baseName,
-          expectedCount: expectedCount,
-          shards: <({int index, LocalGgufModel model})>[],
-        ),
-      );
-      group.shards.add((index: shardIndex, model: model));
-    }
-
-    final List<LocalGgufModel> grouped = <LocalGgufModel>[...singles];
-    for (final group in splitGroups.values) {
-      group.shards.sort((a, b) => a.index.compareTo(b.index));
-      final primary = group.shards.first.model;
-      final totalBytes = group.shards.fold<int>(
-        0,
-        (sum, entry) => sum + entry.model.sizeBytes,
-      );
-      final paths = List<String>.unmodifiable(
-        group.shards.map((entry) => entry.model.path),
-      );
-      grouped.add(
-        LocalGgufModel(
-          name: group.baseName.isNotEmpty ? group.baseName : primary.name,
-          path: primary.path,
-          sizeBytes: totalBytes,
-          shardPaths: paths,
-          shardCount: paths.length,
-          expectedShardCount: group.expectedCount,
-          mmprojPath: primary.mmprojPath,
-          mmprojSizeBytes: primary.mmprojSizeBytes,
-        ),
-      );
-    }
-
-    if (mmprojByDir.isEmpty) {
-      return List<LocalGgufModel>.unmodifiable(grouped);
-    }
-
-    final Map<String, int> dirModelCounts = <String, int>{};
-    for (final m in grouped) {
-      final dirKey = _dirname(m.path).toLowerCase();
-      dirModelCounts[dirKey] = (dirModelCounts[dirKey] ?? 0) + 1;
-    }
-
-    final List<LocalGgufModel> paired = <LocalGgufModel>[];
-    for (final m in grouped) {
-      if (m.hasVision) {
-        paired.add(m);
-        continue;
-      }
-      final dirKey = _dirname(m.path).toLowerCase();
-      final dirMmprojs = mmprojByDir[dirKey] ?? const <LocalGgufModel>[];
-      final matched = _findCompanionMmproj(
-        m,
-        dirMmprojs,
-        chatModelsInDir: dirModelCounts[dirKey] ?? 1,
-      );
-      if (matched != null) {
-        paired.add(
-          LocalGgufModel(
-            name: m.name,
-            path: m.path,
-            sizeBytes: m.sizeBytes,
-            shardPaths: m.shardPaths,
-            shardCount: m.shardCount,
-            expectedShardCount: m.expectedShardCount,
-            mmprojPath: matched.path,
-            mmprojSizeBytes: matched.sizeBytes,
-          ),
-        );
-      } else {
-        paired.add(m);
-      }
-    }
-
-    return List<LocalGgufModel>.unmodifiable(paired);
-  }
+  static List<LocalGgufModel> groupLocalModels(
+    List<LocalGgufModel> rawModels,
+  ) =>
+      llama_catalog.groupLocalModels(rawModels);
 
   LlamaDeviceInfo? _deviceInfo;
   List<LocalGgufModel> _localModels = const [];
@@ -807,7 +101,7 @@ class LlamaLocalService extends ChangeNotifier {
   String? get loadedModelName {
     final path = loadedModelPath;
     if (path == null || path.trim().isEmpty) return null;
-    final clean = _cleanModelDisplayName(path);
+    final clean = llama_catalog.cleanGgufModelDisplayName(path);
     return clean.isNotEmpty ? clean : null;
   }
 
@@ -900,24 +194,15 @@ class LlamaLocalService extends ChangeNotifier {
     bool npuMode = false,
     bool isG4Npu = false,
     String? modelName,
-  }) {
-    if (modelBytes <= 0) return 0;
-    final String normalizedKv = kvCacheType.trim().toLowerCase();
-    final double kvMult = normalizedKv == 'q4_0'
-        ? 0.30
-        : (normalizedKv == 'q8_0' ? 0.55 : 1.0);
-    final int kvBytes = (nCtx * 64 * 1024 * kvMult).round();
-    final bool isG4MoeOrLarge = npuMode &&
-        isG4Npu &&
-        ((modelName != null && _g4NpuMoeModelRegex.hasMatch(modelName)) ||
-            modelBytes >= 3500 * 1024 * 1024);
-    if (isG4MoeOrLarge) {
-      const int g4MoeOverheadBytes = 1024 * 1024 * 1024;
-      return (modelBytes * 2.0).round() + kvBytes + g4MoeOverheadBytes;
-    }
-    final double modelMult = npuMode ? 1.8 : 1.15;
-    return (modelBytes * modelMult).round() + kvBytes;
-  }
+  }) =>
+      llama_catalog.estimateRamFootprintBytes(
+        modelBytes,
+        nCtx: nCtx,
+        kvCacheType: kvCacheType,
+        npuMode: npuMode,
+        isG4Npu: isG4Npu,
+        modelName: modelName,
+      );
 
   RamFitLevel evaluateRamFit(
     int modelBytes, {
@@ -927,47 +212,17 @@ class LlamaLocalService extends ChangeNotifier {
     bool npuMode = false,
     bool isG4Npu = false,
     String? modelName,
-  }) {
-    if (_deviceInfo == null ||
-        _deviceInfo!.totalRamBytes <= 0 ||
-        modelBytes <= 0) {
-      return RamFitLevel.unknown;
-    }
-    if (_deviceInfo!.lowMemory) {
-      return RamFitLevel.mayOom;
-    }
-    final int footprint = estimateRamFootprintBytes(
-      modelBytes,
-      nCtx: nCtx,
-      kvCacheType: kvCacheType,
-      npuMode: npuMode,
-      isG4Npu: isG4Npu,
-      modelName: modelName,
-    );
-    final int totalUsable = (_deviceInfo!.totalRamBytes * 0.55).round();
-    final int availRam = _deviceInfo!.availRamBytes;
-    final int availUsable = availRam > 0 ? (availRam * 0.85).round() : totalUsable;
-    final int usable = totalUsable < availUsable ? totalUsable : availUsable;
-    RamFitLevel level;
-    if (footprint <= usable * 0.75) {
-      level = RamFitLevel.fits;
-    } else if (footprint <= usable) {
-      level = RamFitLevel.tight;
-    } else {
-      level = RamFitLevel.mayOom;
-    }
-    final int reserveBytes = ramReserveMb.clamp(0, 4096) * 1024 * 1024;
-    if (availRam > 0 && reserveBytes > 0) {
-      final int headroom = availRam - footprint;
-      if (headroom < 0 || headroom < (reserveBytes * 0.5).round()) {
-        return RamFitLevel.mayOom;
-      }
-      if (headroom < reserveBytes && level == RamFitLevel.fits) {
-        level = RamFitLevel.tight;
-      }
-    }
-    return level;
-  }
+  }) =>
+      llama_catalog.evaluateRamFitForDevice(
+        _deviceInfo,
+        modelBytes,
+        nCtx: nCtx,
+        kvCacheType: kvCacheType,
+        ramReserveMb: ramReserveMb,
+        npuMode: npuMode,
+        isG4Npu: isG4Npu,
+        modelName: modelName,
+      );
 
   Future<LlamaStorageBreakdown?> getStorageBreakdown() async {
     if (!_supportsLocalLlama) return null;
@@ -1408,23 +663,12 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
-  static String _fallbackFormatChat(List<Map<String, String>> messages) {
-    final buffer = StringBuffer();
-    for (final msg in messages) {
-      final role = (msg['role'] ?? 'user').trim();
-      final content = msg['content'] ?? '';
-      buffer.write('<|im_start|>$role\n$content<|im_end|>\n');
-    }
-    buffer.write('<|im_start|>assistant\n');
-    return buffer.toString();
-  }
-
   Future<String> formatChat(
     List<Map<String, String>> messages, {
     bool enableThinking = false,
   }) async {
     if (!_supportsLocalLlama) {
-      return _fallbackFormatChat(messages);
+      return llama_think.fallbackFormatChat(messages);
     }
     final roles = messages.map((m) => m['role'] ?? 'user').toList(growable: false);
     final contents =
@@ -1457,7 +701,7 @@ class LlamaLocalService extends ChangeNotifier {
         '[LlamaLocalService] formatChat native call failed, using fallback: $e',
       );
     }
-    return _fallbackFormatChat(messages);
+    return llama_think.fallbackFormatChat(messages);
   }
 
   Future<bool> saveSessionState(String chatId) async {
@@ -1506,193 +750,19 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
-  static const List<String> _thinkTagLiterals = <String>[
-    '<think>',
-    '</think>',
-    '<thought>',
-    '</thought>',
-    '<reasoning>',
-    '</reasoning>',
-    '<|channel>thought',
-    '<channel|>',
-    '<|begin_of_thought|>',
-    '<|end_of_thought|>',
-    '<|thought|>',
-    '<|/thought|>',
-  ];
-
-  static const int _maxThinkTagLiteralLen = 20; // '<|begin_of_thought|>'.length
-
-  static final RegExp _thinkTagRegex = RegExp(
-    r'<(?:(/)?(?:think|thought|reasoning)>|\|channel>thought[ \t]*\r?\n?|\|begin_of_thought\|>|\|thought\|>|(channel\||\|end_of_thought\||\|/thought\|)>)',
-    caseSensitive: false,
-  );
-
-  static final RegExp _leakedControlTokensRegex = RegExp(
-    r'</?untrusted\s+tool\s+output>|<\|im_end\|>|<end_of_turn>|<\|eot_id\|>|<channel\|>|<\|channel>',
-    caseSensitive: false,
-  );
-
-  static String sanitizeModelOutput(String text) {
-    if (text.isEmpty || !text.contains('<')) return text;
-    return text.replaceAll(_leakedControlTokensRegex, '');
-  }
+  static String sanitizeModelOutput(String text) =>
+      llama_think.sanitizeModelOutput(text);
 
   static ParsedThinkResult splitThinkTags(
     String raw, {
     required bool isFinal,
     bool startsInsideThink = false,
-  }) {
-    if (raw.isEmpty) {
-      return ParsedThinkResult(
-        thought: '',
-        text: '',
-        isInsideThink: startsInsideThink,
+  }) =>
+      llama_think.splitThinkTags(
+        raw,
+        isFinal: isFinal,
+        startsInsideThink: startsInsideThink,
       );
-    }
-
-    String working = raw;
-    if (!isFinal) {
-      final int lastLt = working.lastIndexOf('<');
-      if (lastLt >= 0 && (working.length - lastLt) < _maxThinkTagLiteralLen) {
-        final String tail = working.substring(lastLt).toLowerCase();
-        final bool isPartialTag = _thinkTagLiterals.any(
-          (tag) => tail.length < tag.length && tag.startsWith(tail),
-        );
-        if (isPartialTag) {
-          working = working.substring(0, lastLt);
-        }
-      }
-    }
-
-    final matches = _thinkTagRegex.allMatches(working).toList(growable: false);
-    if (matches.isEmpty) {
-      if (startsInsideThink) {
-        return ParsedThinkResult(
-          thought: sanitizeModelOutput(working).trim(),
-          text: '',
-          isInsideThink: true,
-        );
-      }
-      return ParsedThinkResult(
-        thought: '',
-        text: sanitizeModelOutput(working),
-        isInsideThink: false,
-      );
-    }
-
-    final thoughtBuf = StringBuffer();
-    final textBuf = StringBuffer();
-    bool inThink = startsInsideThink;
-    bool hadCloseTag = false;
-    int cursor = 0;
-
-    void appendThought(String segment) {
-      if (segment.isEmpty) return;
-      if (thoughtBuf.isNotEmpty) {
-        final existing = thoughtBuf.toString();
-        if (!existing.endsWith('\n') && !segment.startsWith('\n')) {
-          thoughtBuf.write('\n\n');
-        }
-      }
-      thoughtBuf.write(segment);
-    }
-
-    for (final m in matches) {
-      final segment = working.substring(cursor, m.start);
-      if (inThink) {
-        appendThought(segment);
-      } else {
-        textBuf.write(segment);
-      }
-
-      final bool isClosing = m.group(1) == '/' || m.group(2) != null;
-      if (isClosing) {
-        hadCloseTag = true;
-        if (!inThink && textBuf.isNotEmpty) {
-          appendThought(textBuf.toString());
-          textBuf.clear();
-        }
-        inThink = false;
-      } else {
-        inThink = true;
-      }
-      cursor = m.end;
-    }
-
-    if (cursor < working.length) {
-      final tail = working.substring(cursor);
-      if (inThink) {
-        appendThought(tail);
-      } else {
-        textBuf.write(tail);
-      }
-    }
-
-    final String thought = sanitizeModelOutput(thoughtBuf.toString()).trim();
-    String text = sanitizeModelOutput(textBuf.toString());
-    if (hadCloseTag || startsInsideThink) {
-      text = text.trimLeft();
-    }
-
-    return ParsedThinkResult(
-      thought: thought,
-      text: text,
-      isInsideThink: inThink,
-    );
-  }
-
-  static String _stripResidualThinkTags(String raw) {
-    final stripped = raw
-        .replaceAll(
-          RegExp(
-            r'<(think|thought|reasoning)>[\s\S]*?</\1>',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(r'<\|channel>thought[\s\S]*?<channel\|>', caseSensitive: false),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'<\|begin_of_thought\|>[\s\S]*?<\|end_of_thought\|>',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'<\|thought\|>[\s\S]*?<\|/thought\|>',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(r'<(?:think|thought|reasoning)>[\s\S]*$', caseSensitive: false),
-          '',
-        )
-        .replaceAll(
-          RegExp(r'<\|channel>thought[\s\S]*$', caseSensitive: false),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'<\|(?:begin_of_thought|thought)\|>[\s\S]*$',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'^[\s\S]*?(?:</(?:think|thought|reasoning)>|<channel\|>|<\|end_of_thought\|>|<\|/thought\|>)',
-            caseSensitive: false,
-          ),
-          '',
-        );
-    return sanitizeModelOutput(stripped).trim();
-  }
 
   Stream<Map<String, dynamic>> _windowsGenerateRawEvents({
     required String prompt,
@@ -1834,8 +904,8 @@ class LlamaLocalService extends ChangeNotifier {
           double? doneTps;
           if (event['status'] == 'Loading' && event['prefillTotal'] != null) {
             _prefillProcessed =
-                LlamaDeviceInfo._asInt(event['prefillProcessed']);
-            _prefillTotal = LlamaDeviceInfo._asInt(event['prefillTotal']);
+                LlamaDeviceInfo.parseInt(event['prefillProcessed']);
+            _prefillTotal = LlamaDeviceInfo.parseInt(event['prefillTotal']);
             _safeNotifyListeners();
           } else if (aiEvent.status == AiEventStatus.streaming) {
             _resetPrefillProgress();
@@ -2013,7 +1083,7 @@ class LlamaLocalService extends ChangeNotifier {
           }
           if (!completer.isCompleted) {
             final result = latestText.isNotEmpty ? latestText : buffer.toString();
-            completer.complete(_stripResidualThinkTags(result));
+            completer.complete(llama_think.stripResidualThinkTags(result));
           }
         } else if (event.status == AiEventStatus.error) {
           if (!completer.isCompleted) {
@@ -2029,7 +1099,7 @@ class LlamaLocalService extends ChangeNotifier {
       onDone: () {
         if (!completer.isCompleted) {
           final result = latestText.isNotEmpty ? latestText : buffer.toString();
-          completer.complete(_stripResidualThinkTags(result));
+          completer.complete(llama_think.stripResidualThinkTags(result));
         }
       },
     );
@@ -2039,7 +1109,7 @@ class LlamaLocalService extends ChangeNotifier {
         onTimeout: () {
           unawaited(cancelGeneration());
           final result = latestText.isNotEmpty ? latestText : buffer.toString();
-          return _stripResidualThinkTags(result);
+          return llama_think.stripResidualThinkTags(result);
         },
       );
     } finally {
@@ -2047,25 +1117,8 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
-  Future<bool> _hasValidGgufMagic(File file) async {
-    RandomAccessFile? raf;
-    try {
-      raf = await file.open();
-      final header = await raf.read(4);
-      return header.length == 4 &&
-          header[0] == 0x47 && // 'G'
-          header[1] == 0x47 && // 'G'
-          header[2] == 0x55 && // 'U'
-          header[3] == 0x46; // 'F'
-    } catch (_) {
-      return false;
-    } finally {
-      await raf?.close();
-    }
-  }
-
   bool _isDuplicateDownload(String id, String filename) {
-    final lowerName = _basename(filename).toLowerCase();
+    final lowerName = llama_catalog.ggufBasename(filename).toLowerCase();
     if (_isDownloading) {
       if (_activeDownloadId == id) return true;
       if (_activeDownloadFilename != null &&
@@ -2075,7 +1128,9 @@ class LlamaLocalService extends ChangeNotifier {
     }
     for (final q in _downloadQueue) {
       if (q.id == id) return true;
-      if (_basename(q.filename).toLowerCase() == lowerName) return true;
+      if (llama_catalog.ggufBasename(q.filename).toLowerCase() == lowerName) {
+        return true;
+      }
     }
     return false;
   }
@@ -2131,11 +1186,11 @@ class LlamaLocalService extends ChangeNotifier {
       final String baseDisplay =
           (displayName != null && displayName.trim().isNotEmpty)
               ? displayName.trim()
-              : _cleanModelDisplayName(filename);
+              : llama_catalog.cleanGgufModelDisplayName(filename);
       for (int i = 0; i < total; i++) {
         final rawShardPath = shardFilenames[i].trim();
         if (rawShardPath.isEmpty) continue;
-        final safeShardName = _basename(rawShardPath);
+        final safeShardName = llama_catalog.ggufBasename(rawShardPath);
         if (safeShardName.isEmpty) continue;
         final int shardBytes = (shardSizes != null &&
                 i < shardSizes.length &&
@@ -2163,7 +1218,7 @@ class LlamaLocalService extends ChangeNotifier {
       }
     } else {
       final rawPath = filename.trim();
-      final safeName = _basename(rawPath);
+      final safeName = llama_catalog.ggufBasename(rawPath);
       if (safeName.isEmpty) {
         _lastError = 'Invalid model filename.';
         _safeNotifyListeners();
@@ -2177,7 +1232,7 @@ class LlamaLocalService extends ChangeNotifier {
       final String itemDisplay =
           (displayName != null && displayName.trim().isNotEmpty)
               ? displayName.trim()
-              : _cleanModelDisplayName(safeName);
+              : llama_catalog.cleanGgufModelDisplayName(safeName);
       candidates.add(
         QueuedGgufDownload(
           id: itemId,
@@ -2200,10 +1255,10 @@ class LlamaLocalService extends ChangeNotifier {
       final String rawMmprojPath =
           trimmedMmprojPath.isNotEmpty ? trimmedMmprojPath : trimmedMmprojName;
       final String baseMmprojName = trimmedMmprojName.isNotEmpty
-          ? _basename(trimmedMmprojName)
-          : _basename(rawMmprojPath);
+          ? llama_catalog.ggufBasename(trimmedMmprojName)
+          : llama_catalog.ggufBasename(rawMmprojPath);
       if (baseMmprojName.isNotEmpty) {
-        final String slug = _repoSlug(trimmedRepo);
+        final String slug = llama_catalog.ggufRepoSlug(trimmedRepo);
         final String collisionFreeName =
             slug.isNotEmpty ? '${slug}__$baseMmprojName' : baseMmprojName;
         final String mmprojUrl =
@@ -2217,7 +1272,7 @@ class LlamaLocalService extends ChangeNotifier {
         final String baseDisplay =
             (displayName != null && displayName.trim().isNotEmpty)
                 ? displayName.trim()
-                : _cleanModelDisplayName(filename);
+                : llama_catalog.cleanGgufModelDisplayName(filename);
         candidates.add(
           QueuedGgufDownload(
             id: mmprojId,
@@ -2319,7 +1374,7 @@ class LlamaLocalService extends ChangeNotifier {
     int expectedBytes = 0,
     String? hfToken,
   }) async {
-    final safeFilename = _basename(filename);
+    final safeFilename = llama_catalog.ggufBasename(filename);
     if (safeFilename.isEmpty) {
       _lastError = 'Invalid model filename.';
       _safeNotifyListeners();
@@ -2395,7 +1450,7 @@ class LlamaLocalService extends ChangeNotifier {
       return null;
     }
 
-    final safeFilename = _basename(filename);
+    final safeFilename = llama_catalog.ggufBasename(filename);
     if (safeFilename.isEmpty) {
       _lastError = 'Invalid model filename.';
       _safeNotifyListeners();
@@ -2487,7 +1542,7 @@ class LlamaLocalService extends ChangeNotifier {
         return null;
       }
 
-      final validMagic = await _hasValidGgufMagic(partFile);
+      final validMagic = await llama_catalog.hasValidGgufMagic(partFile);
       if (!validMagic) {
         if (await partFile.exists()) {
           await partFile.delete();
@@ -2584,8 +1639,8 @@ class LlamaLocalService extends ChangeNotifier {
         if (eventId != null && eventId.isNotEmpty && eventId != id) return;
 
         final status = event['status']?.toString() ?? '';
-        final int receivedBytes = LlamaDeviceInfo._asInt(event['receivedBytes']);
-        final int totalBytesRaw = LlamaDeviceInfo._asInt(event['totalBytes']);
+        final int receivedBytes = LlamaDeviceInfo.parseInt(event['receivedBytes']);
+        final int totalBytesRaw = LlamaDeviceInfo.parseInt(event['totalBytes']);
         final int totalBytes = totalBytesRaw > 0
             ? totalBytesRaw
             : (expectedBytes > 0 ? expectedBytes : _downloadTotalBytes);
@@ -2862,22 +1917,24 @@ class LlamaLocalService extends ChangeNotifier {
     }
 
     // Also resolve sibling shards directly if path matches splitShardRegex.
-    final targetFilename = _basename(path);
+    final targetFilename = llama_catalog.ggufBasename(path);
     final shardMatch = splitShardRegex.firstMatch(targetFilename);
     if (shardMatch != null) {
       final baseLower = shardMatch.group(1)!.toLowerCase();
       final totalStr = shardMatch.group(3)!;
-      final dirPath = _dirname(path);
+      final dirPath = llama_catalog.ggufDirname(path);
 
       for (final model in _localModels) {
         final candidates = model.shardPaths.isNotEmpty
             ? model.shardPaths
             : <String>[model.path];
         for (final candidate in candidates) {
-          if (_dirname(candidate).toLowerCase() != dirPath.toLowerCase()) {
+          if (llama_catalog.ggufDirname(candidate).toLowerCase() !=
+              dirPath.toLowerCase()) {
             continue;
           }
-          final m = splitShardRegex.firstMatch(_basename(candidate));
+          final m =
+              splitShardRegex.firstMatch(llama_catalog.ggufBasename(candidate));
           if (m != null &&
               m.group(1)!.toLowerCase() == baseLower &&
               m.group(3) == totalStr) {
@@ -2892,7 +1949,8 @@ class LlamaLocalService extends ChangeNotifier {
           if (await dir.exists()) {
             await for (final entity in dir.list(followLinks: false)) {
               if (entity is! File) continue;
-              final m = splitShardRegex.firstMatch(_basename(entity.path));
+              final m = splitShardRegex
+                  .firstMatch(llama_catalog.ggufBasename(entity.path));
               if (m != null &&
                   m.group(1)!.toLowerCase() == baseLower &&
                   m.group(3) == totalStr) {
