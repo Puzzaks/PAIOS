@@ -33,11 +33,45 @@ extension AIEngineLlama on AIEngine {
         true;
   }
 
+  /// Triggers a clean, non-blocking unload of any loaded local GGUF model to
+  /// reclaim RAM/VRAM/DMA-BUF immediately when switching away from `llama_cpp`.
+  void _autoUnloadLlamaInBackground(String reason) {
+    final bool hasLoadedModel = llamaService.isModelLoaded ||
+        (llamaService.loadedModelPath != null &&
+            llamaService.loadedModelPath!.isNotEmpty);
+    if (!hasLoadedModel) return;
+    unawaited(
+      log(
+        'model',
+        'info',
+        '$reason: auto-unloading GGUF model to release RAM/VRAM/DMA-BUF memory',
+        sendRemote: false,
+      ),
+    );
+    unawaited(
+      unloadLlamaModel().catchError((Object e) {
+        unawaited(
+          log(
+            'model',
+            'warning',
+            'Auto-unload GGUF failed ($reason): $e',
+            sendRemote: false,
+          ),
+        );
+      }),
+    );
+  }
+
   /// Persists whether backgrounded AICore turns may fall back to a loaded
   /// local GGUF model.
   Future<void> setHybridBackgroundGgufFallback(bool enabled) async {
     if (Hive.isBoxOpen('paios_storage')) {
       await Hive.box('paios_storage').put('hybrid_bg_gguf_fallback', enabled);
+    }
+    if (!enabled && !isLlamaBackend) {
+      _autoUnloadLlamaInBackground(
+        'Disabled Hybrid Background GGUF fallback while on ${config.inferenceBackend}',
+      );
     }
     notifyRemoteConfigChanged('model');
     _notify();
@@ -71,6 +105,8 @@ extension AIEngineLlama on AIEngine {
     if (previousBackend == AppConfig.backendRemoteApi &&
         normalized != AppConfig.backendRemoteApi) {
       remoteApiService.cancelGeneration();
+    } else if (previousBackend == 'llama_cpp' && normalized != 'llama_cpp') {
+      unawaited(llamaService.cancelGeneration());
     }
     config.inferenceBackend = normalized;
     await config.saveLlamaConfig();
@@ -79,16 +115,9 @@ extension AIEngineLlama on AIEngine {
       await _statusSubscription?.cancel();
       _statusSubscription = null;
       _isInitialAiCoreProbing = false;
-      if (llamaService.isModelLoaded) {
-        unawaited(
-          log(
-            'model',
-            'info',
-            'Switching inference backend ($previousBackend -> $normalized): auto-unloading GGUF model to release RAM/NPU memory',
-          ),
-        );
-        await llamaService.unloadModel();
-      }
+      _autoUnloadLlamaInBackground(
+        'Switching inference backend ($previousBackend -> $normalized)',
+      );
       await config.saveRemoteApiConfig();
       if (isRemoteApiReady &&
           modelInfo['status']?.toString().toLowerCase() == 'unavailable') {
@@ -126,16 +155,11 @@ extension AIEngineLlama on AIEngine {
         isError = false;
       }
     } else {
-      if (llamaService.isModelLoaded && !hybridBackgroundGgufFallback) {
-        unawaited(
-          log(
-            'model',
-            'info',
-            'Switching inference backend ($previousBackend -> $normalized): auto-unloading GGUF model to release RAM/NPU memory',
-          ),
+      if (!hybridBackgroundGgufFallback) {
+        _autoUnloadLlamaInBackground(
+          'Switching inference backend ($previousBackend -> $normalized)',
         );
-        await llamaService.unloadModel();
-      } else if (llamaService.isModelLoaded && hybridBackgroundGgufFallback) {
+      } else if (llamaService.isModelLoaded) {
         unawaited(
           log(
             'model',
@@ -451,7 +475,9 @@ extension AIEngineLlama on AIEngine {
   /// Unloads the currently loaded GGUF model and notifies listeners.
   Future<void> unloadLlamaModel() async {
     await llamaService.unloadModel();
-    _notify();
+    if (!_disposed) {
+      _notify();
+    }
   }
 
   /// Converts recent `chatData.context` entries into role/content pairs for

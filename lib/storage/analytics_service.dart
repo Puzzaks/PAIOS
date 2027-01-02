@@ -19,7 +19,13 @@ class AnalyticsService {
   FlutterExceptionHandler? _previousFlutterErrorHandler;
   bool Function(Object, StackTrace)? _previousPlatformErrorHandler;
   List<Map> logs = [];
+  final ValueNotifier<int> logRevision = ValueNotifier<int>(0);
   final VoidCallback notifyEngine;
+
+  void clearLogs() {
+    logs.clear();
+    logRevision.value++;
+  }
 
   bool get initializedFromHive => _initializedFromHive;
 
@@ -273,8 +279,8 @@ class AnalyticsService {
       logs.removeRange(0, logs.length - maxLogEntries);
     }
 
-    // Bubble up to engine so UI can see the new logs
-    notifyEngine();
+    // Notify only diagnostic log listeners without rebuilding the whole app
+    logRevision.value++;
 
     if (sendRemote && isSafeForRemoteAnalytics(message)) {
       unawaited(

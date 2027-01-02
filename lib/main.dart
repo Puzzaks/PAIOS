@@ -12,7 +12,6 @@ import 'package:geminilocal/pages/intro.dart';
 import 'package:geminilocal/pages/settings.dart';
 import 'package:geminilocal/pages/settings/ambient_server_dashboard.dart';
 import 'package:geminilocal/pages/settings/model_llama.dart';
-import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/services/keyboard_shortcuts_service.dart';
 import 'package:geminilocal/services/runtime_policy.dart';
 import 'package:m3x_geofence/m3x_geofence.dart';
@@ -482,24 +481,37 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
           return MaterialPageRoute(
             settings: settings,
             builder: (context) {
-              return LayoutBuilder(builder: (BuildContext context, BoxConstraints constraints) {
-                double scaffoldHeight = constraints.maxHeight;
-                double scaffoldWidth = constraints.maxWidth;
-                return Consumer<AIEngine>(builder: (context, engine, child) {
-                  engine.cards = Cards(context: context);
-                  if (engine.appStarted && engine.hasPendingOpenAssistantChat) {
+              return Selector<
+                  AIEngine,
+                  ({
+                    bool appStarted,
+                    bool firstLaunch,
+                    bool isBubbleMode,
+                    bool hasPendingOpenAssistantChat,
+                  })>(
+                selector: (_, engine) => (
+                  appStarted: engine.appStarted,
+                  firstLaunch: engine.firstLaunch,
+                  isBubbleMode: engine.isBubbleMode,
+                  hasPendingOpenAssistantChat:
+                      engine.hasPendingOpenAssistantChat,
+                ),
+                builder: (context, state, _) {
+                  final engine =
+                      _engine ?? Provider.of<AIEngine>(context, listen: false);
+                  if (state.appStarted && state.hasPendingOpenAssistantChat) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       engine.flushPendingAssistantChatNavigation();
                     });
                   }
-                  if (engine.appStarted &&
+                  if (state.appStarted &&
                       _pendingLaunchTarget != null &&
                       !_isNavigatingLaunchTarget) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       _flushPendingLaunchTargetIfReady();
                     });
                   }
-                  if (engine.appStarted && engine.isBubbleMode) {
+                  if (state.appStarted && state.isBubbleMode) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       final nav = paiosNavigatorKey.currentState;
                       if (nav != null && nav.canPop()) {
@@ -508,37 +520,37 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
                     });
                     return const ChatPage(embedded: true, isBubble: true);
                   }
-                  return AnimatedCrossFade(
-                      alignment: Alignment.center,
-                      duration: const Duration(milliseconds: 500),
-                      firstChild: AnimatedCrossFade(
-                        alignment: Alignment.center,
-                        duration: const Duration(milliseconds: 250),
-                        firstChild: SizedBox(
-                          height: scaffoldHeight,
-                          width: scaffoldWidth,
-                          child: IntroPage(),
-                        ),
-                        secondChild: SizedBox(
-                          height: scaffoldHeight,
-                          width: scaffoldWidth,
-                          child: M3xGeofenceGuard(
-                            enabled: engine.appStarted && !engine.firstLaunch,
-                            config: buildRuntimeGeofenceConfig(engine),
-                            child: ChatsPage(),
-                          ),
-                        ),
-                        crossFadeState: engine.firstLaunch? CrossFadeState.showFirst : CrossFadeState.showSecond,
+                  final Widget activeChild;
+                  if (!state.appStarted) {
+                    activeChild = const Center(
+                      key: ValueKey<String>('root_loading'),
+                      child: CircularProgressIndicator(
+                        strokeCap: StrokeCap.round,
                       ),
-                      secondChild: Center(
-                        child: CircularProgressIndicator(
-                          strokeCap: StrokeCap.round,
-                        ),
+                    );
+                  } else if (state.firstLaunch) {
+                    activeChild = const SizedBox.expand(
+                      key: ValueKey<String>('root_intro'),
+                      child: IntroPage(),
+                    );
+                  } else {
+                    activeChild = SizedBox.expand(
+                      key: const ValueKey<String>('root_chats'),
+                      child: M3xGeofenceGuard(
+                        enabled: true,
+                        config: buildRuntimeGeofenceConfig(engine),
+                        child: const ChatsPage(),
                       ),
-                    crossFadeState: engine.appStarted? CrossFadeState.showFirst : CrossFadeState.showSecond,
+                    );
+                  }
+                  return AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 300),
+                    switchInCurve: Curves.easeOut,
+                    switchOutCurve: Curves.easeIn,
+                    child: activeChild,
                   );
-                });
-              });
+                },
+              );
             },
           );
         },

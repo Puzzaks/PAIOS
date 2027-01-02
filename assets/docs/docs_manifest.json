@@ -1,6 +1,133 @@
 [
   {
+    "id": "wiki_home",
+    "category": "paios_wiki",
+    "title": "PAIOS Wiki Home",
+    "bundledAsset": "assets/docs/wiki_home.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Home.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Home",
+    "icon": "home"
+  },
+  {
+    "id": "wiki_faq",
+    "category": "paios_wiki",
+    "title": "FAQ & Common Questions",
+    "bundledAsset": "assets/docs/wiki_faq.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/FAQ.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/FAQ",
+    "icon": "help"
+  },
+  {
+    "id": "wiki_gguf_vulkan",
+    "category": "paios_wiki",
+    "title": "Local GGUF & Vulkan Engine",
+    "bundledAsset": "assets/docs/wiki_gguf_vulkan.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Local-GGUF-and-Vulkan-Engine.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Local-GGUF-and-Vulkan-Engine",
+    "icon": "memory"
+  },
+  {
+    "id": "wiki_architecture",
+    "category": "paios_wiki",
+    "title": "Architecture & Model Variants",
+    "bundledAsset": "assets/docs/wiki_architecture.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Architecture-and-Model-Variants.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Architecture-and-Model-Variants",
+    "icon": "architecture"
+  },
+  {
+    "id": "wiki_supported_devices",
+    "category": "paios_wiki",
+    "title": "Supported Devices & AICore Errors",
+    "bundledAsset": "assets/docs/wiki_supported_devices.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Supported-Devices-and-AICore-Errors.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Supported-Devices-and-AICore-Errors",
+    "icon": "devices"
+  },
+  {
+    "id": "wiki_assistant_overlay",
+    "category": "paios_wiki",
+    "title": "System Assistant Overlay",
+    "bundledAsset": "assets/docs/wiki_assistant_overlay.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/System-Assistant-Overlay.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/System-Assistant-Overlay",
+    "icon": "assistant"
+  },
+  {
+    "id": "wiki_mesh_extensions",
+    "category": "paios_wiki",
+    "title": "M3x Mesh & Extensions",
+    "bundledAsset": "assets/docs/wiki_mesh_extensions.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/M3x-Mesh-and-Extensions.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/M3x-Mesh-and-Extensions",
+    "icon": "extension"
+  },
+  {
+    "id": "wiki_remote_mcp",
+    "category": "paios_wiki",
+    "title": "Remote MCP & Cloud Handoff",
+    "bundledAsset": "assets/docs/wiki_remote_mcp.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Remote-MCP-and-Cloud-Handoff.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Remote-MCP-and-Cloud-Handoff",
+    "icon": "hub"
+  },
+  {
+    "id": "wiki_building_extensions",
+    "category": "paios_wiki",
+    "title": "Building M3x Mesh Extensions",
+    "bundledAsset": "assets/docs/wiki_building_extensions.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Building-M3x-Mesh-Extensions.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Building-M3x-Mesh-Extensions",
+    "icon": "build"
+  },
+  {
+    "id": "wiki_local_server",
+    "category": "paios_wiki",
+    "title": "Local AI Server & Eval Suite",
+    "bundledAsset": "assets/docs/wiki_local_server.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Local-AI-Server-and-Eval-Suite.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Local-AI-Server-and-Eval-Suite",
+    "icon": "dns"
+  },
+  {
+    "id": "wiki_offline_tooling",
+    "category": "paios_wiki",
+    "title": "Offline Tooling & Documentation",
+    "bundledAsset": "assets/docs/wiki_offline_tooling.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Offline-Tooling-and-Documentation.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Offline-Tooling-and-Documentation",
+    "icon": "menu_book"
+  },
+  {
+    "id": "wiki_localization_prompts",
+    "category": "paios_wiki",
+    "title": "Localization & Prompts",
+    "bundledAsset": "assets/docs/wiki_localization_prompts.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Localization-and-Prompts.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Localization-and-Prompts",
+    "icon": "translate"
+  },
+  {
+    "id": "wiki_building_source",
+    "category": "paios_wiki",
+    "title": "Building from Source",
+    "bundledAsset": "assets/docs/wiki_building_source.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Building-from-Source.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Building-from-Source",
+    "icon": "code"
+  },
+  {
+    "id": "wiki_roadmap",
+    "category": "paios_wiki",
+    "title": "Roadmap & Changelog",
+    "bundledAsset": "assets/docs/wiki_roadmap.md.txt",
+    "remoteUrl": "https://raw.githubusercontent.com/wiki/Puzzaks/PAIOS/Roadmap-and-Changelog.md",
+    "officialUrl": "https://github.com/Puzzaks/PAIOS/wiki/Roadmap-and-Changelog",
+    "icon": "roadmap"
+  },
+  {
     "id": "direct_model_overview",
+    "category": "mlkit_genai",
     "title": "Direct Model Access (Beta) Overview",
     "bundledAsset": "assets/docs/direct_model_overview.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android.md.txt",
@@ -9,6 +136,7 @@
   },
   {
     "id": "get_started",
+    "category": "mlkit_genai",
     "title": "Get Started with Direct Model Access",
     "bundledAsset": "assets/docs/get_started.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/get-started.md.txt",
@@ -17,6 +145,7 @@
   },
   {
     "id": "prompt_design",
+    "category": "mlkit_genai",
     "title": "Prompt Design Best Practices",
     "bundledAsset": "assets/docs/prompt_design.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/prompt-design.md.txt",
@@ -25,6 +154,7 @@
   },
   {
     "id": "evaluate_prompt",
+    "category": "mlkit_genai",
     "title": "Evaluate Prompt Quality",
     "bundledAsset": "assets/docs/evaluate_prompt.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/evaluate-prompt.md.txt",
@@ -33,6 +163,7 @@
   },
   {
     "id": "system_instructions",
+    "category": "mlkit_genai",
     "title": "System Instructions & Persona Tuning",
     "bundledAsset": "assets/docs/system_instructions.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/system-instructions.md.txt",
@@ -41,6 +172,7 @@
   },
   {
     "id": "prefix_caching",
+    "category": "mlkit_genai",
     "title": "Prefix Caching Architecture & Reusability",
     "bundledAsset": "assets/docs/prefix_caching.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/prefix-caching.md.txt",
@@ -49,6 +181,7 @@
   },
   {
     "id": "structured_output",
+    "category": "mlkit_genai",
     "title": "Generate Structured JSON Output",
     "bundledAsset": "assets/docs/structured_output.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/structured-output.md.txt",
@@ -57,6 +190,7 @@
   },
   {
     "id": "thinking_mode",
+    "category": "mlkit_genai",
     "title": "Thinking Mode & Reasoning Chains",
     "bundledAsset": "assets/docs/thinking_mode.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/thinking-mode.md.txt",
@@ -65,6 +199,7 @@
   },
   {
     "id": "function_calling",
+    "category": "mlkit_genai",
     "title": "Function Calling & Mesh Tools",
     "bundledAsset": "assets/docs/function_calling.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/function-calling.md.txt",
@@ -73,6 +208,7 @@
   },
   {
     "id": "select_model",
+    "category": "mlkit_genai",
     "title": "Model Selection & TPU Acceleration",
     "bundledAsset": "assets/docs/select_model.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/prompt/android/select-model.md.txt",
@@ -81,6 +217,7 @@
   },
   {
     "id": "agent_overview",
+    "category": "mlkit_genai",
     "title": "Agentic Workflows (Preview) Overview",
     "bundledAsset": "assets/docs/agent_overview.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/agent/android.md.txt",
@@ -89,6 +226,7 @@
   },
   {
     "id": "agent_tools",
+    "category": "mlkit_genai",
     "title": "Defining & Registering Agent Tools",
     "bundledAsset": "assets/docs/agent_tools.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/agent/android/define-tools.md.txt",
@@ -97,6 +235,7 @@
   },
   {
     "id": "agent_lifecycle",
+    "category": "mlkit_genai",
     "title": "Manage Sessions and Lifecycle",
     "bundledAsset": "assets/docs/agent_lifecycle.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/agent/android/manage-sessions.md.txt",
@@ -105,6 +244,7 @@
   },
   {
     "id": "agent_streaming",
+    "category": "mlkit_genai",
     "title": "Streaming Events & UI Synchronization",
     "bundledAsset": "assets/docs/agent_streaming.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/agent/android/streaming-events.md.txt",
@@ -113,6 +253,7 @@
   },
   {
     "id": "speech_recognition",
+    "category": "mlkit_genai",
     "title": "On-Device Speech Recognition (Whisper / Conformer)",
     "bundledAsset": "assets/docs/speech_recognition.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/speech-recognition/android.md.txt",
@@ -121,6 +262,7 @@
   },
   {
     "id": "speech_translation",
+    "category": "mlkit_genai",
     "title": "Real-Time Speech Translation",
     "bundledAsset": "assets/docs/speech_translation.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/speech-translation/android.md.txt",
@@ -129,6 +271,7 @@
   },
   {
     "id": "tts_api",
+    "category": "mlkit_genai",
     "title": "Neural Text-to-Speech",
     "bundledAsset": "assets/docs/tts_api.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/text-to-speech/android.md.txt",
@@ -137,6 +280,7 @@
   },
   {
     "id": "image_description",
+    "category": "mlkit_genai",
     "title": "Multimodal Image Description & OCR",
     "bundledAsset": "assets/docs/image_description.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/image-description/android.md.txt",
@@ -145,6 +289,7 @@
   },
   {
     "id": "summarization",
+    "category": "mlkit_genai",
     "title": "Document & Conversation Summarization",
     "bundledAsset": "assets/docs/summarization.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/summarization/android.md.txt",
@@ -153,6 +298,7 @@
   },
   {
     "id": "proofreading",
+    "category": "mlkit_genai",
     "title": "Proofreading & Grammar Correction",
     "bundledAsset": "assets/docs/proofreading.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/proofreading/android.md.txt",
@@ -161,6 +307,7 @@
   },
   {
     "id": "rewriting",
+    "category": "mlkit_genai",
     "title": "Text Rewriting & Style Transfer",
     "bundledAsset": "assets/docs/rewriting.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/rewriting/android.md.txt",
@@ -169,6 +316,7 @@
   },
   {
     "id": "embeddings",
+    "category": "mlkit_genai",
     "title": "On-Device Vector Embeddings",
     "bundledAsset": "assets/docs/embeddings.md.txt",
     "remoteUrl": "https://developers.google.com/ml-kit/genai/embedding/android.md.txt",
@@ -177,6 +325,7 @@
   },
   {
     "id": "devices",
+    "category": "mlkit_genai",
     "title": "Supported Hardware & Device Eligibility Matrix",
     "bundledAsset": "assets/docs/devices.md.txt",
     "remoteUrl": "https://developer.android.com/ai/aicore",

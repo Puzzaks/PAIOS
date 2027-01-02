@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
@@ -595,324 +596,236 @@ class ChatPageState extends State<ChatPage> {
                               child: Stack(
                                 children: [
                                   PaiosMotionBlur(
-                                    child: SingleChildScrollView(
-                                      controller: engine.scroller,
-                                      scrollDirection: Axis.vertical,
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 5,
-                                          horizontal: 12.0,
-                                        ),
-                                        child: Center(
-                                          child: ConstrainedBox(
-                                            constraints: const BoxConstraints(
-                                              maxWidth: 860,
-                                            ),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.end,
-                                              children: [
-                                            (engine.context.isEmpty &&
-                                                    !engine.isLoading)
-                                                ? Column(
-                                                    mainAxisAlignment:
-                                                        MainAxisAlignment
-                                                            .spaceBetween,
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
-                                                    children: [
-                                                      Column(
-                                                        children: tWid.chatlog(
-                                                          conversation: [
-                                                            {
-                                                              "user": "User",
-                                                              "message": engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "mock_user_1")
-                                                            },
-                                                            {
-                                                              "user": "Gemini",
-                                                              "message": engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "mock_gemini_1")
-                                                            },
-                                                            {
-                                                              "user": "User",
-                                                              "message": engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "mock_user_2")
-                                                            },
-                                                            {
-                                                              "user": "Gemini",
-                                                              "message": engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "mock_gemini_2")
-                                                            },
-                                                            {
-                                                              "user": "User",
-                                                              "message": engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "mock_user_3")
-                                                            },
-                                                            {
-                                                              "user": "Gemini",
-                                                              "message": engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "mock_gemini_3")
-                                                            }
-                                                          ],
-                                                          context: context,
-                                                          aiChunk: "",
-                                                          lastUser: "",
-                                                          dict: engine.dict,
-                                                          isLoading: false,
-                                                          assistantAuthor: engine
-                                                              .assistantAuthorLabel,
-                                                          userAuthor: engine
+                                    child: Builder(
+                                      builder: (context) {
+                                        final bool isEmptyChat =
+                                            engine.context.isEmpty &&
+                                                !engine.isLoading;
+                                        final List<Widget> baseItems =
+                                            isEmptyChat
+                                                ? [
+                                                    ...tWid.chatlog(
+                                                      conversation: [
+                                                        {
+                                                          "user": "User",
+                                                          "message": engine
                                                               .dict
                                                               .value(
-                                                                  "chat_author_you"),
-                                                          isSpeechAvailable:
-                                                              false,
-                                                        ),
-                                                      ),
-                                                      text.infoShort(
-                                                        title: engine.dict
-                                                            .value("welcome"),
-                                                        context: context,
-                                                        subtitle: "",
-                                                        action: () {},
-                                                      ),
-                                                    ],
-                                                  )
-                                                : Column(
-                                                    children: engine.isLoading
-                                                        ? [
-                                                            ...tWid.chatlog(
-                                                              conversation:
-                                                                  engine
-                                                                      .context,
-                                                              context: context,
-                                                              aiChunk: "",
-                                                              aiThoughtChunk:
-                                                                  "",
-                                                              lastUser: engine
-                                                                  .lastPrompt,
-                                                              pendingUserImagePath:
-                                                                  engine
-                                                                      .lastImagePath,
-                                                              dict: engine.dict,
-                                                              isLoading: false,
-                                                              isError: engine
-                                                                  .isError,
-                                                              isContinuing: engine
-                                                                      .isContinuing &&
-                                                                  engine
-                                                                      .isLoading &&
-                                                                  engine
-                                                                      .responseText
-                                                                      .isEmpty &&
-                                                                  engine
-                                                                      .lastPrompt
-                                                                      .isEmpty,
-                                                              assistantAuthor:
-                                                                  engine
-                                                                      .assistantAuthorLabel,
-                                                              userAuthor: engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "chat_author_you"),
-                                                              streamingMessageTime:
-                                                                  engine
-                                                                      .streamingMessageTime,
-                                                              streamingUserMessageTime:
-                                                                  engine
-                                                                      .streamingUserMessageTime,
-                                                              isSpeechAvailable:
-                                                                  engine
-                                                                      .isSpeechAvailable,
-                                                              isVoiceSpeaking:
-                                                                  engine
-                                                                      .isVoiceSpeaking,
-                                                              speakingMessageIndex:
-                                                                  engine
-                                                                      .speakingMessageIndex,
-                                                              onSpeakMessage: (
-                                                                rawText,
-                                                                idx,
-                                                              ) =>
-                                                                  engine
-                                                                      .speakMessage(
-                                                                rawText,
-                                                                messageIndex:
-                                                                    idx,
-                                                              ),
-                                                              onStopSpeaking:
-                                                                  () => engine
-                                                                      .stopSpeaking(),
-                                                            ),
-                                                            ValueListenableBuilder<
-                                                                int>(
-                                                              valueListenable:
-                                                                  engine
-                                                                      .streamTick,
-                                                              builder: (
-                                                                context,
-                                                                _,
-                                                                __,
-                                                              ) {
-                                                                final activeWidgets =
-                                                                    tWid
-                                                                        .chatlog(
-                                                                  conversation:
-                                                                      const [],
-                                                                  context:
-                                                                      context,
-                                                                  aiChunk: engine
-                                                                      .responseText,
-                                                                  aiThoughtChunk:
-                                                                      engine
-                                                                          .currentThoughtChunk,
-                                                                  lastUser: "",
-                                                                  dict: engine
-                                                                      .dict,
-                                                                  isLoading:
-                                                                      engine
-                                                                          .isLoading,
-                                                                  isError: engine
-                                                                      .isError,
-                                                                  isContinuing:
-                                                                      engine
-                                                                              .isContinuing &&
-                                                                          engine
-                                                                              .isLoading,
-                                                                  assistantAuthor:
-                                                                      engine
-                                                                          .assistantAuthorLabel,
-                                                                  userAuthor: engine
-                                                                      .dict
-                                                                      .value(
-                                                                          "chat_author_you"),
-                                                                  streamingMessageTime:
-                                                                      engine
-                                                                          .streamingMessageTime,
-                                                                  streamingUserMessageTime:
-                                                                      engine
-                                                                          .streamingUserMessageTime,
-                                                                  isSpeechAvailable:
-                                                                      engine
-                                                                          .isSpeechAvailable,
-                                                                  isVoiceSpeaking:
-                                                                      engine
-                                                                          .isVoiceSpeaking,
-                                                                  speakingMessageIndex:
-                                                                      engine
-                                                                          .speakingMessageIndex,
-                                                                  onSpeakMessage: (
-                                                                    rawText,
-                                                                    idx,
-                                                                  ) =>
-                                                                      engine
-                                                                          .speakMessage(
-                                                                    rawText,
-                                                                    messageIndex:
-                                                                        idx,
-                                                                  ),
-                                                                  onStopSpeaking:
-                                                                      () => engine
-                                                                          .stopSpeaking(),
-                                                                );
-                                                                if (activeWidgets
-                                                                    .isEmpty) {
-                                                                  return const SizedBox
-                                                                      .shrink();
-                                                                }
-                                                                return Column(
-                                                                  mainAxisSize:
-                                                                      MainAxisSize
-                                                                          .min,
-                                                                  children:
-                                                                      activeWidgets,
-                                                                );
-                                                              },
-                                                            ),
-                                                          ]
-                                                        : [
-                                                            ...tWid.chatlog(
-                                                              conversation:
-                                                                  engine
-                                                                      .context,
-                                                              context: context,
-                                                              aiChunk: engine
-                                                                  .responseText,
-                                                              aiThoughtChunk: engine
-                                                                  .currentThoughtChunk,
-                                                              lastUser: engine
-                                                                  .lastPrompt,
-                                                              pendingUserImagePath:
-                                                                  engine
-                                                                      .lastImagePath,
-                                                              dict: engine.dict,
-                                                              isLoading: engine
-                                                                  .isLoading,
-                                                              isError: engine
-                                                                  .isError,
-                                                              isContinuing: engine
-                                                                      .isContinuing &&
-                                                                  engine
-                                                                      .isLoading,
-                                                              assistantAuthor:
-                                                                  engine
-                                                                      .assistantAuthorLabel,
-                                                              userAuthor: engine
-                                                                  .dict
-                                                                  .value(
-                                                                      "chat_author_you"),
-                                                              streamingMessageTime:
-                                                                  engine
-                                                                      .streamingMessageTime,
-                                                              streamingUserMessageTime:
-                                                                  engine
-                                                                      .streamingUserMessageTime,
-                                                              isSpeechAvailable:
-                                                                  engine
-                                                                      .isSpeechAvailable,
-                                                              isVoiceSpeaking:
-                                                                  engine
-                                                                      .isVoiceSpeaking,
-                                                              speakingMessageIndex:
-                                                                  engine
-                                                                      .speakingMessageIndex,
-                                                              onSpeakMessage: (
-                                                                rawText,
-                                                                idx,
-                                                              ) =>
-                                                                  engine
-                                                                      .speakMessage(
-                                                                rawText,
-                                                                messageIndex:
-                                                                    idx,
-                                                              ),
-                                                              onStopSpeaking:
-                                                                  () => engine
-                                                                      .stopSpeaking(),
-                                                            ),
-                                                          ],
-                                                  ),
-                                          ],
-                                        ),
-                                      ),
+                                                                  "mock_user_1")
+                                                        },
+                                                        {
+                                                          "user": "Gemini",
+                                                          "message": engine
+                                                              .dict
+                                                              .value(
+                                                                  "mock_gemini_1")
+                                                        },
+                                                        {
+                                                          "user": "User",
+                                                          "message": engine
+                                                              .dict
+                                                              .value(
+                                                                  "mock_user_2")
+                                                        },
+                                                        {
+                                                          "user": "Gemini",
+                                                          "message": engine
+                                                              .dict
+                                                              .value(
+                                                                  "mock_gemini_2")
+                                                        },
+                                                        {
+                                                          "user": "User",
+                                                          "message": engine
+                                                              .dict
+                                                              .value(
+                                                                  "mock_user_3")
+                                                        },
+                                                        {
+                                                          "user": "Gemini",
+                                                          "message": engine
+                                                              .dict
+                                                              .value(
+                                                                  "mock_gemini_3")
+                                                        }
+                                                      ],
+                                                      context: context,
+                                                      aiChunk: "",
+                                                      lastUser: "",
+                                                      dict: engine.dict,
+                                                      isLoading: false,
+                                                      assistantAuthor: engine
+                                                          .assistantAuthorLabel,
+                                                      userAuthor: engine.dict
+                                                          .value(
+                                                              "chat_author_you"),
+                                                      isSpeechAvailable: false,
+                                                    ),
+                                                    text.infoShort(
+                                                      title: engine.dict
+                                                          .value("welcome"),
+                                                      context: context,
+                                                      subtitle: "",
+                                                      action: () {},
+                                                    ),
+                                                  ]
+                                                : tWid.chatlog(
+                                                    conversation:
+                                                        engine.context,
+                                                    context: context,
+                                                    aiChunk: engine.isLoading
+                                                        ? ""
+                                                        : engine.responseText,
+                                                    aiThoughtChunk: engine
+                                                            .isLoading
+                                                        ? ""
+                                                        : engine
+                                                            .currentThoughtChunk,
+                                                    lastUser: engine.lastPrompt,
+                                                    pendingUserImagePath:
+                                                        engine.lastImagePath,
+                                                    dict: engine.dict,
+                                                    isLoading: false,
+                                                    isError: engine.isError,
+                                                    isContinuing:
+                                                        engine.isContinuing &&
+                                                            engine.isLoading &&
+                                                            engine.responseText
+                                                                .isEmpty &&
+                                                            engine.lastPrompt
+                                                                .isEmpty,
+                                                    assistantAuthor: engine
+                                                        .assistantAuthorLabel,
+                                                    userAuthor: engine.dict
+                                                        .value(
+                                                            "chat_author_you"),
+                                                    streamingMessageTime: engine
+                                                        .streamingMessageTime,
+                                                    streamingUserMessageTime:
+                                                        engine
+                                                            .streamingUserMessageTime,
+                                                    isSpeechAvailable: engine
+                                                        .isSpeechAvailable,
+                                                    isVoiceSpeaking:
+                                                        engine.isVoiceSpeaking,
+                                                    speakingMessageIndex: engine
+                                                        .speakingMessageIndex,
+                                                    onSpeakMessage: (
+                                                      rawText,
+                                                      idx,
+                                                    ) =>
+                                                        engine.speakMessage(
+                                                      rawText,
+                                                      messageIndex: idx,
+                                                    ),
+                                                    onStopSpeaking: () =>
+                                                        engine.stopSpeaking(),
+                                                  );
+                                        final bool hasStreamingFooter =
+                                            !isEmptyChat && engine.isLoading;
+                                        final int itemCount = baseItems.length +
+                                            (hasStreamingFooter ? 1 : 0);
+
+                                        return ListView.builder(
+                                          controller: engine.scroller,
+                                          scrollDirection: Axis.vertical,
+                                          scrollCacheExtent:
+                                              const ScrollCacheExtent.pixels(
+                                            600,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 5,
+                                            horizontal: 12.0,
+                                          ),
+                                          itemCount: itemCount,
+                                          itemBuilder: (
+                                            BuildContext context,
+                                            int index,
+                                          ) {
+                                            final Widget item;
+                                            if (hasStreamingFooter &&
+                                                index == baseItems.length) {
+                                              item = ValueListenableBuilder<int>(
+                                                valueListenable:
+                                                    engine.streamTick,
+                                                builder: (
+                                                  context,
+                                                  _,
+                                                  __,
+                                                ) {
+                                                  final activeWidgets =
+                                                      tWid.chatlog(
+                                                    conversation: const [],
+                                                    context: context,
+                                                    aiChunk:
+                                                        engine.responseText,
+                                                    aiThoughtChunk: engine
+                                                        .currentThoughtChunk,
+                                                    lastUser: "",
+                                                    dict: engine.dict,
+                                                    isLoading: engine.isLoading,
+                                                    isError: engine.isError,
+                                                    isContinuing:
+                                                        engine.isContinuing &&
+                                                            engine.isLoading,
+                                                    assistantAuthor: engine
+                                                        .assistantAuthorLabel,
+                                                    userAuthor: engine.dict
+                                                        .value(
+                                                            "chat_author_you"),
+                                                    streamingMessageTime: engine
+                                                        .streamingMessageTime,
+                                                    streamingUserMessageTime:
+                                                        engine
+                                                            .streamingUserMessageTime,
+                                                    isSpeechAvailable: engine
+                                                        .isSpeechAvailable,
+                                                    isVoiceSpeaking:
+                                                        engine.isVoiceSpeaking,
+                                                    speakingMessageIndex: engine
+                                                        .speakingMessageIndex,
+                                                    onSpeakMessage: (
+                                                      rawText,
+                                                      idx,
+                                                    ) =>
+                                                        engine.speakMessage(
+                                                      rawText,
+                                                      messageIndex: idx,
+                                                    ),
+                                                    onStopSpeaking: () =>
+                                                        engine.stopSpeaking(),
+                                                  );
+                                                  if (activeWidgets.isEmpty) {
+                                                    return const SizedBox
+                                                        .shrink();
+                                                  }
+                                                  return Column(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: activeWidgets,
+                                                  );
+                                                },
+                                              );
+                                            } else {
+                                              item = baseItems[index];
+                                            }
+                                            return Center(
+                                              child: ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  maxWidth: 860,
+                                                ),
+                                                child: SizedBox(
+                                                  width: double.infinity,
+                                                  child: item,
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                        );
+                                      },
                                     ),
                                   ),
-                                ),
-                              ),
                             ],
                           ),
                         ),

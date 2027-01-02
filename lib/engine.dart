@@ -630,8 +630,7 @@ class AIEngine extends md.ChangeNotifier
   bool get isLoadingTitle => chatData.isLoadingTitle;
 
   void clearLogs() {
-    logger.logs.clear();
-    notifyListeners();
+    logger.clearLogs();
   }
   
   List<Map<String, dynamic>> get logsList => logs.cast<Map<String, dynamic>>();

@@ -4,7 +4,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:m3x_ui/m3x_ui.dart' show SliverPageScaffold;
+import 'package:m3x_ui/m3x_ui.dart'
+    show M3xAdaptiveContentFrame, SliverPageScaffold;
 import '../../engine.dart';
 import '../../services/toast_service.dart';
 import '../support/elements.dart';
@@ -57,7 +58,22 @@ class LogsPageState extends State<LogsPage> {
   Widget build(BuildContext context) {
     final cards = Cards(context: context);
     final colorScheme = Theme.of(context).colorScheme;
-    return Consumer<AIEngine>(builder: (context, engine, child) {
+    return Selector<
+        AIEngine,
+        ({
+          bool analytics,
+          bool isDemoMode,
+          bool verboseDebugLogging,
+          String locale,
+        })>(
+      selector: (_, engine) => (
+        analytics: engine.analytics,
+        isDemoMode: engine.isDemoMode,
+        verboseDebugLogging: engine.verboseDebugLogging,
+        locale: engine.dict.locale,
+      ),
+      builder: (context, _, __) {
+      final engine = Provider.of<AIEngine>(context, listen: false);
       return SliverPageScaffold(
         title: engine.dict
             .value(engine.analytics ? "logs_with_analytics" : "logs_no_analytics"),
@@ -65,38 +81,125 @@ class LogsPageState extends State<LogsPage> {
         showBackButton:
             widget.embedded ? false : (widget.onBack != null ? true : null),
         onBack: widget.onBack,
-        bottomSpacing: 40,
+        bottomSpacing: 0,
         actions: [
-          IconButton(
-            tooltip: _dictOrFallback(engine, "logs_copy_all", "Copy all logs"),
-            icon: const Icon(Icons.copy_all_rounded),
-            onPressed: engine.logs.isEmpty
-                ? null
-                : () async {
-                    HapticFeedback.lightImpact();
-                    final textLogs = engine.logs.map(_formatLogLine).join('\n');
-                    await Clipboard.setData(ClipboardData(text: textLogs));
-                    if (!context.mounted) return;
-                    await showAppToast(
-                      _dictOrFallback(engine, "logs_copied", "Logs copied"),
-                      context: context,
-                    );
-                  },
+          ValueListenableBuilder<int>(
+            valueListenable: engine.logger.logRevision,
+            builder: (context, _, __) {
+              final bool hasLogs = engine.logs.isNotEmpty;
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: _dictOrFallback(
+                      engine,
+                      "logs_copy_all",
+                      "Copy all logs",
+                    ),
+                    icon: const Icon(Icons.copy_all_rounded),
+                    onPressed: !hasLogs
+                        ? null
+                        : () async {
+                            HapticFeedback.lightImpact();
+                            final textLogs =
+                                engine.logs.map(_formatLogLine).join('\n');
+                            await Clipboard.setData(
+                              ClipboardData(text: textLogs),
+                            );
+                            if (!context.mounted) return;
+                            await showAppToast(
+                              _dictOrFallback(
+                                engine,
+                                "logs_copied",
+                                "Logs copied",
+                              ),
+                              context: context,
+                            );
+                          },
+                  ),
+                  IconButton(
+                    tooltip: _dictOrFallback(
+                      engine,
+                      "logs_clear",
+                      "Clear logs",
+                    ),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    onPressed: !hasLogs
+                        ? null
+                        : () async {
+                            HapticFeedback.lightImpact();
+                            engine.logger.clearLogs();
+                            if (!context.mounted) return;
+                            await showAppToast(
+                              _dictOrFallback(
+                                engine,
+                                "logs_cleared",
+                                "Logs cleared",
+                              ),
+                              context: context,
+                            );
+                          },
+                  ),
+                ],
+              );
+            },
           ),
-          IconButton(
-            tooltip: _dictOrFallback(engine, "logs_clear", "Clear logs"),
-            icon: const Icon(Icons.delete_outline_rounded),
-            onPressed: engine.logs.isEmpty
-                ? null
-                : () async {
-                    HapticFeedback.lightImpact();
-                    engine.clearLogs();
-                    if (!context.mounted) return;
-                    await showAppToast(
-                      _dictOrFallback(engine, "logs_cleared", "Logs cleared"),
-                      context: context,
-                    );
-                  },
+        ],
+        slivers: [
+          ValueListenableBuilder<int>(
+            valueListenable: engine.logger.logRevision,
+            builder: (context, _, __) {
+              final logs = engine.logs;
+              return SliverList.builder(
+                itemCount: logs.length,
+                itemBuilder: (context, index) {
+                  final int reverseIndex = logs.length - 1 - index;
+                  final Map message = logs[reverseIndex];
+                  return M3xAdaptiveContentFrame(
+                    key: ValueKey<String>(
+                      'log_${reverseIndex}_${message["time"]}',
+                    ),
+                    maxWidth: 880.0,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 2,
+                        horizontal: 16,
+                      ),
+                      child: SelectableText(
+                        _formatLogLine(message),
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12.5,
+                          color: message["type"] == "error"
+                              ? colorScheme.error
+                              : message["type"] == "warning"
+                                  ? colorScheme.error.withGreen(255)
+                                  : message["type"] == "debug"
+                                      ? colorScheme.onSurfaceVariant
+                                      : null,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+          SliverToBoxAdapter(
+            child: M3xAdaptiveContentFrame(
+              maxWidth: 880.0,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 40),
+                child: text.info(
+                  title: engine.dict.value(
+                    engine.analytics ? "logs_info_analytics" : "logs_info_local",
+                  ),
+                  subtitle: "",
+                  action: () {},
+                  context: context,
+                ),
+              ),
+            ),
           ),
         ],
         children: [
@@ -283,41 +386,9 @@ class LogsPageState extends State<LogsPage> {
             title: engine.dict.value("logs_no_analytics"),
             context: context,
           ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: engine.logs.map((message) {
-              return Padding(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 2,
-                  horizontal: 16,
-                ),
-                child: SelectableText(
-                  _formatLogLine(message),
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12.5,
-                    color: message["type"] == "error"
-                        ? colorScheme.error
-                        : message["type"] == "warning"
-                            ? colorScheme.error.withGreen(255)
-                            : message["type"] == "debug"
-                                ? colorScheme.onSurfaceVariant
-                                : null,
-                  ),
-                ),
-              );
-            }).toList().reversed.toList(),
-          ),
-          text.info(
-            title: engine.dict.value(
-              engine.analytics ? "logs_info_analytics" : "logs_info_local",
-            ),
-            subtitle: "",
-            action: () {},
-            context: context,
-          ),
         ],
       );
-    });
+      },
+    );
   }
 }

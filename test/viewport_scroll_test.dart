@@ -344,25 +344,41 @@ void main() {
           // Unsupported-device errorContainer banner is visible
           expect(find.text(engine.dict.value('chat_aicore_unavailable_title')), findsOneWidget);
 
+          // Locate ChatPage's virtualized ScrollView (ListView.builder)
+          final chatScroll = find.byWidgetPredicate(
+            (w) => w is ScrollView && w.controller == engine.scroller,
+          );
+          expect(chatScroll, findsOneWidget);
+          final chatScrollable = find
+              .descendant(
+                of: chatScroll,
+                matching: find.byType(Scrollable),
+              )
+              .first;
+
           // Expand ChatThoughtsBlock inside ChatMessageBubble & ToolCallBubble and verify zero overflows
-          expect(find.byType(ChatMessageBubble), findsAtLeastNWidgets(3));
+          expect(find.byType(ChatMessageBubble), findsAtLeastNWidgets(1));
           expect(find.byType(CircleAvatar), findsNothing);
-          await tester.ensureVisible(find.byType(ChatThoughtsBlock));
+          await tester.scrollUntilVisible(
+            find.byType(ChatThoughtsBlock),
+            150,
+            scrollable: chatScrollable,
+          );
           await tester.tap(find.byType(ChatThoughtsBlock));
           await pumpFrames(tester);
 
-          await tester.ensureVisible(find.byType(ToolCallBubble));
+          await tester.scrollUntilVisible(
+            find.byType(ToolCallBubble),
+            150,
+            scrollable: chatScrollable,
+          );
           await tester.tap(find.byType(ToolCallBubble));
           await pumpFrames(tester);
 
-          // Verify ChatPage's vertical SingleChildScrollView scrolls
+          // Verify ChatPage's vertical ScrollView (ListView.builder) scrolls
           expect(engine.scroller.hasClients, isTrue);
           expect(engine.scroller.position.maxScrollExtent, greaterThan(0));
           final double beforeDrag = engine.scroller.offset;
-          final chatScroll = find.byWidgetPredicate(
-            (w) => w is SingleChildScrollView && w.controller == engine.scroller,
-          );
-          expect(chatScroll, findsOneWidget);
           await tester.drag(chatScroll, const Offset(0, -150));
           await pumpFrames(tester);
           expect(engine.scroller.offset, isNot(equals(beforeDrag)));
@@ -473,21 +489,38 @@ void main() {
 
       final continuingLabel = engine.dict.value('model_continuing');
       expect(find.byType(Chip), findsNothing);
-      expect(find.text(continuingLabel), findsOneWidget);
 
       final olderAiCard = find.ancestor(
         of: find.textContaining('Older historical AI reply'),
         matching: find.byType(Card),
       ).first;
-      final activeAiCard = find.ancestor(
-        of: find.textContaining('Active streaming partial AI reply'),
-        matching: find.byType(Card),
-      ).first;
-
       expect(
         find.descendant(of: olderAiCard, matching: find.text(continuingLabel)),
         findsNothing,
       );
+
+      final chatScrollable = find
+          .descendant(
+            of: find.byWidgetPredicate(
+              (w) => w is ScrollView && w.controller == engine.scroller,
+            ),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text(continuingLabel),
+        150,
+        scrollable: chatScrollable,
+      );
+      await pumpFrames(tester);
+
+      expect(find.byType(Chip), findsNothing);
+      expect(find.text(continuingLabel), findsOneWidget);
+
+      final activeAiCard = find.ancestor(
+        of: find.textContaining('Active streaming partial AI reply'),
+        matching: find.byType(Card),
+      ).first;
       expect(
         find.descendant(of: activeAiCard, matching: find.text(continuingLabel)),
         findsOneWidget,

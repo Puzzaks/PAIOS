@@ -288,7 +288,8 @@ object PaiosModelHelper {
         bitmaps: List<Bitmap>? = null,
         topK: Int? = null,
         seed: Int? = null,
-        promptPrefix: PromptPrefix? = null
+        promptPrefix: PromptPrefix? = null,
+        sessionId: String? = null
     ): GenerateContentRequest = PaiosRequestBuilder.buildRequest(
         prompt = prompt,
         instructions = instructions,
@@ -302,7 +303,8 @@ object PaiosModelHelper {
         bitmaps = bitmaps,
         topK = topK,
         seed = seed,
-        promptPrefix = promptPrefix
+        promptPrefix = promptPrefix,
+        sessionId = sessionId
     )
 
     fun countEstimatedTokens(text: String): Int =

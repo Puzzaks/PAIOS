@@ -17,6 +17,28 @@ extension AIEngineStreamLifecycle on AIEngine {
     return AiCoreBackendAdapter(gemini: gemini);
   }
 
+  /// Builds a deterministic AICore `sessionId` for multi-turn KV session
+  /// caching, rotating automatically whenever the active chat, system prompt,
+  /// or Gemini Nano variant changes.
+  String? _buildAiCoreSessionId() {
+    final String chatId = chatData.currentChat.trim();
+    if (chatId.isEmpty || isDemoMode) return null;
+    final String currentPromptId = chatData.chats.containsKey(chatId)
+        ? (chatData.chats[chatId]["promptId"]?.toString() ??
+            config.defaultPromptId)
+        : config.defaultPromptId;
+    final String specificPromptText =
+        promptData.getPromptContent(currentPromptId);
+    final String fingerprint =
+        '${config.modelReleaseStage}|${config.modelPreference}|$currentPromptId|$specificPromptText';
+    int hash = 5381;
+    for (int i = 0; i < fingerprint.length; i++) {
+      hash = (((hash << 5) + hash) + fingerprint.codeUnitAt(i)) & 0xffffffff;
+    }
+    final String shortHash = hash.toRadixString(16).padLeft(8, '0');
+    return 'paios_${chatId}_$shortHash';
+  }
+
   /// Dispatches a generation stream through the active `InferenceBackendAdapter`
   /// (or the hybrid background GGUF fallback when AICore is backgrounded).
   Stream<AiEvent> _dispatchActiveBackendStream({
@@ -68,9 +90,7 @@ extension AIEngineStreamLifecycle on AIEngine {
         imagePath: imagePath,
         imageBase64: imageBase64,
         downsample: downsample,
-        sessionId: chatData.currentChat.isNotEmpty
-            ? 'paios_${chatData.currentChat}'
-            : null,
+        sessionId: _buildAiCoreSessionId(),
         systemInstructions: systemInstructions ?? _lastLlamaSystemInstructions,
         chatHistory: effectiveHistory,
         defaultMaxTokens: tokens,

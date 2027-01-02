@@ -1,3 +1,5 @@
+@file:OptIn(com.google.mlkit.genai.common.ExperimentalGenAiApi::class)
+
 package page.puzzak.geminilocal.overlay
 
 import android.app.Activity
@@ -116,6 +118,48 @@ class OverlayInferenceOrchestrator(
             return true
         }
         return PaiosModelHelper.getEnableThinking(activity, defaultValue = false)
+    }
+
+    /** Builds a deterministic per-overlay-session AICore `sessionId` that rotates on variant or persona change. */
+    private fun buildOverlaySessionId(
+        resolved: PaiosModelHelper.ResolvedModelClient,
+        personaSystemPrompt: String
+    ): String {
+        val rawCallId = state.callId.toString().trim().ifEmpty { "default" }
+        val fingerprint = "${resolved.activeStage}|${resolved.activePreference}|$personaSystemPrompt"
+        var hash = 5381L
+        for (ch in fingerprint) {
+            hash = (((hash shl 5) + hash) + ch.code.toLong()) and 0xFFFFFFFFL
+        }
+        val shortHash = hash.toString(16).padStart(8, '0')
+        return "overlay_${rawCallId}_$shortHash"
+    }
+
+    private fun isSessionUnsupportedError(e: Throwable): Boolean {
+        if (e is UnsupportedOperationException || e is NoSuchMethodError) return true
+        val msg = e.message?.lowercase(Locale.ROOT).orEmpty()
+        return msg.contains("session") ||
+            (msg.contains("unsupported") && msg.contains("cache"))
+    }
+
+    private fun stripSessionId(request: GenerateContentRequest): GenerateContentRequest {
+        val contents = request.contents
+        if (contents.isEmpty() || request.sessionId == null) return request
+        return runCatching {
+            GenerateContentRequest.Builder(contents).apply {
+                request.systemInstruction?.let { systemInstruction = it }
+                temperature = request.temperature
+                seed = request.seed
+                topK = request.topK
+                topP = request.topP
+                candidateCount = request.candidateCount
+                maxOutputTokens = request.maxOutputTokens
+                request.promptPrefix?.let { promptPrefix = it }
+                request.cachedContextName?.let { cachedContextName = it }
+                enableThinking = request.enableThinking
+                request.dynamicTools?.takeIf { it.isNotEmpty() }?.let { dynamicTools = it }
+            }.build()
+        }.getOrElse { request }
     }
 
     /** Runs a one-shot headless RPC inference, retrying without passive context if AICore triggers a policy check. */
@@ -378,7 +422,9 @@ class OverlayInferenceOrchestrator(
         bubbleViews: AiBubbleViews,
         prefixText: String = ""
     ): StreamAttemptResult {
+        var activeRequest = request
         var retriedBusy = false
+        var retriedWithoutSession = false
         while (true) {
             var streamedText = ""
             var handledToolCall = false
@@ -391,7 +437,7 @@ class OverlayInferenceOrchestrator(
 
                     val finalResponse = PaiosModelHelper.inferenceMutex.withLock {
                         resolved.model.generateContent(
-                            request,
+                            activeRequest,
                             object : StreamingCallback {
                                 override fun onNewThought(thought: String) {
                                     if (thought.isEmpty()) return
@@ -534,7 +580,7 @@ class OverlayInferenceOrchestrator(
                 } else {
                     var streamError: Throwable? = null
                     PaiosModelHelper.inferenceMutex.withLock {
-                        resolved.model.generateContentStream(request)
+                        resolved.model.generateContentStream(activeRequest)
                             .onEach { chunk ->
                                 val candidate = chunk.candidates.firstOrNull()
                                 val piece = candidate?.text?.takeIf { it.isNotEmpty() }
@@ -587,6 +633,19 @@ class OverlayInferenceOrchestrator(
 
                     val failure = streamError
                     if (failure != null) {
+                        if (!retriedWithoutSession &&
+                            streamedText.isBlank() &&
+                            activeRequest.sessionId != null &&
+                            isSessionUnsupportedError(failure)
+                        ) {
+                            retriedWithoutSession = true
+                            Log.w(
+                                TAG,
+                                "[AICoreSession] Overlay session caching unsupported; retrying without sessionId: ${failure.message}"
+                            )
+                            activeRequest = stripSessionId(activeRequest)
+                            continue
+                        }
                         if (!retriedBusy && streamedText.isBlank() && PaiosModelHelper.isBusyException(failure)) {
                             retriedBusy = true
                             val waitMs = PaiosModelHelper.extractRetryDelayMs(failure) ?: 300L
@@ -606,6 +665,19 @@ class OverlayInferenceOrchestrator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (!retriedWithoutSession &&
+                    streamedText.isBlank() &&
+                    activeRequest.sessionId != null &&
+                    isSessionUnsupportedError(e)
+                ) {
+                    retriedWithoutSession = true
+                    Log.w(
+                        TAG,
+                        "[AICoreSession] Overlay session caching unsupported; retrying without sessionId: ${e.message}"
+                    )
+                    activeRequest = stripSessionId(activeRequest)
+                    continue
+                }
                 if (!retriedBusy && streamedText.isBlank() && PaiosModelHelper.isBusyException(e)) {
                     retriedBusy = true
                     val waitMs = PaiosModelHelper.extractRetryDelayMs(e) ?: 300L
@@ -784,6 +856,7 @@ class OverlayInferenceOrchestrator(
                 val useThinking = shouldEnableOverlayThinking(resolved)
                 val primaryBitmaps = if (hasUserPhotos) userBitmapsSnapshot else sessionBitmapsSnapshot
                 val persistentUserBitmaps = primaryBitmaps
+                val overlaySessionId = buildOverlaySessionId(resolved, personaSystemPrompt)
 
                 // Primary attempt: matches ChatPage framing (clean TextPart + structured SystemInstruction, maxTokens = null)
                 val primaryRequest = PaiosModelHelper.buildRequest(
@@ -795,7 +868,8 @@ class OverlayInferenceOrchestrator(
                     enableThinking = useThinking,
                     useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
                     useThinkingCapability = resolved.capabilities.isThinkingModeAvailable,
-                    candidateCount = 1
+                    candidateCount = 1,
+                    sessionId = overlaySessionId
                 )
 
                 var attemptResult = executeInteractiveStreamAttempt(
@@ -850,7 +924,8 @@ class OverlayInferenceOrchestrator(
                         enableThinking = false,
                         useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
                         useThinkingCapability = false,
-                        candidateCount = 1
+                        candidateCount = 1,
+                        sessionId = overlaySessionId
                     )
                     attemptResult = executeInteractiveStreamAttempt(
                         resolved = resolved,
@@ -966,7 +1041,8 @@ class OverlayInferenceOrchestrator(
                                 enableThinking = false,
                                 useNativeSystemInstruction = resolved.capabilities.isSystemPromptAvailable,
                                 useThinkingCapability = false,
-                                candidateCount = 1
+                                candidateCount = 1,
+                                sessionId = overlaySessionId
                             )
                             val contResult = executeInteractiveStreamAttempt(
                                 resolved = resolved,

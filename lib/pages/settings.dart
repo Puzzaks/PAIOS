@@ -27,6 +27,7 @@ import 'support/elements.dart';
 import 'support/paios_motion_blur.dart';
 import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/settings/doc_explorer.dart';
+import 'package:geminilocal/services/doc_service.dart';
 import 'package:geminilocal/pages/settings/extensions.dart';
 import 'package:geminilocal/pages/settings/storage.dart';
 import 'package:geminilocal/pages/settings/keyboard_shortcuts.dart';
@@ -296,9 +297,17 @@ class SettingsPageState extends State<SettingsPage> {
       case SettingsSection.featureMatrix:
         return FeatureMatrixPage(embedded: embedded, onBack: onBack);
       case SettingsSection.github:
-        return GitHubExplorerPage(embedded: embedded, onBack: onBack);
+        return GitHubExplorerPage(
+          initialTab: 1,
+          embedded: embedded,
+          onBack: onBack,
+        );
       case SettingsSection.docs:
-        return DocExplorerPage(embedded: embedded, onBack: onBack);
+        return DocExplorerPage(
+          embedded: embedded,
+          onBack: onBack,
+          initialCategory: DocService.categoryPaiosWiki,
+        );
     }
   }
 

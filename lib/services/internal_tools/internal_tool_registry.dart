@@ -83,6 +83,41 @@ abstract final class InternalToolRegistry {
   static const String moduleWikipedia = 'paios.wikipedia';
   static const String moduleSearch = 'paios.search';
   static const String moduleWeather = 'paios.weather';
+  static const String moduleHandoff = 'paios.handoff';
+
+  static const String toolEscalateToCloud = 'escalate_to_cloud';
+
+  /// Built-in always-available tool allowing on-device models to gracefully
+  /// escalate tasks beyond local capabilities to Cloud Gemini instead of
+  /// hallucinating.
+  static const InternalToolSpec escalateToCloudToolSpec = InternalToolSpec(
+    name: toolEscalateToCloud,
+    moduleId: moduleHandoff,
+    description:
+        'Recommends handing off a task to Cloud Gemini when the request requires live web access, deep multi-step reasoning, or knowledge beyond on-device limits. Returns a structured handoff brief.',
+    requiresInternet: false,
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'reason': {
+          'type': 'string',
+          'description':
+              'Brief explanation of why on-device execution is insufficient (e.g. "requires live web data", "exceeds local reasoning limit").',
+        },
+        'summary': {
+          'type': 'string',
+          'description':
+              'Concise summary of the user request and relevant context to hand off to Cloud Gemini.',
+        },
+      },
+      'required': ['reason', 'summary'],
+    },
+  );
+
+  /// Always-available built-in core tools not gated by Settings > Extensions toggles.
+  static const List<InternalToolSpec> coreTools = [
+    escalateToCloudToolSpec,
+  ];
 
   static String prefKeyForModule(String moduleId) =>
       'mesh_extension_${moduleId}_enabled';
@@ -287,8 +322,13 @@ abstract final class InternalToolRegistry {
 
   static bool isInternalModuleId(String id) => moduleById(id) != null;
 
-  static bool isInternalToolName(String toolName) =>
-      moduleForTool(toolName) != null;
+  static bool isInternalToolName(String toolName) {
+    final normalized = toolName.trim().toLowerCase();
+    for (final tool in coreTools) {
+      if (tool.name == normalized) return true;
+    }
+    return moduleForTool(normalized) != null;
+  }
 
   static bool defaultEnabledForModule(String moduleId) =>
       moduleById(moduleId)?.defaultEnabled ?? false;
@@ -306,15 +346,20 @@ abstract final class InternalToolRegistry {
     return defaultEnabledForModule(moduleId);
   }
 
-  /// Returns all tool specifications belonging to modules where `isEnabled` is `true`.
+  /// Returns all tool specifications belonging to modules where `isEnabled` is `true`,
+  /// optionally appending always-available [coreTools] when [includeCoreTools] is `true`.
   static List<InternalToolSpec> getEnabledToolSpecs(
-    bool Function(String moduleId) isEnabled,
-  ) {
+    bool Function(String moduleId) isEnabled, {
+    bool includeCoreTools = false,
+  }) {
     final enabled = <InternalToolSpec>[];
     for (final mod in modules) {
       if (isEnabled(mod.id)) {
         enabled.addAll(mod.tools);
       }
+    }
+    if (includeCoreTools) {
+      enabled.addAll(coreTools);
     }
     return enabled;
   }
@@ -391,6 +436,27 @@ abstract final class InternalToolRegistry {
           final locAlias = firstNonEmpty(const ['city', 'place', 'query', 'q']);
           if (locAlias.isNotEmpty) {
             args['location'] = locAlias;
+          }
+        }
+        break;
+      case toolEscalateToCloud:
+        if ((args['reason']?.toString().trim() ?? '').isEmpty) {
+          final reasonAlias = firstNonEmpty(
+            const ['why', 'cause', 'limitation', 'error'],
+          );
+          args['reason'] = reasonAlias.isNotEmpty
+              ? reasonAlias
+              : 'Task exceeds on-device model capabilities';
+        }
+        if ((args['summary']?.toString().trim() ?? '').isEmpty) {
+          final summaryAlias = firstNonEmpty(
+            const ['brief', 'prompt', 'question', 'context', 'note', 'task', 'query'],
+          );
+          if (summaryAlias.isNotEmpty) {
+            args['summary'] = summaryAlias;
+          } else if (fallbackQuestion != null &&
+              fallbackQuestion.trim().isNotEmpty) {
+            args['summary'] = fallbackQuestion.trim();
           }
         }
         break;

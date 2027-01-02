@@ -3,6 +3,7 @@ package page.puzzak.geminilocal
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -436,6 +437,39 @@ class MainActivity : FlutterActivity() {
         PaiosFlutterEngineHolder.clearActiveHostActivity(this)
         PaiosSpeechBridge.destroy(mainSpeechListener)
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val isCriticalTrim =
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        if (isCriticalTrim && !PaiosLlamaRuntime.loadedModelPath.isNullOrBlank()) {
+            val modelPath = PaiosLlamaRuntime.loadedModelPath
+            val msg =
+                "[PaiosMem] MainActivity.onTrimMemory(level=$level): critical memory pressure with GGUF loaded ($modelPath) — cancelling generation and unloading model to reclaim RAM/NPU DMA-BUF"
+            android.util.Log.w("MainActivity", msg)
+            PaiosLlamaRuntime.emitNativeLog("warn", msg)
+            PaiosLlamaRuntime.cancelGeneration()
+            PaiosLlamaRuntime.nativeExecutor.execute {
+                try {
+                    if (!PaiosLlamaRuntime.loadedModelPath.isNullOrBlank()) {
+                        PaiosLlamaRuntime.unloadModelSync()
+                        val doneMsg =
+                            "[PaiosMem] MainActivity.onTrimMemory(level=$level): GGUF model unloaded"
+                        android.util.Log.w("MainActivity", doneMsg)
+                        PaiosLlamaRuntime.emitNativeLog("warn", doneMsg)
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.e(
+                        "MainActivity",
+                        "Failed to unload GGUF model on trimMemory($level)",
+                        t
+                    )
+                }
+            }
+        }
     }
 
     /** Posts a high-priority notification prompting the user to foreground PAIOS for a waiting LAN API client. */

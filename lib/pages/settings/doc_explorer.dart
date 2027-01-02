@@ -13,34 +13,51 @@ import '../../parts/translator.dart';
 import '../../services/doc_service.dart';
 import '../support/elements.dart' show formatTimeAgo;
 
-/// In-App Multi-Page Documentation Explorer & Technical Reference for Google ML Kit GenAI & AICore.
+/// In-App Multi-Page Documentation Explorer & Technical Reference for PAIOS Wiki and Google ML Kit GenAI / AICore.
 /// Supports 3-Tier SWR caching, instant offline availability, cross-page live search,
-/// and an animated persistent TOC & Guides sidebar on wide windows (`>= 840dp`).
+/// category switching (PAIOS Wiki vs ML Kit GenAI), and an animated persistent TOC & Guides sidebar on wide windows (`>= 840dp`).
 class DocExplorerPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
+  final String? initialCategory;
+  final String? initialDocId;
 
   const DocExplorerPage({
     super.key,
     this.embedded = false,
     this.onBack,
+    this.initialCategory,
+    this.initialDocId,
   });
 
   /// Navigates directly to [DocExplorerPage].
-  static Future<void> open(BuildContext context) {
+  static Future<void> open(
+    BuildContext context, {
+    String? initialCategory,
+    String? initialDocId,
+  }) {
     return Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => const DocExplorerPage(),
+        builder: (context) => DocExplorerPage(
+          initialCategory: initialCategory,
+          initialDocId: initialDocId,
+        ),
         settings: const RouteSettings(name: 'DocExplorerPage'),
       ),
     );
   }
 
   /// Convenience [Route] factory.
-  static Route<void> route() {
+  static Route<void> route({
+    String? initialCategory,
+    String? initialDocId,
+  }) {
     return MaterialPageRoute(
-      builder: (context) => const DocExplorerPage(),
+      builder: (context) => DocExplorerPage(
+        initialCategory: initialCategory,
+        initialDocId: initialDocId,
+      ),
       settings: const RouteSettings(name: 'DocExplorerPage'),
     );
   }
@@ -55,6 +72,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
   final Map<String, GlobalKey> _sectionKeys = {};
 
   String _searchQuery = '';
+  String _selectedCategory = DocService.categoryPaiosWiki;
   int? _activeChipIndex;
   bool _isLoading = false;
 
@@ -70,9 +88,24 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
   @override
   void initState() {
     super.initState();
-    DocService.instance.addListener(_onDocServiceChanged);
     _searchCtrl.addListener(_onSearchChanged);
-    _initDocs();
+    if (DocService.instance.isLoaded) {
+      _applyInitialSelection();
+    } else {
+      _initDocs();
+    }
+    DocService.instance.addListener(_onDocServiceChanged);
+  }
+
+  void _applyInitialSelection() {
+    final docService = DocService.instance;
+    if (widget.initialDocId != null) {
+      docService.selectPage(widget.initialDocId!);
+    } else if (widget.initialCategory != null) {
+      docService.selectCategory(widget.initialCategory!);
+    }
+    _selectedCategory = docService.selectedCategory;
+    _ensureSectionKeys();
   }
 
   @override
@@ -86,17 +119,22 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
 
   void _onDocServiceChanged() {
     if (mounted) {
+      final current = DocService.instance.currentPage;
+      if (current != null && current.category != _selectedCategory) {
+        _selectedCategory = current.category;
+      }
       _ensureSectionKeys();
       setState(() {});
     }
   }
 
   Future<void> _initDocs() async {
-    if (!DocService.instance.isLoaded) {
+    final docService = DocService.instance;
+    if (!docService.isLoaded) {
       setState(() => _isLoading = true);
-      await DocService.instance.initialize();
+      await docService.initialize();
     }
-    _ensureSectionKeys();
+    _applyInitialSelection();
     if (mounted) {
       setState(() => _isLoading = false);
     }
@@ -137,11 +175,16 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
     final success = await docService.refreshDoc(page.id);
     if (mounted) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      final successMsg = page.category == DocService.categoryPaiosWiki
+          ? (engine.dict.value("docs_synced").isNotEmpty
+              ? '${engine.dict.value("docs_synced")} • ${page.title}'
+              : 'Synced • ${page.title}')
+          : engine.dict.value("docs_updated_remote");
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             success
-                ? engine.dict.value("docs_updated_remote")
+                ? successMsg
                 : engine.dict.value("docs_using_offline").replaceAll("%s", page.title),
           ),
           duration: const Duration(seconds: 2),
@@ -150,8 +193,29 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
     }
   }
 
+  void _selectCategory(DocService docService, String category) {
+    if (_selectedCategory == category &&
+        docService.currentPage?.category == category) {
+      return;
+    }
+    HapticFeedback.lightImpact();
+    _selectedCategory = category;
+    docService.selectCategory(category);
+    _activeChipIndex = null;
+    _ensureSectionKeys();
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    setState(() {});
+  }
+
   void _selectDocPage(DocService docService, DocPage page) {
     HapticFeedback.lightImpact();
+    _selectedCategory = page.category;
     docService.selectPage(page.id);
     _activeChipIndex = null;
     _ensureSectionKeys();
@@ -162,6 +226,91 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
         curve: Curves.easeOutCubic,
       );
     }
+  }
+
+  /// Handles markdown link taps, opening matching PAIOS Wiki / doc pages in-app
+  /// before falling back to external browser launch.
+  Future<void> _handleLinkTap(String? href) async {
+    if (href == null || href.trim().isEmpty) return;
+    final trimmed = href.trim();
+    final docService = DocService.instance;
+    final normalized = trimmed.split('#').first;
+
+    for (final page in docService.allPages) {
+      final official = page.officialUrl ?? '';
+      final slug = official.isNotEmpty ? official.split('/').last : '';
+      if (normalized == official ||
+          (slug.isNotEmpty &&
+              (normalized == slug ||
+                  normalized.endsWith('/wiki/$slug') ||
+                  normalized.endsWith('/$slug.md')))) {
+        if (_searchQuery.isNotEmpty) {
+          _searchCtrl.clear();
+        }
+        _selectDocPage(docService, page);
+        return;
+      }
+    }
+
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null) {
+      await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+    }
+  }
+
+  String _categoryLabel(AIEngine engine, String category) {
+    if (category == DocService.categoryPaiosWiki) {
+      return 'PAIOS Wiki';
+    }
+    return 'ML Kit GenAI';
+  }
+
+  Widget _buildCategorySwitcher(
+    BuildContext context,
+    AIEngine engine,
+    DocService docService, {
+    bool compact = false,
+  }) {
+    final categories = docService.categories;
+    if (categories.length < 2) return const SizedBox.shrink();
+    final activeCategory = categories.contains(_selectedCategory)
+        ? _selectedCategory
+        : categories.first;
+
+    return SegmentedButton<String>(
+      showSelectedIcon: false,
+      style: ButtonStyle(
+        visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      segments: categories
+          .map(
+            (cat) => ButtonSegment<String>(
+              value: cat,
+              icon: Icon(
+                cat == DocService.categoryPaiosWiki
+                    ? Icons.menu_book_rounded
+                    : Icons.memory_rounded,
+                size: 16,
+              ),
+              label: Text(
+                _categoryLabel(engine, cat),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          )
+          .toList(),
+      selected: {activeCategory},
+      onSelectionChanged: (selection) {
+        if (selection.isNotEmpty) {
+          _selectCategory(docService, selection.first);
+        }
+      },
+    );
   }
 
   void _scrollToSection(int index, String keyId) {
@@ -197,6 +346,30 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
 
   IconData _getPageIcon(String iconName) {
     switch (iconName) {
+      case 'home':
+        return Icons.home_rounded;
+      case 'help':
+        return Icons.help_outline_rounded;
+      case 'memory':
+        return Icons.memory_rounded;
+      case 'architecture':
+        return Icons.account_tree_rounded;
+      case 'assistant':
+        return Icons.assistant_rounded;
+      case 'extension':
+        return Icons.extension_rounded;
+      case 'hub':
+        return Icons.hub_rounded;
+      case 'build':
+        return Icons.build_rounded;
+      case 'dns':
+        return Icons.dns_rounded;
+      case 'menu_book':
+        return Icons.menu_book_rounded;
+      case 'code':
+        return Icons.code_rounded;
+      case 'roadmap':
+        return Icons.timeline_rounded;
       case 'devices':
         return Icons.devices_rounded;
       case 'science':
@@ -359,6 +532,8 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
+    final visiblePages = docService.pagesForCategory(_selectedCategory);
+
     return Container(
       key: const ValueKey<String>('docs_wide_toc_sidebar'),
       color: colorScheme.surfaceContainerLow,
@@ -371,6 +546,17 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
               child: _buildSyncStatusPill(context, engine, docService, currentPage),
             ),
           ],
+          if (docService.categories.length > 1) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+              child: _buildCategorySwitcher(
+                context,
+                engine,
+                docService,
+                compact: true,
+              ),
+            ),
+          ],
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
             child: Text(
@@ -381,7 +567,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
               ),
             ),
           ),
-          for (final page in docService.pages) ...[
+          for (final page in visiblePages) ...[
             Builder(
               builder: (context) {
                 final bool isSelected = page.id == docService.selectedPageId;
@@ -699,8 +885,9 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Android-only AICore Quick Action Buttons
-                      if (_isAndroid)
+                      // Android-only AICore Quick Action Buttons (ML Kit GenAI section)
+                      if (_isAndroid &&
+                          _selectedCategory == DocService.categoryMlKit)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                           child: Row(
@@ -770,7 +957,20 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                         ),
 
                       // Compact Horizontal Category & TOC Chips (only when < 840dp)
-                      if (!showSidebar && docService.pages.isNotEmpty) ...[
+                      if (!showSidebar && docService.allPages.isNotEmpty) ...[
+                        if (docService.categories.length > 1)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: _buildCategorySwitcher(
+                                context,
+                                engine,
+                                docService,
+                                compact: true,
+                              ),
+                            ),
+                          ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                           child: Row(
@@ -795,34 +995,41 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                             ],
                           ),
                         ),
-                        SizedBox(
-                          height: 48,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            itemCount: docService.pages.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(width: 8),
-                            itemBuilder: (context, index) {
-                              final page = docService.pages[index];
-                              final isSelected =
-                                  page.id == docService.selectedPageId;
-                              return FilterChip(
-                                selected: isSelected,
-                                showCheckmark: false,
-                                avatar: Icon(
-                                  _getPageIcon(page.icon),
-                                  size: 16,
-                                  color: isSelected
-                                      ? colorScheme.onPrimaryContainer
-                                      : colorScheme.onSurfaceVariant,
-                                ),
-                                label: Text(page.title),
-                                onSelected: (_) =>
-                                    _selectDocPage(docService, page),
-                              );
-                            },
-                          ),
+                        Builder(
+                          builder: (context) {
+                            final compactPages =
+                                docService.pagesForCategory(_selectedCategory);
+                            return SizedBox(
+                              height: 48,
+                              child: ListView.separated(
+                                scrollDirection: Axis.horizontal,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 16),
+                                itemCount: compactPages.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(width: 8),
+                                itemBuilder: (context, index) {
+                                  final page = compactPages[index];
+                                  final isSelected =
+                                      page.id == docService.selectedPageId;
+                                  return FilterChip(
+                                    selected: isSelected,
+                                    showCheckmark: false,
+                                    avatar: Icon(
+                                      _getPageIcon(page.icon),
+                                      size: 16,
+                                      color: isSelected
+                                          ? colorScheme.onPrimaryContainer
+                                          : colorScheme.onSurfaceVariant,
+                                    ),
+                                    label: Text(page.title),
+                                    onSelected: (_) =>
+                                        _selectDocPage(docService, page),
+                                  );
+                                },
+                              ),
+                            );
+                          },
                         ),
                       ],
                       if (!showSidebar &&
@@ -1006,16 +1213,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                                         selectable: true,
                                         styleSheet: markdownStyle,
                                         onTapLink: (text, href, title) async {
-                                          if (href != null) {
-                                            final uri = Uri.tryParse(href);
-                                            if (uri != null) {
-                                              await launchUrl(
-                                                uri,
-                                                mode: LaunchMode
-                                                    .externalApplication,
-                                              );
-                                            }
-                                          }
+                                          await _handleLinkTap(href);
                                         },
                                       ),
                                     ],
@@ -1080,16 +1278,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                                         selectable: true,
                                         styleSheet: markdownStyle,
                                         onTapLink: (text, href, title) async {
-                                          if (href != null) {
-                                            final uri = Uri.tryParse(href);
-                                            if (uri != null) {
-                                              await launchUrl(
-                                                uri,
-                                                mode: LaunchMode
-                                                    .externalApplication,
-                                              );
-                                            }
-                                          }
+                                          await _handleLinkTap(href);
                                         },
                                       ),
                                     ],

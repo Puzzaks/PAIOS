@@ -1,3 +1,5 @@
+@file:OptIn(com.google.mlkit.genai.common.ExperimentalGenAiApi::class)
+
 package page.puzzak.geminilocal.model
 
 import android.graphics.Bitmap
@@ -22,7 +24,9 @@ object PaiosRequestBuilder {
     const val MAX_SYSTEM_INSTRUCTION_WORDS = 140
     const val DEFAULT_MAX_OUTPUT_TOKENS = 256
     const val SCREEN_CONTEXT_TTL_TURNS = 3
+    private const val MAX_SESSION_ID_LENGTH = 128
 
+    private val SESSION_ID_DISALLOWED_CHARS_REGEX = Regex("[^a-zA-Z0-9_.-]")
     private val WORD_TOKEN_REGEX = Regex("""\S+""")
     private val DYNAMIC_SYSTEM_SECTION_MARKER_REGEX = Regex(
         """^#{2,3}\s*\[(?:GUIDELINES|AVAILABLE TOOLS|CHAT HISTORY|CONTEXTUAL DATA|CURRENT CONTEXT|TOOL|MEMORY)""",
@@ -45,6 +49,18 @@ object PaiosRequestBuilder {
         "як справи", "дякую", "бувай"
     )
 
+    /** Sanitizes an optional AICore `sessionId` to safe `[a-zA-Z0-9_.-]` characters capped at 128 chars. */
+    fun sanitizeSessionId(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val replaced = SESSION_ID_DISALLOWED_CHARS_REGEX.replace(trimmed, "_")
+        val normalized = if (replaced == "." || replaced == "..") {
+            "session_${replaced.replace('.', '_')}"
+        } else {
+            replaced
+        }
+        return normalized.take(MAX_SESSION_ID_LENGTH).takeIf { it.isNotBlank() }
+    }
+
     /** Assembles a [GenerateContentRequest] with optional vision bitmaps (capped at 10), native system instruction splitting, and sampling parameters. */
     fun buildRequest(
         prompt: String,
@@ -59,7 +75,8 @@ object PaiosRequestBuilder {
         bitmaps: List<Bitmap>? = null,
         topK: Int? = null,
         seed: Int? = null,
-        promptPrefix: PromptPrefix? = null
+        promptPrefix: PromptPrefix? = null,
+        sessionId: String? = null
     ): GenerateContentRequest {
         val cleanInstructions = instructions?.trim()?.takeIf { it.isNotEmpty() }
         val nativeSystemText: String?
@@ -109,6 +126,10 @@ object PaiosRequestBuilder {
             }
             if (shouldThink) {
                 this.enableThinking = true
+            }
+            val sanitizedSessionId = sanitizeSessionId(sessionId)
+            if (sanitizedSessionId != null) {
+                this.sessionId = sanitizedSessionId
             }
         }
 

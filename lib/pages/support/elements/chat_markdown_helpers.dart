@@ -129,29 +129,356 @@ MarkdownStyleSheet buildAiMarkdownStyleSheet(BuildContext context) {
   );
 }
 
-/// Builds a handoff payload, invokes `CloudHandoffService.handoffToGemini`, and displays user feedback.
+/// Opens a Material 3 Handoff Preview & Edit modal bottom sheet pre-filled with
+/// the composed handoff payload, optionally enriching it asynchronously with an
+/// in-character note from [generateNote] before copying or handing off to
+/// Google Gemini.
 Future<void> triggerGeminiHandoff({
   required BuildContext context,
   required Dictionary? dict,
   required String userPrompt,
   required List<Map<String, dynamic>> priorTurns,
   String? aiFailureText,
+  Future<String?> Function(String prompt)? generateNote,
 }) async {
-  final String payload = CloudHandoffService.buildHandoffPayload(
+  final String initialPayload = CloudHandoffService.buildHandoffPayload(
     userPrompt: userPrompt,
     priorTurns: priorTurns,
     aiFailureText: aiFailureText,
   );
-  final String outcome = await CloudHandoffService.handoffToGemini(
-    payload: payload,
-  );
   if (!context.mounted) return;
-  await handleGeminiHandoffOutcome(
+
+  final ({String action, String payload, Future<String>? handoffFuture})?
+      result = await showModalBottomSheet<
+          ({String action, String payload, Future<String>? handoffFuture})>(
     context: context,
-    dict: dict,
-    outcome: outcome,
-    payload: payload,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    ),
+    builder: (BuildContext sheetContext) => _GeminiHandoffComposerSheet(
+      dict: dict,
+      initialPayload: initialPayload,
+      userPrompt: userPrompt,
+      priorTurns: priorTurns,
+      aiFailureText: aiFailureText,
+      generateNote: generateNote,
+    ),
   );
+
+  if (result == null || !context.mounted) return;
+
+  if (result.action == 'copy_only') {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          dictOrDefault(
+            dict,
+            'handoff_copied_only',
+            'Handoff note copied to clipboard',
+          ),
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    return;
+  }
+
+  if (result.action == 'handoff') {
+    final String outcome = await (result.handoffFuture ??
+        CloudHandoffService.handoffToGemini(payload: result.payload));
+    if (!context.mounted) return;
+    await handleGeminiHandoffOutcome(
+      context: context,
+      dict: dict,
+      outcome: outcome,
+      payload: result.payload,
+    );
+  }
+}
+
+class _GeminiHandoffComposerSheet extends StatefulWidget {
+  final Dictionary? dict;
+  final String initialPayload;
+  final String userPrompt;
+  final List<Map<String, dynamic>> priorTurns;
+  final String? aiFailureText;
+  final Future<String?> Function(String prompt)? generateNote;
+
+  const _GeminiHandoffComposerSheet({
+    required this.dict,
+    required this.initialPayload,
+    required this.userPrompt,
+    required this.priorTurns,
+    required this.aiFailureText,
+    required this.generateNote,
+  });
+
+  @override
+  State<_GeminiHandoffComposerSheet> createState() =>
+      _GeminiHandoffComposerSheetState();
+}
+
+class _GeminiHandoffComposerSheetState
+    extends State<_GeminiHandoffComposerSheet> {
+  late final TextEditingController _controller;
+  bool _userEdited = false;
+  bool _isComposing = false;
+  bool _inCharacterReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialPayload);
+    if (widget.generateNote != null) {
+      _composeInCharacterAsync();
+    }
+  }
+
+  Future<void> _composeInCharacterAsync() async {
+    setState(() => _isComposing = true);
+    try {
+      final String composed =
+          await CloudHandoffService.composeInCharacterHandoffPayload(
+        userPrompt: widget.userPrompt,
+        priorTurns: widget.priorTurns,
+        aiFailureText: widget.aiFailureText,
+        generateNote: widget.generateNote,
+      );
+      if (!mounted) return;
+      if (!_userEdited &&
+          composed.trim().isNotEmpty &&
+          composed != widget.initialPayload) {
+        _controller.value = TextEditingValue(
+          text: composed,
+          selection: TextSelection.collapsed(offset: composed.length),
+        );
+        setState(() {
+          _isComposing = false;
+          _inCharacterReady = true;
+        });
+      } else {
+        setState(() => _isComposing = false);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isComposing = false);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _copyOnly() async {
+    final String text = _controller.text.trim();
+    if (text.isEmpty) return;
+    HapticFeedback.lightImpact();
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {
+      // Clipboard may be restricted on insecure HTTP LAN origins.
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop((
+      action: 'copy_only',
+      payload: text,
+      handoffFuture: null,
+    ));
+  }
+
+  void _copyAndOpenGemini() {
+    final String text = _controller.text.trim();
+    if (text.isEmpty) return;
+    HapticFeedback.lightImpact();
+    // Start handoff synchronously within the tap gesture so web browsers
+    // preserve user activation when opening Gemini in a new tab.
+    final Future<String> handoffFuture =
+        CloudHandoffService.handoffToGemini(payload: text);
+    Navigator.of(context).pop((
+      action: 'handoff',
+      payload: text,
+      handoffFuture: handoffFuture,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final EdgeInsets viewInsets = MediaQuery.viewInsetsOf(context);
+    final bool hasText = _controller.text.trim().isNotEmpty;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + viewInsets.bottom),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: scheme.secondaryContainer,
+                  foregroundColor: scheme.onSecondaryContainer,
+                  child: const Icon(Icons.auto_awesome_rounded, size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dictOrDefault(
+                          widget.dict,
+                          'handoff_tooltip',
+                          'Ask Google Gemini',
+                        ),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _inCharacterReady
+                            ? dictOrDefault(
+                                widget.dict,
+                                'handoff_composer_ready',
+                                'In-character note ready — review or edit before sending.',
+                              )
+                            : dictOrDefault(
+                                widget.dict,
+                                'handoff_composer_subtitle',
+                                'Review or edit the handoff note before sending.',
+                              ),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: dictOrDefault(widget.dict, 'close', 'Close'),
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            if (_isComposing) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      dictOrDefault(
+                        widget.dict,
+                        'handoff_composing_note',
+                        'Drafting in-character PAIOS handoff note…',
+                      ),
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 14),
+            TextField(
+              controller: _controller,
+              minLines: 5,
+              maxLines: 10,
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              style: theme.textTheme.bodyMedium,
+              onChanged: (_) {
+                if (!_userEdited) {
+                  _userEdited = true;
+                }
+                setState(() {});
+              },
+              decoration: InputDecoration(
+                filled: true,
+                fillColor:
+                    scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                hintText: dictOrDefault(
+                  widget.dict,
+                  'handoff_composer_hint',
+                  'Edit the prompt to send to Google Gemini…',
+                ),
+                contentPadding: const EdgeInsets.all(14),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.5),
+                  ),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.5),
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide(
+                    color: scheme.primary,
+                    width: 1.5,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.end,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: hasText ? _copyOnly : null,
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  label: Text(
+                    dictOrDefault(
+                      widget.dict,
+                      'handoff_copy_only',
+                      'Copy Only',
+                    ),
+                  ),
+                ),
+                FilledButton.icon(
+                  onPressed: hasText ? _copyAndOpenGemini : null,
+                  icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                  label: Text(
+                    dictOrDefault(
+                      widget.dict,
+                      'handoff_copy_and_open',
+                      'Copy & Open Gemini',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Formats per-message TTFT, tok/s, and token count telemetry into a compact metadata string.

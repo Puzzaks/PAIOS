@@ -14,6 +14,7 @@ class DocSearchResult {
   final String sectionTitle;
   final String pageId;
   final String pageTitle;
+  final String category;
   final String content;
   final double score;
 
@@ -23,6 +24,7 @@ class DocSearchResult {
     this.sectionTitle = '',
     this.pageId = '',
     this.pageTitle = '',
+    this.category = '',
     required this.content,
     this.score = 0.0,
   });
@@ -33,6 +35,7 @@ class DocSearchResult {
     'sectionTitle': sectionTitle.isNotEmpty ? sectionTitle : title,
     'pageId': pageId,
     'pageTitle': pageTitle,
+    'category': category,
     'content': content,
     'score': score,
   };
@@ -56,6 +59,7 @@ class DocSection {
 /// Model representing a full documentation page in the 3-Tier SWR system.
 class DocPage {
   final String id;
+  final String category;
   final String title;
   final String icon;
   final String content;
@@ -68,6 +72,7 @@ class DocPage {
 
   const DocPage({
     required this.id,
+    this.category = DocService.categoryMlKit,
     required this.title,
     required this.icon,
     required this.content,
@@ -81,6 +86,7 @@ class DocPage {
 
   DocPage copyWith({
     String? id,
+    String? category,
     String? title,
     String? icon,
     String? content,
@@ -93,6 +99,7 @@ class DocPage {
   }) {
     return DocPage(
       id: id ?? this.id,
+      category: category ?? this.category,
       title: title ?? this.title,
       icon: icon ?? this.icon,
       content: content ?? this.content,
@@ -106,7 +113,7 @@ class DocPage {
   }
 }
 
-/// Service providing bundled and remote Google ML Kit GenAI / AICore documentation,
+/// Service providing bundled and remote PAIOS Wiki & Google ML Kit GenAI / AICore documentation,
 /// 3-Tier SWR caching (Bundled -> Disk Cache -> Background Remote SWR),
 /// cross-page global search & term-frequency scoring, and agentic mesh tool registration.
 class DocService with ChangeNotifier {
@@ -116,6 +123,8 @@ class DocService with ChangeNotifier {
 
   static const String manifestAssetPath = 'assets/docs/docs_manifest.json';
   static const String assetPath = 'assets/docs/genai.md.txt';
+  static const String categoryPaiosWiki = 'paios_wiki';
+  static const String categoryMlKit = 'mlkit_genai';
 
   /// Testing injection hooks
   @visibleForTesting
@@ -130,8 +139,44 @@ class DocService with ChangeNotifier {
 
   bool get isLoaded => _isLoaded;
   bool get isSyncing => _isSyncing;
-  List<DocPage> get pages => List.unmodifiable(_pages.values);
+
+  /// All documentation pages across all categories (PAIOS Wiki + ML Kit GenAI).
+  List<DocPage> get allPages => List.unmodifiable(_pages.values);
+
+  /// ML Kit GenAI & AICore reference pages (preserved for backwards compatibility).
+  List<DocPage> get pages => List.unmodifiable(
+        _pages.values.where((p) => p.category == categoryMlKit),
+      );
+
+  /// PAIOS Wiki & Guides pages backed by 3-Tier SWR caching.
+  List<DocPage> get wikiPages => List.unmodifiable(
+        _pages.values.where((p) => p.category == categoryPaiosWiki),
+      );
+
+  /// Returns all pages belonging to [category].
+  List<DocPage> pagesForCategory(String category) => List.unmodifiable(
+        _pages.values.where((p) => p.category == category),
+      );
+
+  /// Ordered distinct categories available in the loaded manifest.
+  List<String> get categories {
+    final found = <String>[];
+    if (_pages.values.any((p) => p.category == categoryPaiosWiki)) {
+      found.add(categoryPaiosWiki);
+    }
+    if (_pages.values.any((p) => p.category == categoryMlKit)) {
+      found.add(categoryMlKit);
+    }
+    for (final p in _pages.values) {
+      if (!found.contains(p.category)) {
+        found.add(p.category);
+      }
+    }
+    return List.unmodifiable(found);
+  }
+
   String get selectedPageId => _selectedPageId;
+  String get selectedCategory => currentPage?.category ?? categoryMlKit;
 
   DocPage? get currentPage =>
       _pages[_selectedPageId] ?? (_pages.isNotEmpty ? _pages.values.first : null);
@@ -148,6 +193,19 @@ class DocService with ChangeNotifier {
     if (_pages.containsKey(id) && _selectedPageId != id) {
       _selectedPageId = id;
       notifyListeners();
+    }
+  }
+
+  /// Switches to the first page in [category] if the active page is in another category.
+  void selectCategory(String category) {
+    final current = currentPage;
+    if (current != null && current.category == category) return;
+    for (final page in _pages.values) {
+      if (page.category == category) {
+        _selectedPageId = page.id;
+        notifyListeners();
+        return;
+      }
     }
   }
 
@@ -242,6 +300,7 @@ class DocService with ChangeNotifier {
 
     for (final item in manifestList) {
       final id = item['id'] as String;
+      final category = (item['category'] as String?) ?? categoryMlKit;
       final title = item['title'] as String;
       final icon = (item['icon'] as String?) ?? 'article';
       final bundledAsset = item['bundledAsset'] as String?;
@@ -291,6 +350,7 @@ class DocService with ChangeNotifier {
       final sections = _parseSections(content, pageId: id);
       _pages[id] = DocPage(
         id: id,
+        category: category,
         title: title,
         icon: icon,
         content: content,
@@ -544,8 +604,9 @@ class DocService with ChangeNotifier {
     );
   }
 
-  /// Returns all matching sections across all pages ranked by term-frequency relevance score.
-  List<DocSearchResult> searchAll(String query) {
+  /// Returns all matching sections across all pages (or filtered by [category])
+  /// ranked by term-frequency relevance score.
+  List<DocSearchResult> searchAll(String query, {String? category}) {
     if (!_isLoaded) return const [];
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
@@ -647,6 +708,7 @@ class DocService with ChangeNotifier {
     }
 
     for (final page in _pages.values) {
+      if (category != null && page.category != category) continue;
       for (final section in page.sections) {
         double score = 0.0;
         bool exactQueryMatched = false;
@@ -726,12 +788,21 @@ class DocService with ChangeNotifier {
                 : (matchedTerms.isNotEmpty && score >= 6.0));
 
         if (passesRelevanceGuard && score >= 4.0) {
+          // Prioritize the canonical hardware/error/PAIOS reference matrix on tie/overlap
+          if (page.id == 'devices' &&
+              (lowerTitle.contains('error taxonomy') ||
+                  lowerTitle.contains('qualified device families') ||
+                  lowerTitle.contains('paios overview') ||
+                  lowerTitle.contains('paios extensions'))) {
+            score += 15.0;
+          }
           results.add(DocSearchResult(
             found: true,
             title: section.title,
             sectionTitle: section.title,
             pageId: page.id,
             pageTitle: page.title,
+            category: page.category,
             content: section.content,
             score: score,
           ));

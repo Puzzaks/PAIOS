@@ -36,6 +36,14 @@ class InternalToolsService {
   static const String moduleWikipedia = InternalToolRegistry.moduleWikipedia;
   static const String moduleSearch = InternalToolRegistry.moduleSearch;
   static const String moduleWeather = InternalToolRegistry.moduleWeather;
+  static const String moduleHandoff = InternalToolRegistry.moduleHandoff;
+
+  static const String toolEscalateToCloud =
+      InternalToolRegistry.toolEscalateToCloud;
+  static const InternalToolSpec escalateToCloudToolSpec =
+      InternalToolRegistry.escalateToCloudToolSpec;
+  static const List<InternalToolSpec> coreTools =
+      InternalToolRegistry.coreTools;
 
   static String prefKeyForModule(String moduleId) =>
       InternalToolRegistry.prefKeyForModule(moduleId);
@@ -71,9 +79,13 @@ class InternalToolsService {
       InternalToolRegistry.isModuleEnabledFromLookup(moduleId, readBool);
 
   static List<InternalToolSpec> getEnabledToolSpecs(
-    bool Function(String moduleId) isEnabled,
-  ) =>
-      InternalToolRegistry.getEnabledToolSpecs(isEnabled);
+    bool Function(String moduleId) isEnabled, {
+    bool includeCoreTools = false,
+  }) =>
+      InternalToolRegistry.getEnabledToolSpecs(
+        isEnabled,
+        includeCoreTools: includeCoreTools,
+      );
 
   final HttpClientFactory _httpClientFactory;
   final OnlineCheckFn? _onlineCheckFn;
@@ -282,7 +294,61 @@ class InternalToolsService {
         fallbackQuestion: fallbackQuestion,
       );
 
-  /// Dispatches an online internal tool by name.
+  /// Builds a structured Cloud Gemini handoff recommendation payload for the
+  /// built-in `escalate_to_cloud` tool so on-device models can gracefully defer
+  /// tasks beyond local limits without hallucinating.
+  static Map<String, dynamic> buildCloudEscalationResult({
+    required String reason,
+    required String summary,
+    String? fallbackQuestion,
+  }) {
+    final cleanReason = reason.trim().isNotEmpty
+        ? reason.trim()
+        : 'Task exceeds on-device model capabilities';
+    final cleanSummary = summary.trim().isNotEmpty
+        ? summary.trim()
+        : (fallbackQuestion?.trim() ?? '');
+    final cleanFallback = (fallbackQuestion ?? '').trim();
+
+    final briefSections = <String>[
+      'Escalated from PAIOS (on-device assistant) to Cloud Gemini.',
+      'Reason: $cleanReason',
+      if (cleanSummary.isNotEmpty) 'Summary:\n$cleanSummary',
+      if (cleanFallback.isNotEmpty && cleanFallback != cleanSummary)
+        'User question:\n$cleanFallback',
+      'Please provide a complete, accurate answer.',
+    ];
+
+    return <String, dynamic>{
+      'found': true,
+      'handoff_recommended': true,
+      'target': 'cloud_gemini',
+      'reason': cleanReason,
+      'summary': cleanSummary,
+      'brief': briefSections.join('\n\n'),
+      'message':
+          'This task is recommended for Cloud Gemini handoff ($cleanReason). '
+              'Let the user know this request is beyond on-device limits and '
+              'suggest tapping "Ask Google Gemini" to continue with the '
+              'prepared handoff brief.',
+    };
+  }
+
+  /// Executes the built-in `escalate_to_cloud` internal tool.
+  Future<Map<String, dynamic>> escalateToCloud({
+    required String reason,
+    required String summary,
+    String? fallbackQuestion,
+  }) =>
+      Future.value(
+        buildCloudEscalationResult(
+          reason: reason,
+          summary: summary,
+          fallbackQuestion: fallbackQuestion,
+        ),
+      );
+
+  /// Dispatches an internal tool by name.
   Future<Map<String, dynamic>> executeOnlineTool(
     String toolName,
     Map<String, dynamic> args, {
@@ -296,6 +362,12 @@ class InternalToolsService {
       fallbackQuestion: fallbackQuestion,
     );
     switch (normalizedName) {
+      case InternalToolRegistry.toolEscalateToCloud:
+        return escalateToCloud(
+          reason: normArgs['reason']?.toString() ?? '',
+          summary: normArgs['summary']?.toString() ?? '',
+          fallbackQuestion: fallbackQuestion,
+        );
       case 'wikipedia_summary':
         return wikipediaSummary(
           normArgs['query']?.toString() ?? '',

@@ -448,6 +448,7 @@ extension AIEngineModels on AIEngine {
       _isInitialAiCoreProbing = false;
       await _statusSubscription?.cancel();
       _statusSubscription = null;
+      _autoUnloadLlamaInBackground('Enabling PAIOS Demo Mode');
       modelDownloadLog.clear();
       modelInfo = PaiosDemoService.buildMockModelInfo(
         releaseStage: config.modelReleaseStage,
@@ -787,6 +788,12 @@ extension AIEngineModels on AIEngine {
       notifyRemoteConfigChanged('model');
       _notify();
       return;
+    }
+
+    if (!isLlamaBackend && !hybridBackgroundGgufFallback) {
+      _autoUnloadLlamaInBackground(
+        'Switching AICore model variant (${config.modelReleaseStage}/${config.modelPreference})',
+      );
     }
 
     isSwitchingModelConfig = true;
