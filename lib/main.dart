@@ -3,6 +3,7 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geminilocal/pages/chat.dart';
@@ -12,6 +13,7 @@ import 'package:geminilocal/pages/settings.dart';
 import 'package:geminilocal/pages/settings/ambient_server_dashboard.dart';
 import 'package:geminilocal/pages/settings/model_llama.dart';
 import 'package:geminilocal/pages/support/elements.dart';
+import 'package:geminilocal/services/keyboard_shortcuts_service.dart';
 import 'package:geminilocal/services/runtime_policy.dart';
 import 'package:m3x_geofence/m3x_geofence.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xWindowSizeClass;
@@ -233,6 +235,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
     final engine = Provider.of<AIEngine>(context, listen: false);
     _engine = engine;
     engine.onOpenAssistantChat = _openAssistantChat;
@@ -263,6 +266,7 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       _serverChannel.setMethodCallHandler(null);
@@ -306,6 +310,97 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
       }
     }).catchError((_) {});
   }
+  String? _topRouteName(NavigatorState navigator) {
+    String? name;
+    navigator.popUntil((Route<dynamic> route) {
+      name = route.settings.name;
+      return true;
+    });
+    return name;
+  }
+
+  void _openSettingsPage({bool clearForward = true}) {
+    final NavigatorState? nav = paiosNavigatorKey.currentState;
+    if (nav == null) return;
+    if (_topRouteName(nav) == 'SettingsPage') return;
+    if (clearForward) {
+      PaiosNavigationHistory.instance.clearForward();
+    }
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const SettingsPage(),
+        settings: const RouteSettings(name: 'SettingsPage'),
+      ),
+    );
+  }
+
+  bool _handleGlobalKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (PaiosShortcutDispatcher.instance.isCapturingShortcut) return false;
+    final engine = _engine;
+    if (engine == null || !engine.appStarted || engine.firstLaunch) {
+      return false;
+    }
+    for (final action in PaiosShortcutAction.values) {
+      if (!engine.config.shortcutFor(action).matchesEvent(event)) {
+        continue;
+      }
+      switch (action) {
+        case PaiosShortcutAction.navigateBack:
+          _handleGlobalBack();
+          return true;
+        case PaiosShortcutAction.navigateForward:
+          PaiosNavigationHistory.instance.goForward();
+          return true;
+        case PaiosShortcutAction.openSettings:
+          if (!engine.isBubbleMode) {
+            _openSettingsPage();
+          }
+          return true;
+        case PaiosShortcutAction.newChat:
+          PaiosShortcutDispatcher.instance.onNewChat?.call();
+          return true;
+        case PaiosShortcutAction.toggleSidebar:
+          PaiosShortcutDispatcher.instance.onToggleSidebar?.call();
+          return true;
+        case PaiosShortcutAction.switchModel:
+          PaiosShortcutDispatcher.instance.onSwitchModel?.call();
+          return true;
+        case PaiosShortcutAction.focusComposer:
+          PaiosShortcutDispatcher.instance.onFocusComposer?.call();
+          return true;
+      }
+    }
+    return false;
+  }
+
+  void _handleGlobalBack() {
+    final NavigatorState? rootNavigator = paiosNavigatorKey.currentState;
+    final BuildContext? focusContext =
+        FocusManager.instance.primaryFocus?.context;
+    final NavigatorState? focusedNavigator =
+        focusContext != null ? Navigator.maybeOf(focusContext) : null;
+
+    if (focusedNavigator != null &&
+        focusedNavigator != rootNavigator &&
+        focusedNavigator.canPop()) {
+      unawaited(focusedNavigator.maybePop());
+      return;
+    }
+
+    if (rootNavigator != null) {
+      final String? topName = _topRouteName(rootNavigator);
+      unawaited(rootNavigator.maybePop().then((bool popped) {
+        if (popped && topName == 'SettingsPage') {
+          PaiosNavigationHistory.instance.recordPopped(
+            'settings_page',
+            () => _openSettingsPage(clearForward: false),
+          );
+        }
+      }));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     FirebaseAnalytics? analytics;
@@ -344,6 +439,15 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
       _persistThemeColorsIfChanged(activeDark);
       return MaterialApp(
         navigatorKey: paiosNavigatorKey,
+        actions: <Type, Action<Intent>>{
+          ...WidgetsApp.defaultActions,
+          DismissIntent: CallbackAction<DismissIntent>(
+            onInvoke: (DismissIntent intent) {
+              _handleGlobalBack();
+              return null;
+            },
+          ),
+        },
         navigatorObservers: [
           if (analytics != null && (_engine?.analytics ?? false))
             FirebaseAnalyticsObserver(
@@ -360,9 +464,14 @@ class MyAppState extends State<MyApp> with WidgetsBindingObserver {
           engine.updateThemeSnapshot(Theme.of(context).colorScheme);
           return Listener(
             behavior: HitTestBehavior.translucent,
-            onPointerDown: (_) {
+            onPointerDown: (PointerDownEvent event) {
               if (!AmbientServerDashboardPage.isOpen) {
                 engine.recordPhoneUserInteraction();
+              }
+              if ((event.buttons & kBackMouseButton) != 0) {
+                _handleGlobalBack();
+              } else if ((event.buttons & kForwardMouseButton) != 0) {
+                PaiosNavigationHistory.instance.goForward();
               }
             },
             child: child ?? const SizedBox.shrink(),

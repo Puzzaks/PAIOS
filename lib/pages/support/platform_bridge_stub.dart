@@ -21,12 +21,16 @@ PaiosChatController? maybeReadChatController(BuildContext context) {
 }
 
 Widget buildChatSettingsView({
+  String? chatId,
   required bool embedded,
   VoidCallback? onClose,
 }) =>
     const SizedBox.shrink();
 
-Future<void> showChatSettingsSheet(BuildContext context) async {}
+Future<void> showChatSettingsSheet(
+  BuildContext context, {
+  String? chatId,
+}) async {}
 
 void openSettingsPage(BuildContext context) {}
 

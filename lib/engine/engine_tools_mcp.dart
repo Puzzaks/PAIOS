@@ -711,7 +711,10 @@ extension AIEngineToolsMcp on AIEngine {
   }
 
   bool get _canRunIsolatedSubagentModel =>
-      isDemoMode || (_isAndroidPlatform && isAvailable);
+      isDemoMode ||
+      (backendState.capabilities.supportsIsolatedSubagent &&
+          isBackendReady &&
+          (!backendState.capabilities.requiresAndroid || _isAndroidPlatform));
 
   Future<void> _loadMcpServersFromHive() async {
     try {
@@ -952,7 +955,9 @@ extension AIEngineToolsMcp on AIEngine {
       return 'Provides remote tools and lookups via $serverName.';
     }
 
-    if (!_isAndroidPlatform) return '';
+    if (!isLlamaBackend && !isRemoteApiBackend && !_isAndroidPlatform) {
+      return '';
+    }
     try {
       final output = await _generateInternalInferenceActive(
         prompt: prompt,

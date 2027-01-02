@@ -1572,13 +1572,16 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
               overflow: TextOverflow.ellipsis,
             ),
             actions: [
-              IconButton(
-                tooltip: engine.dict.value('hf_token_title'),
-                icon: Icon(
-                  hasToken ? Icons.vpn_key_rounded : Icons.vpn_key_outlined,
-                  color: hasToken ? colorScheme.primary : null,
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: IconButton(
+                  tooltip: engine.dict.value('hf_token_title'),
+                  icon: Icon(
+                    hasToken ? Icons.vpn_key_rounded : Icons.vpn_key_outlined,
+                    color: hasToken ? colorScheme.primary : null,
+                  ),
+                  onPressed: () => _showTokenDialog(context, engine),
                 ),
-                onPressed: () => _showTokenDialog(context, engine),
               ),
             ],
           ),

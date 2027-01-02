@@ -28,6 +28,8 @@ import 'package:geminilocal/services/demo_ai_service.dart';
 import 'package:geminilocal/services/doc_service.dart';
 import 'package:geminilocal/services/frame_jank_monitor.dart';
 import 'package:geminilocal/services/internal_tools_service.dart';
+import 'package:geminilocal/services/llama_ffi_bridge_stub.dart'
+    if (dart.library.ffi) 'package:geminilocal/services/llama_ffi_bridge.dart';
 import 'package:geminilocal/services/llama_local_service.dart';
 import 'package:geminilocal/services/local_ai_server.dart';
 import 'package:geminilocal/services/mcp_client_service.dart';
@@ -319,6 +321,95 @@ class AIEngine extends md.ChangeNotifier
   Future<void> reconnectRemote() async {}
 
   PaiosLocalAiServer get localAiServer => _localAiServer;
+  @override
+  PaiosBackendState get backendState {
+    if (isDemoMode) {
+      final demoId = PaiosBackendId.fromConfigString(config.inferenceBackend);
+      return PaiosBackendState(
+        id: demoId,
+        isReady: true,
+        activeModelName: activeModelName,
+        statusMessage: '',
+        capabilities: PaiosBackendCapabilities(
+          supportsVision: true,
+          supportsAudio: false,
+          supportsThinking: true,
+          supportsBackgroundExecution: demoId != PaiosBackendId.aicore,
+          supportsIsolatedSubagent: true,
+          requiresAndroid: false,
+        ),
+      );
+    }
+    if (isRemoteApiBackend) {
+      return PaiosBackendState(
+        id: PaiosBackendId.fromConfigString(config.inferenceBackend),
+        isReady: isRemoteApiReady,
+        activeModelName: activeRemoteApiModelName,
+        statusMessage: isRemoteApiReady ? '' : status,
+        capabilities: PaiosBackendCapabilities(
+          supportsVision: true,
+          supportsAudio: false,
+          supportsThinking: true,
+          supportsBackgroundExecution: true,
+          supportsIsolatedSubagent: isRemoteApiReady,
+          requiresAndroid: false,
+        ),
+      );
+    }
+    if (isLlamaBackend) {
+      return PaiosBackendState(
+        id: PaiosBackendId.fromConfigString(config.inferenceBackend),
+        isReady: llamaService.isModelLoaded,
+        activeModelName: activeModelName,
+        statusMessage: llamaService.isModelLoaded
+            ? ''
+            : (llamaService.lastError ?? status),
+        capabilities: PaiosBackendCapabilities(
+          supportsVision: llamaService.supportsVision,
+          supportsAudio: false,
+          supportsThinking: llamaService.supportsThinking,
+          supportsBackgroundExecution: true,
+          supportsIsolatedSubagent: llamaService.isModelLoaded,
+          requiresAndroid: false,
+        ),
+      );
+    }
+    return PaiosBackendState(
+      id: PaiosBackendId.fromConfigString(config.inferenceBackend),
+      isReady: !isAiCoreKnownUnavailable && isAvailable,
+      activeModelName: activeModelName,
+      statusMessage: status,
+      capabilities: PaiosBackendCapabilities(
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: isThinkingModeAvailable,
+        supportsBackgroundExecution: false,
+        supportsIsolatedSubagent: isAvailable,
+        requiresAndroid: true,
+      ),
+    );
+  }
+
+  @override
+  bool get isBackendReady => backendState.isReady;
+
+  @override
+  bool get supportsImageAttachment => backendState.capabilities.supportsVision;
+
+  @override
+  String get activeModelName {
+    if (isRemoteApiBackend) return activeRemoteApiModelName;
+    if (isLlamaBackend) {
+      if (llamaService.isLoadingModel) {
+        return dict.value('gguf_loading');
+      }
+      return llamaService.loadedModelName ?? dict.value('gguf_no_model_loaded');
+    }
+    final raw = modelInfo["baseModelName"]?.toString().trim();
+    if (raw != null && raw.isNotEmpty && raw != "null") return raw;
+    return "Gemini Nano";
+  }
+
   bool get isAiCoreAvailable =>
       (isRemoteApiBackend && isRemoteApiReady) || !isAiCoreKnownUnavailable;
   bool get isModelReady =>
@@ -792,7 +883,11 @@ class AIEngine extends md.ChangeNotifier
   Future<void> pickImageAttachment() async {
     if (!isActiveBackendVisionAvailable) return;
     try {
-      final res = await gemini.pickImage();
+      final Map<String, dynamic>? res =
+          (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) ||
+                  LlamaFfiBridge.instance.isSupportedPlatform
+              ? await LlamaFfiBridge.instance.pickImageFile()
+              : await gemini.pickImage();
       if (res != null && res['bytes'] is Uint8List) {
         pendingImageBytes = res['bytes'] as Uint8List;
         pendingImageName = res['name']?.toString() ?? 'image.jpg';
@@ -801,6 +896,22 @@ class AIEngine extends md.ChangeNotifier
     } catch (e) {
       await log("vision", "error", "Failed to pick image: $e");
     }
+  }
+
+  Future<bool> pasteClipboardImageAttachment() async {
+    if (!isActiveBackendVisionAvailable) return false;
+    try {
+      final res = await LlamaFfiBridge.instance.readClipboardImage();
+      if (res != null && res['bytes'] is Uint8List) {
+        pendingImageBytes = res['bytes'] as Uint8List;
+        pendingImageName = res['name']?.toString() ?? 'clipboard_image.bmp';
+        notifyListeners();
+        return true;
+      }
+    } catch (e) {
+      await log("vision", "error", "Failed to paste clipboard image: $e");
+    }
+    return false;
   }
 
   void clearImageAttachment() {

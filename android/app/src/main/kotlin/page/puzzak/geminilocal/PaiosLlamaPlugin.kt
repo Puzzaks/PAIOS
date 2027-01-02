@@ -894,6 +894,8 @@ class PaiosLlamaPlugin :
             "backends" to PaiosLlamaRuntime.backends,
             "totalRamBytes" to totalRamBytes,
             "availRamBytes" to availRamBytes,
+            "vramFreeBytes" to PaiosLlamaRuntime.vramFreeBytes,
+            "vramTotalBytes" to PaiosLlamaRuntime.vramTotalBytes,
             "ramThresholdBytes" to ramThresholdBytes,
             "lowMemory" to lowMemory,
             "appPssBytes" to appPssBytes,

@@ -1110,23 +1110,41 @@ class text {
   }
 
   static final RegExp _thinkTagHintRegex = RegExp(
-    r'</?(?:think|thought)\s*>|<\|channel>\s*thought|<channel\|>',
+    r'</?(?:think|thought|reasoning)\s*>|<\|channel>\s*thought|<channel\|>|<\|(?:begin_of_thought|end_of_thought|/?thought)\|>',
     caseSensitive: false,
   );
   static final RegExp _closedThinkBlockRegex = RegExp(
-    r'<(?:think|thought)\s*>([\s\S]*?)</(?:think|thought)\s*>|<\|channel>\s*thought([\s\S]*?)<channel\|>',
+    r'<(?:think|thought|reasoning)\s*>([\s\S]*?)</(?:think|thought|reasoning)\s*>|'
+    r'<\|channel>\s*thought([\s\S]*?)<channel\|>|'
+    r'<\|begin_of_thought\|>([\s\S]*?)<\|end_of_thought\|>|'
+    r'<\|thought\|>([\s\S]*?)<\|/thought\|>',
     caseSensitive: false,
   );
   static final RegExp _openThinkTagRegex = RegExp(
-    r'<(?:think|thought)\s*>|<\|channel>\s*thought',
+    r'<(?:think|thought|reasoning)\s*>|<\|channel>\s*thought|<\|begin_of_thought\|>|<\|thought\|>',
     caseSensitive: false,
   );
   static final RegExp _closeThinkTagRegex = RegExp(
-    r'</(?:think|thought)\s*>|<channel\|>',
+    r'</(?:think|thought|reasoning)\s*>|<channel\|>|<\|end_of_thought\|>|<\|/thought\|>',
     caseSensitive: false,
   );
   static final RegExp _leakedControlTokenRegex = RegExp(
-    r'</?untrusted\s+tool\s+output>|<\|im_end\|>|<end_of_turn>|<\|eot_id\|>|<channel\|>|<\|channel>',
+    r'</?untrusted\s+tool\s+output>|<\|im_end\|>|<end_of_turn>|<\|eot_id\|>|<channel\|>|<\|channel>|<\|image>|<image\|>|<\|audio>|<audio\|>|<\|think\|>|<\|turn>|<turn\|>',
+    caseSensitive: false,
+  );
+  static final RegExp _toolCallStartMarkerRegex = RegExp(
+    r'```(?:json|tool_call|tool_calls)?\s*(?:\{|\[|<|$)|'
+    r'<tool_calls?\b[^>]*>|'
+    r'<\|tool_call\b[^>]*>|'
+    r'<function_call\b[^>]*>|'
+    r'<\|call[:>]',
+    caseSensitive: false,
+  );
+  static final RegExp _toolCallJsonStartRegex = RegExp(
+    r'''\{\s*["'](?:tool|name|method|function|app|tool_call|tool_calls)["']\s*:''',
+  );
+  static final RegExp _leakedHintLineRegex = RegExp(
+    r'\[Hint:[^\]]*\]',
     caseSensitive: false,
   );
 
@@ -1135,10 +1153,63 @@ class text {
     return raw.replaceAll(_leakedControlTokenRegex, '');
   }
 
+  /// Extracts clean natural-language prose appearing before a tool call
+  /// payload (JSON object, fenced json block, or `tool_call` /
+  /// `tool_calls` block), stripping leaked `[Hint: ...]` lines and trailing
+  /// control tokens.
+  static String _extractToolCallPreamble(String rawMessage) {
+    if (rawMessage.trim().isEmpty) return '';
+
+    final String working = _extractRetroactiveThoughts(rawMessage).answer;
+    if (working.trim().isEmpty) return '';
+
+    int cutIndex = working.length;
+
+    final RegExpMatch? markerMatch =
+        _toolCallStartMarkerRegex.firstMatch(working);
+    if (markerMatch != null && markerMatch.start < cutIndex) {
+      cutIndex = markerMatch.start;
+    }
+
+    final RegExpMatch? jsonKeyMatch =
+        _toolCallJsonStartRegex.firstMatch(working);
+    if (jsonKeyMatch != null && jsonKeyMatch.start < cutIndex) {
+      cutIndex = jsonKeyMatch.start;
+    }
+
+    final int braceOnNewline = working.indexOf(RegExp(r'(?:^|\n)\s*\{'));
+    if (braceOnNewline != -1) {
+      final int bracePos = working.indexOf('{', braceOnNewline);
+      if (bracePos != -1 && bracePos < cutIndex) {
+        cutIndex = bracePos;
+      }
+    }
+
+    if (cutIndex == working.length) {
+      final int firstBrace = working.indexOf('{');
+      if (firstBrace != -1) {
+        cutIndex = firstBrace;
+      }
+    }
+
+    if (cutIndex <= 0) return '';
+
+    String preamble = working.substring(0, cutIndex);
+    preamble = _stripLeakedControlTokens(preamble);
+    preamble = preamble.replaceAll(_leakedHintLineRegex, '');
+    preamble = preamble.replaceAll(
+      RegExp(r'(?:```[a-z_]*|<\/?[a-z_|]*)\s*$', caseSensitive: false),
+      '',
+    );
+    preamble = preamble.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+    return preamble;
+  }
+
   /// Retroactively separates `<think>...</think>`, `<thought>...</thought>`,
-  /// and Gemma 4 `<|channel>thought...<channel|>` blocks (including orphan
-  /// closing tags or unclosed opening tags) from committed AI messages and
-  /// strips stray leaked wrapper/control tokens.
+  /// `<reasoning>...</reasoning>`, `<|begin_of_thought|>...<|end_of_thought|>`,
+  /// `<|thought|>...<|/thought|>`, and Gemma 4 `<|channel>thought...<channel|>`
+  /// blocks (including orphan closing tags or unclosed opening tags) from
+  /// committed AI messages and strips stray leaked wrapper/control tokens.
   static ({String? thoughts, String answer}) _extractRetroactiveThoughts(
     String raw,
   ) {
@@ -1152,8 +1223,9 @@ class text {
     final List<String> thoughtParts = <String>[];
 
     String remaining = raw.replaceAllMapped(_closedThinkBlockRegex, (Match m) {
-      final String body =
-          _stripLeakedControlTokens(m.group(1) ?? m.group(2) ?? '').trim();
+      final String body = _stripLeakedControlTokens(
+        m.group(1) ?? m.group(2) ?? m.group(3) ?? m.group(4) ?? '',
+      ).trim();
       if (body.isNotEmpty) {
         thoughtParts.add(body);
       }
@@ -1477,7 +1549,7 @@ class text {
 
   List<Widget> chatlog({
     required String aiChunk,
-    String aiThoughtChunk = "",
+    String? aiThoughtChunk,
     required String lastUser,
     required List conversation,
     required BuildContext context,
@@ -1521,9 +1593,8 @@ class text {
         (controller != null ? () => controller.stopSpeaking() : null);
 
     final Dictionary? effectiveDict = dict ?? controller?.dict;
-    final String effectiveThoughtChunk = aiThoughtChunk.isNotEmpty
-        ? aiThoughtChunk
-        : (controller?.currentThoughtChunk ?? "");
+    final String effectiveThoughtChunk =
+        aiThoughtChunk ?? (controller?.currentThoughtChunk ?? "");
     final bool effectiveIsLoading =
         isLoading ?? (controller?.isLoading ?? false);
     final bool effectiveIsError = isError ?? (controller?.isError ?? false);
@@ -1646,6 +1717,7 @@ class text {
             }
           }
         }
+        final String toolPreamble = _extractToolCallPreamble(rawMsg);
         splits.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
@@ -1658,7 +1730,7 @@ class text {
                 sender: sender.isNotEmpty ? sender : 'Gemini',
                 isUser: false,
                 author: effectiveAuthor,
-                message: '',
+                message: toolPreamble,
               ),
               customContent: ToolCallBubble(
                 toolCall: toolCall,
@@ -1834,6 +1906,7 @@ class text {
       if (hasAiChunk &&
           (completeTool != null || _looksLikeStreamingToolDraft(aiChunk))) {
         final streamingTool = completeTool ?? _extractPartialToolCall(aiChunk);
+        final String streamingPreamble = _extractToolCallPreamble(aiChunk);
         splits.add(
           Padding(
             key: const ValueKey<String>('active_ai_bubble'),
@@ -1846,7 +1919,7 @@ class text {
               message: ChatMessage(
                 sender: 'Gemini',
                 author: resolvedAssistantAuthor,
-                message: '',
+                message: streamingPreamble,
                 isUser: false,
                 timestamp: effectiveAiTime,
                 thoughts: hasLiveThought ? trimmedLiveThought : null,

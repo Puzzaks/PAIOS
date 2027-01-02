@@ -6,6 +6,7 @@ import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
 import 'package:geminilocal/services/chat_bubble_service.dart';
 import 'package:geminilocal/services/cloud_handoff_service.dart';
+import 'package:geminilocal/services/keyboard_shortcuts_service.dart';
 import 'package:geminilocal/services/web_image_picker.dart';
 import 'package:geminilocal/pages/support/paios_motion_blur.dart';
 import 'package:geminilocal/pages/widgets/mcp_mention_strip.dart';
@@ -73,95 +74,48 @@ class ChatPageState extends State<ChatPage> {
       defaultTargetPlatform == TargetPlatform.macOS ||
       defaultTargetPlatform == TargetPlatform.linux;
 
-  String _inferenceBackend(PaiosChatController engine) {
-    try {
-      final dynamic dyn = engine;
-      return (dyn.config?.inferenceBackend ?? '').toString().trim().toLowerCase();
-    } catch (_) {
-      return '';
-    }
-  }
-
   bool _isLlamaBackend(PaiosChatController engine) =>
-      _inferenceBackend(engine) == 'llama_cpp';
+      engine.backendState.isLlama;
 
   bool _isRemoteApiBackend(PaiosChatController engine) =>
-      _inferenceBackend(engine) == 'remote_api';
+      engine.backendState.isRemoteApi;
 
-  bool _isLlamaActive(PaiosChatController engine) {
-    if (kIsWeb) return false;
-    if (!_isLlamaBackend(engine)) return false;
-    try {
-      final dynamic dyn = engine;
-      final dynamic llama = dyn.llamaService;
-      return llama?.isModelLoaded == true || llama?.isLoadingModel == true;
-    } catch (_) {
-      return false;
-    }
-  }
+  bool _isLlamaActive(PaiosChatController engine) =>
+      engine.backendState.isLlama && engine.backendState.isReady;
 
-  bool _isRemoteApiActive(PaiosChatController engine) {
-    if (!_isRemoteApiBackend(engine)) return false;
-    try {
-      final dynamic dyn = engine;
-      final String activeProfileId =
-          (dyn.config?.remoteApiActiveProfileId ?? '').toString().trim();
-      if (activeProfileId.isEmpty) return false;
-      final dynamic rawProfiles = dyn.config?.remoteApiProfiles;
-      if (rawProfiles is! List) return false;
-      Map<dynamic, dynamic>? activeProfile;
-      for (final item in rawProfiles) {
-        if (item is Map &&
-            (item['id'] ?? '').toString().trim() == activeProfileId) {
-          activeProfile = item;
-          break;
-        }
-      }
-      if (activeProfile == null) return false;
-      final String explicitModel =
-          (dyn.config?.remoteApiActiveModelId ?? '').toString().trim();
-      final String defaultModel =
-          (activeProfile['defaultModel'] ?? '').toString().trim();
-      return explicitModel.isNotEmpty || defaultModel.isNotEmpty;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  bool _isModelReportedUnavailable(PaiosChatController engine) {
-    final statusStr = engine.modelInfo["status"]?.toString().toLowerCase();
-    final availableVal = engine.modelInfo["available"];
-    final statusCodeVal = engine.modelInfo["statusCode"];
-    return engine.modelInfo.isNotEmpty &&
-        (statusStr == "unavailable" ||
-            availableVal == false ||
-            availableVal?.toString().toLowerCase() == "false" ||
-            statusCodeVal == 0 ||
-            statusCodeVal?.toString() == "0");
-  }
+  bool _isRemoteApiActive(PaiosChatController engine) =>
+      engine.backendState.isRemoteApi && engine.backendState.isReady;
 
   bool _isBackendUnavailable(PaiosChatController engine) {
     if (engine.isDemoMode) return false;
-    if (_isLlamaActive(engine) || _isRemoteApiActive(engine)) return false;
-    if (_isLlamaBackend(engine)) return true;
-    if (_isRemoteApiBackend(engine)) return true;
-    return !engine.isAiCoreAvailable || _isModelReportedUnavailable(engine);
+    return !engine.isBackendReady;
   }
 
-  bool _supportsImageAttachment(PaiosChatController engine) {
-    if (!_isLlamaBackend(engine)) return true;
+  bool _supportsImageAttachment(PaiosChatController engine) =>
+      engine.supportsImageAttachment;
+
+  ChatEscapeBehavior _chatEscapeBehavior(PaiosChatController engine) {
     try {
-      final dynamic dynEngine = engine;
-      return dynEngine.llamaService?.supportsVision == true;
-    } catch (_) {
-      return false;
-    }
+      final dynamic behavior =
+          (engine as dynamic).config.resolvedChatEscapeBehavior;
+      if (behavior is ChatEscapeBehavior) {
+        return behavior;
+      }
+    } catch (_) {}
+    return ChatEscapeBehavior.stopGenerationFirst;
+  }
+
+  void _handleFocusComposer() {
+    if (!mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _promptFocusNode.requestFocus();
   }
 
   @override
   void initState() {
     super.initState();
     _promptFocusNode = FocusNode(onKeyEvent: _handlePromptKeyEvent);
+    PaiosShortcutDispatcher.instance.onFocusComposer = _handleFocusComposer;
     if (kIsWeb) {
       _webImageDropHandle = registerWebImageDropAndPaste(
         onImage: (PickedWebImage image) {
@@ -201,6 +155,10 @@ class ChatPageState extends State<ChatPage> {
 
   @override
   void dispose() {
+    if (PaiosShortcutDispatcher.instance.onFocusComposer ==
+        _handleFocusComposer) {
+      PaiosShortcutDispatcher.instance.onFocusComposer = null;
+    }
     _webImageDropHandle?.dispose();
     _webImageDropHandle = null;
     _promptFocusNode.dispose();
@@ -208,21 +166,70 @@ class ChatPageState extends State<ChatPage> {
   }
 
   KeyEventResult _handlePromptKeyEvent(FocusNode node, KeyEvent event) {
-    if (!_isDesktopPlatform) return KeyEventResult.ignored;
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return KeyEventResult.ignored;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      final engine = readChatController(context);
+      final behavior = _chatEscapeBehavior(engine);
+      if (behavior == ChatEscapeBehavior.stopGenerationFirst &&
+          (engine.isLoading || engine.isContinuing)) {
+        HapticFeedback.lightImpact();
+        engine.cancelGeneration();
+        return KeyEventResult.handled;
+      }
+      node.unfocus();
+      return KeyEventResult.ignored;
+    }
+
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows &&
+        event.logicalKey == LogicalKeyboardKey.keyV &&
+        HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isAltPressed) {
+      final engine = readChatController(context);
+      final bool busy = engine.isLoading || engine.isContinuing;
+      final bool unavailable = _isBackendUnavailable(engine);
+      if (!busy && !unavailable && _supportsImageAttachment(engine)) {
+        try {
+          (engine as dynamic).pasteClipboardImageAttachment();
+        } catch (_) {}
+      }
+      return KeyEventResult.ignored;
+    }
+
     if (event.logicalKey != LogicalKeyboardKey.enter &&
         event.logicalKey != LogicalKeyboardKey.numpadEnter) {
       return KeyEventResult.ignored;
     }
-    if (HardwareKeyboard.instance.isShiftPressed) {
+
+    final bool isCtrl = HardwareKeyboard.instance.isControlPressed;
+    final bool isMeta = HardwareKeyboard.instance.isMetaPressed;
+    final bool isShift = HardwareKeyboard.instance.isShiftPressed;
+    final bool isAlt = HardwareKeyboard.instance.isAltPressed;
+
+    final bool isCtrlOrCmdEnter = (isCtrl || isMeta) && !isShift && !isAlt;
+    final bool isBareDesktopEnter =
+        _isDesktopPlatform && !isShift && !isAlt && !isCtrl && !isMeta;
+    if (!isCtrlOrCmdEnter && !isBareDesktopEnter) {
       return KeyEventResult.ignored;
     }
+
     final engine = readChatController(context);
+    final TextRange composing = engine.prompt.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+
     final bool busy = engine.isLoading || engine.isContinuing;
     final bool unavailable = _isBackendUnavailable(engine);
     if (busy || unavailable) {
       return KeyEventResult.handled;
     }
+
     if (engine.prompt.text.trim().isNotEmpty ||
         (_supportsImageAttachment(engine) &&
             engine.pendingImageBytes != null)) {
@@ -400,7 +407,23 @@ class ChatPageState extends State<ChatPage> {
           return raw;
         }();
 
-        return Scaffold(
+        final bool isGenerating = engine.isLoading || engine.isContinuing;
+        final ChatEscapeBehavior escapeBehavior = _chatEscapeBehavior(engine);
+
+        return Actions(
+          actions: <Type, Action<Intent>>{
+            if (isGenerating &&
+                isCurrentRoute &&
+                escapeBehavior == ChatEscapeBehavior.stopGenerationFirst)
+              DismissIntent: CallbackAction<DismissIntent>(
+                onInvoke: (DismissIntent intent) {
+                  HapticFeedback.lightImpact();
+                  engine.cancelGeneration();
+                  return null;
+                },
+              ),
+          },
+          child: Scaffold(
             backgroundColor:
                 (widget.embedded && !widget.isBubble) ? Colors.transparent : null,
             appBar: AppBar(
@@ -526,7 +549,10 @@ class ChatPageState extends State<ChatPage> {
                         widget.onOpenChatSettings!();
                         return;
                       }
-                      showChatSettingsSheet(context);
+                      showChatSettingsSheet(
+                        context,
+                        chatId: engine.currentChat,
+                      );
                     },
                   ),
               ],
@@ -1622,7 +1648,8 @@ class ChatPageState extends State<ChatPage> {
                 );
               },
             ),
-          );
+          ),
+        );
       },
     );
 

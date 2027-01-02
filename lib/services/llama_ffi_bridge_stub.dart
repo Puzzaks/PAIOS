@@ -75,4 +75,8 @@ class LlamaFfiBridge {
       <String, dynamic>{};
 
   Future<String?> pickGgufFile() async => null;
+
+  Future<Map<String, dynamic>?> pickImageFile() async => null;
+
+  Future<Map<String, dynamic>?> readClipboardImage() async => null;
 }

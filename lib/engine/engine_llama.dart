@@ -221,7 +221,7 @@ extension AIEngineLlama on AIEngine {
   Future<void> setLlamaGpuLayerPercent(int value) async {
     config.llamaGpuLayerPercent = value.clamp(0, 100);
     await config.saveLlamaConfig();
-    if (llamaService.isModelLoaded) {
+    if (llamaService.isModelLoaded && llamaUseGpu && !llamaUseNpu) {
       final path = llamaService.loadedModelPath ?? llamaModelPath;
       if (path.isNotEmpty) {
         await llamaService.loadModel(
@@ -564,30 +564,51 @@ extension AIEngineLlama on AIEngine {
     final String userContent = attachVisionImage
         ? (prompt.contains('<__media__>') ? prompt : '<__media__>\n$prompt')
         : prompt;
+    final bool supportsThink = llamaService.supportsThinking;
+    final bool shouldThink = supportsThink && config.enableThinking;
+    final String modelHint =
+        '${llamaService.loadedModelPath ?? ''} ${llamaService.deviceInfo?.loadedModelDesc ?? ''}';
+    final bool isGemma4Model =
+        RegExp(r'gemma[-_ ]?4', caseSensitive: false).hasMatch(modelHint);
+    final String effectiveSystemForFormat =
+        (isGemma4Model && shouldThink && !effectiveSystem.contains('<|think|>'))
+            ? (effectiveSystem.isEmpty
+                ? '<|think|>'
+                : '<|think|>\n$effectiveSystem')
+            : effectiveSystem;
     final messages = <Map<String, String>>[
-      if (effectiveSystem.isNotEmpty)
-        {'role': 'system', 'content': effectiveSystem},
+      if (effectiveSystemForFormat.isNotEmpty)
+        {'role': 'system', 'content': effectiveSystemForFormat},
       ...history,
       {'role': 'user', 'content': userContent},
     ];
-    final bool supportsThink = llamaService.supportsThinking;
-    final bool shouldThink = supportsThink && config.enableThinking;
     String formattedPrompt = await llamaService.formatChat(
       messages,
       enableThinking: shouldThink,
     );
     final String trimmedFormattedPrompt = formattedPrompt.trimRight();
+    final bool isRwkvPrompt = trimmedFormattedPrompt.endsWith('Assistant:') ||
+        modelHint.toLowerCase().contains('rwkv');
     final bool promptEndsWithStandardThink =
         trimmedFormattedPrompt.endsWith('<think>');
     final bool promptEndsWithGemmaChannelThought =
         trimmedFormattedPrompt.endsWith('<|channel>thought');
-    final bool promptEndsWithThink =
+    bool promptEndsWithThink =
         promptEndsWithStandardThink || promptEndsWithGemmaChannelThought;
-    if (supportsThink && !shouldThink) {
+    if (shouldThink && !promptEndsWithThink && !isRwkvPrompt) {
+      if (isGemma4Model) {
+        formattedPrompt = '$formattedPrompt<|channel>thought\n';
+      } else {
+        formattedPrompt = '$formattedPrompt<think>\n';
+      }
+      promptEndsWithThink = true;
+    } else if (supportsThink && !shouldThink) {
       if (promptEndsWithGemmaChannelThought) {
         formattedPrompt = '$formattedPrompt<channel|>\n';
       } else if (promptEndsWithStandardThink) {
         formattedPrompt = '$formattedPrompt</think>\n';
+      } else if (isGemma4Model) {
+        formattedPrompt = '$formattedPrompt<|channel>thought\n<channel|>\n';
       } else if (trimmedFormattedPrompt.endsWith('Assistant:')) {
         formattedPrompt = '$formattedPrompt <think>\n</think>\n';
       } else {
@@ -630,7 +651,7 @@ extension AIEngineLlama on AIEngine {
       return _generateInternalInferenceRemoteApi(
         prompt: prompt,
         instructions: instructions,
-        maxTokens: maxTokens > 48 ? 48 : maxTokens,
+        maxTokens: maxTokens,
         temperature: temperature,
       );
     }

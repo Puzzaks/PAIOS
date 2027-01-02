@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import 'mcp_client_service.dart';
 
@@ -36,8 +36,22 @@ class McpPipelineResult {
 /// MCP servers.
 class McpSubagentPipeline {
   final McpClientService client;
+  final void Function(String level, String message)? onLog;
 
-  const McpSubagentPipeline(this.client);
+  const McpSubagentPipeline(this.client, {this.onLog});
+
+  void _log(
+    String level,
+    String message, {
+    void Function(String level, String message)? onLog,
+  }) {
+    final logger = onLog ?? this.onLog;
+    if (logger != null) {
+      logger(level, message);
+    } else {
+      debugPrint('McpSubagentPipeline [$level]: $message');
+    }
+  }
 
   /// Generates a concise 1-sentence summary of what [server] can do.
   ///
@@ -121,6 +135,7 @@ class McpSubagentPipeline {
     int chunkSizeChars = 3200,
     int maxChunks = 2,
     void Function(String status)? onStatus,
+    void Function(String level, String message)? onLog,
     bool Function()? isCancelled,
     Future<bool> Function(
       McpServerConfig server,
@@ -179,9 +194,10 @@ class McpSubagentPipeline {
       final toolSchemas = shortlisted
           .map((t) => '- ${t.toCompactSchemaLine()}')
           .join('\n');
+      String routerRaw = '';
       ({String tool, Map<String, dynamic> arguments})? parsed;
       try {
-        final routerRaw = await runModel(
+        routerRaw = await runModel(
           systemInstruction:
               'You are a tool router. Assistant identity: PAIOS by Puzzak (GitHub repo: Puzzaks/PAIOS). Pick the single best tool for the user request and reply ONLY with strict JSON: {"tool":"<exact_name>","arguments":{...}}. Omit optional (?) arguments unless the user explicitly gave a value—never pass "default", "none", or "unknown". No markdown or commentary.',
           prompt: 'Tools:\n$toolSchemas\n\nUser request: $userRequest',
@@ -204,16 +220,38 @@ class McpSubagentPipeline {
       }
 
       if (parsed == null) {
-        return McpPipelineResult(
-          toolName: '',
-          arguments: const <String, dynamic>{},
-          rawResponse: '',
-          distilledResponse: '',
-          wasDistilled: false,
-          chunksProcessed: 0,
-          error:
-              'Router could not select a valid tool on ${server.name} for this request.',
+        final rescued = _rescueRouterSelection(
+          routerRaw,
+          userRequest: userRequest,
+          shortlisted: shortlisted,
+          allEnabled: enabledTools,
         );
+        final rawSnippet = _sanitizeLogSnippet(routerRaw, maxChars: 160);
+        if (rescued != null) {
+          _log(
+            'warning',
+            'MCP router fallback (${rescued.strategy}) on ${server.name} -> '
+            '${rescued.tool}; raw="$rawSnippet"',
+            onLog: onLog,
+          );
+          parsed = (tool: rescued.tool, arguments: rescued.arguments);
+        } else {
+          _log(
+            'warning',
+            'MCP router failed on ${server.name}; raw="$rawSnippet"',
+            onLog: onLog,
+          );
+          return McpPipelineResult(
+            toolName: '',
+            arguments: const <String, dynamic>{},
+            rawResponse: '',
+            distilledResponse: '',
+            wasDistilled: false,
+            chunksProcessed: 0,
+            error:
+                'Router could not select a valid tool on ${server.name} for this request.',
+          );
+        }
       }
       selectedTool = parsed.tool;
       selectedArgs = parsed.arguments;
@@ -561,18 +599,148 @@ class McpSubagentPipeline {
     return (tool: requestedName, arguments: resolvedArgs);
   }
 
-  static Map<String, dynamic>? _extractFirstJsonObject(String text) {
-    var cleaned = text.trim();
-    if (cleaned.isEmpty) return null;
+  static const Set<String> _commonStringParamKeys = <String>{
+    'query',
+    'q',
+    'search',
+    'request',
+    'topic',
+    'prompt',
+    'keyword',
+    'name',
+    'text',
+  };
 
-    // Strip markdown fenced code blocks if present.
-    final fenceMatch =
-        RegExp(r'```(?:json)?\s*([\s\S]*?)```', caseSensitive: false)
-            .firstMatch(cleaned);
-    if (fenceMatch != null) {
-      cleaned = fenceMatch.group(1)!.trim();
+  static List<String> _requiredKeys(McpToolDefinition tool) {
+    final rawRequired = tool.inputSchema['required'];
+    if (rawRequired is! List) return const <String>[];
+    return rawRequired
+        .map((e) => e.toString().trim())
+        .where((k) => k.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  static bool _isStringProperty(McpToolDefinition tool, String key) {
+    final props = tool.inputSchema['properties'];
+    if (props is! Map) return false;
+    final propDef = props[key];
+    if (propDef is! Map) return false;
+    final rawType = propDef['type'];
+    if (rawType == null) return false;
+    if (rawType is String) {
+      return rawType.trim().toLowerCase() == 'string';
+    }
+    if (rawType is List) {
+      return rawType.any((t) => t.toString().trim().toLowerCase() == 'string');
+    }
+    return false;
+  }
+
+  static String _sanitizeLogSnippet(String text, {int maxChars = 160}) {
+    final sanitized = text
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (sanitized.isEmpty) return '<empty>';
+    if (sanitized.length <= maxChars) return sanitized;
+    return '${sanitized.substring(0, maxChars - 1).trimRight()}…';
+  }
+
+  static ({String tool, Map<String, dynamic> arguments, String strategy})?
+      _rescueRouterSelection(
+    String rawOutput, {
+    required String userRequest,
+    required List<McpToolDefinition> shortlisted,
+    required List<McpToolDefinition> allEnabled,
+  }) {
+    final trimmedRequest = userRequest.trim();
+
+    // 1. Plain-text tool-name rescue: look for an exact word-boundary mention
+    //    of a shortlisted (or enabled) tool name in the raw router output.
+    if (rawOutput.trim().isNotEmpty) {
+      final seen = <String>{};
+      final orderedCandidates = <McpToolDefinition>[
+        for (final t in shortlisted)
+          if (seen.add(t.name)) t,
+        for (final t in allEnabled)
+          if (seen.add(t.name)) t,
+      ];
+
+      for (final tool in orderedCandidates) {
+        if (tool.name.trim().isEmpty) continue;
+        final pattern = RegExp(
+          '(?<![A-Za-z0-9_-])${RegExp.escape(tool.name)}(?![A-Za-z0-9_-])',
+        );
+        if (pattern.hasMatch(rawOutput)) {
+          final reqKeys = _requiredKeys(tool);
+          Map<String, dynamic> args = const <String, dynamic>{};
+          if (reqKeys.length == 1 && _isStringProperty(tool, reqKeys.first)) {
+            args = <String, dynamic>{reqKeys.first: trimmedRequest};
+          } else if (reqKeys.length > 1) {
+            final stringReqKeys = reqKeys
+                .where((k) => _isStringProperty(tool, k))
+                .toList(growable: false);
+            final preferred = stringReqKeys
+                .where((k) => _commonStringParamKeys.contains(k.toLowerCase()))
+                .toList(growable: false);
+            if (preferred.length == 1) {
+              args = <String, dynamic>{preferred.first: trimmedRequest};
+            } else if (stringReqKeys.length == 1) {
+              args = <String, dynamic>{stringReqKeys.first: trimmedRequest};
+            }
+          }
+          return (
+            tool: tool.name,
+            arguments: args,
+            strategy: 'plain-text-mention',
+          );
+        }
+      }
     }
 
+    // 2. Lexical shortlist fallback: if the top shortlisted tool requires no
+    //    arguments or exactly 1 required string argument, invoke it directly.
+    if (shortlisted.isNotEmpty) {
+      final topTool = shortlisted.first;
+      final reqKeys = _requiredKeys(topTool);
+      if (reqKeys.isEmpty) {
+        return (
+          tool: topTool.name,
+          arguments: const <String, dynamic>{},
+          strategy: 'lexical-shortlist-no-args',
+        );
+      }
+      if (reqKeys.length == 1 && _isStringProperty(topTool, reqKeys.first)) {
+        return (
+          tool: topTool.name,
+          arguments: <String, dynamic>{reqKeys.first: trimmedRequest},
+          strategy: 'lexical-shortlist-single-string',
+        );
+      }
+    }
+
+    return null;
+  }
+
+  static Map<String, dynamic>? _extractFirstJsonObject(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+
+    // Prefer markdown fenced code block contents first if present.
+    final fenceMatches =
+        RegExp(r'```(?:json)?\s*([\s\S]*?)```', caseSensitive: false)
+            .allMatches(trimmed);
+    for (final match in fenceMatches) {
+      final block = match.group(1)?.trim() ?? '';
+      if (block.isEmpty) continue;
+      final fromBlock = _scanFirstJsonMap(block);
+      if (fromBlock != null) return fromBlock;
+    }
+
+    return _scanFirstJsonMap(trimmed);
+  }
+
+  static Map<String, dynamic>? _scanFirstJsonMap(String cleaned) {
     try {
       final decoded = jsonDecode(cleaned);
       if (decoded is Map) {
@@ -582,44 +750,54 @@ class McpSubagentPipeline {
       // Fall through to balanced brace extraction.
     }
 
-    final start = cleaned.indexOf('{');
-    if (start == -1) return null;
+    var searchFrom = 0;
+    while (searchFrom < cleaned.length) {
+      final start = cleaned.indexOf('{', searchFrom);
+      if (start == -1) break;
 
-    int depth = 0;
-    bool inString = false;
-    bool escaped = false;
-    for (var i = start; i < cleaned.length; i++) {
-      final ch = cleaned[i];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (inString) {
-        if (ch == r'\') {
-          escaped = true;
-        } else if (ch == '"') {
-          inString = false;
+      int depth = 0;
+      bool inString = false;
+      bool escaped = false;
+      int? end;
+      for (var i = start; i < cleaned.length; i++) {
+        final ch = cleaned[i];
+        if (escaped) {
+          escaped = false;
+          continue;
         }
-        continue;
-      }
-      if (ch == '"') {
-        inString = true;
-      } else if (ch == '{') {
-        depth++;
-      } else if (ch == '}') {
-        depth--;
-        if (depth == 0) {
-          final slice = cleaned.substring(start, i + 1);
-          try {
-            final decoded = jsonDecode(slice);
-            if (decoded is Map) {
-              return Map<String, dynamic>.from(decoded);
-            }
-          } catch (_) {
-            return null;
+        if (inString) {
+          if (ch == r'\') {
+            escaped = true;
+          } else if (ch == '"') {
+            inString = false;
+          }
+          continue;
+        }
+        if (ch == '"') {
+          inString = true;
+        } else if (ch == '{') {
+          depth++;
+        } else if (ch == '}') {
+          depth--;
+          if (depth == 0) {
+            end = i;
+            break;
           }
         }
       }
+
+      if (end != null) {
+        final slice = cleaned.substring(start, end + 1);
+        try {
+          final decoded = jsonDecode(slice);
+          if (decoded is Map) {
+            return Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {
+          // Continue scanning for subsequent balanced `{...}` blocks.
+        }
+      }
+      searchFrom = start + 1;
     }
     return null;
   }

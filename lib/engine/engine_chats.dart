@@ -530,7 +530,7 @@ extension AIEngineChats on AIEngine {
     try {
       final raw = await _generateInternalInferenceActive(
         prompt: input,
-        maxTokens: isLlamaBackend ? 128 : 20,
+        maxTokens: (isLlamaBackend || isRemoteApiBackend) ? 128 : 20,
         temperature: 0.7,
       );
       if (raw.trim().isEmpty) return "";

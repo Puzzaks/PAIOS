@@ -495,7 +495,10 @@ extension AIEngineLocalServer on AIEngine {
     }
     final int myGenId = ++_streamGenerationId;
     final bool useLlama = forceBackend == 'llama_cpp' ||
-        (forceBackend != 'aicore' && isLlamaBackend);
+        (forceBackend == null && isLlamaBackend);
+    final bool useRemoteApi = !useLlama &&
+        (forceBackend == AppConfig.backendRemoteApi ||
+            (forceBackend != 'aicore' && isRemoteApiBackend));
     if (useLlama) {
       if (!llamaService.isModelLoaded && llamaModelPath.isNotEmpty) {
         await llamaService.loadModel(
@@ -517,6 +520,15 @@ extension AIEngineLocalServer on AIEngine {
           finishReason: 'error',
           tokenCount: 0,
           error: llamaService.lastError ?? 'No GGUF model loaded',
+        );
+      }
+    } else if (useRemoteApi) {
+      if (!isRemoteApiReady) {
+        return (
+          text: '',
+          finishReason: 'error',
+          tokenCount: 0,
+          error: 'No Remote API profile or model selected',
         );
       }
     } else {
@@ -567,11 +579,18 @@ extension AIEngineLocalServer on AIEngine {
                 systemInstructions: systemPrompt,
                 chatHistory: const [],
               )
-            : gemini.generateTextEvents(
-                prompt: roundPrompt,
-                config: genConfig,
-                stream: true,
-              );
+            : useRemoteApi
+                ? _streamRemoteApiBackend(
+                    prompt: roundPrompt,
+                    config: genConfig,
+                    systemInstructions: systemPrompt,
+                    chatHistory: const [],
+                  )
+                : gemini.generateTextEvents(
+                    prompt: roundPrompt,
+                    config: genConfig,
+                    stream: true,
+                  );
         _passthroughSubscription = roundStream.listen(
           (AiEvent event) {
             if (myGenId != _streamGenerationId || _disposed) {
@@ -616,7 +635,7 @@ extension AIEngineLocalServer on AIEngine {
           },
         );
         try {
-          final int timeoutSeconds = useLlama ? 240 : 90;
+          final int timeoutSeconds = (useLlama || useRemoteApi) ? 240 : 90;
           await roundCompleter.future.timeout(
             Duration(seconds: timeoutSeconds),
             onTimeout: () {

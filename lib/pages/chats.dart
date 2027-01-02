@@ -8,6 +8,7 @@ import 'package:geminilocal/pages/news.dart';
 import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
     if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
 import 'package:geminilocal/pages/support/paios_motion_blur.dart';
+import 'package:geminilocal/services/keyboard_shortcuts_service.dart';
 import 'package:geminilocal/storage/news_repository.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveMasterDetail;
 import 'support/elements.dart';
@@ -27,12 +28,95 @@ class ChatsPageState extends State<ChatsPage> {
   String _chatDetailSessionKey = '__new_chat__';
   String _lastObservedChatId = '0';
   bool _dismissedWhileGenerating = false;
+  VoidCallback? _latestOpenDetail;
+  bool _latestIsSplit = false;
 
   @override
   void initState() {
     super.initState();
     if (supportsNativeSettingsPages) {
       NewsRepository.instance.ensureInitialized();
+    }
+    PaiosShortcutDispatcher.instance.onNewChat = _handleShortcutNewChat;
+    PaiosShortcutDispatcher.instance.onToggleSidebar =
+        _handleShortcutToggleSidebar;
+    PaiosShortcutDispatcher.instance.onSwitchModel = _handleShortcutSwitchModel;
+  }
+
+  @override
+  void dispose() {
+    if (PaiosShortcutDispatcher.instance.onNewChat == _handleShortcutNewChat) {
+      PaiosShortcutDispatcher.instance.onNewChat = null;
+    }
+    if (PaiosShortcutDispatcher.instance.onToggleSidebar ==
+        _handleShortcutToggleSidebar) {
+      PaiosShortcutDispatcher.instance.onToggleSidebar = null;
+    }
+    if (PaiosShortcutDispatcher.instance.onSwitchModel ==
+        _handleShortcutSwitchModel) {
+      PaiosShortcutDispatcher.instance.onSwitchModel = null;
+    }
+    super.dispose();
+  }
+
+  void _handleShortcutNewChat() {
+    if (!mounted) return;
+    final engine = maybeReadChatController(context);
+    if (engine == null || _isEngineBusy(engine)) return;
+    PaiosNavigationHistory.instance.clearForward();
+    final bool wasChatOpen = _isChatOpen;
+    engine.startNewChat();
+    setState(() {
+      _isChatOpen = true;
+      _showingNewsInSplit = false;
+      _settingsForChatKey = null;
+      _dismissedWhileGenerating = false;
+      _chatDetailSessionKey = '__new_chat__';
+      _lastObservedChatId = '0';
+    });
+    if (!wasChatOpen) {
+      _latestOpenDetail?.call();
+    }
+  }
+
+  void _handleShortcutToggleSidebar() {
+    if (!mounted || !_latestIsSplit) return;
+    setState(() {
+      _sidebarCollapsed = !_sidebarCollapsed;
+    });
+  }
+
+  void _handleShortcutSwitchModel() {
+    if (!mounted) return;
+    final engine = maybeReadChatController(context);
+    if (engine == null || engine.isSwitchingModelConfig) return;
+    if (supportsNativeSettingsPages) {
+      openModelSelectorModal(context, engine);
+    } else if (engine is RemotePaiosController &&
+        !engine.isRemoteDisconnected) {
+      _openRemoteModelSelectorModal(context, engine);
+    }
+  }
+
+  Future<void> _openChatById(String chatId) async {
+    if (!mounted) return;
+    final engine = maybeReadChatController(context);
+    if (engine == null) return;
+    if (chatId == '0' || !engine.chats.containsKey(chatId)) return;
+    if (_isEngineBusy(engine) && engine.currentChat != chatId) return;
+    final bool wasChatOpen = _isChatOpen;
+    if (engine.currentChat != chatId) {
+      await engine.selectChat(chatId);
+    }
+    if (!mounted) return;
+    setState(() {
+      _isChatOpen = true;
+      _showingNewsInSplit = false;
+      _settingsForChatKey = null;
+      _dismissedWhileGenerating = false;
+    });
+    if (!wasChatOpen) {
+      _latestOpenDetail?.call();
     }
   }
 
@@ -64,69 +148,29 @@ class ChatsPageState extends State<ChatsPage> {
     if (_isDemoBadgeActive(engine)) {
       return 'Demo • Nano Sim';
     }
-    if (engine is RemotePaiosController) {
-      if (engine.inferenceBackend == 'llama_cpp') {
-        final String? remoteLlamaName = engine.llamaModelName?.trim();
-        if (remoteLlamaName != null && remoteLlamaName.isNotEmpty) {
-          return remoteLlamaName;
-        }
-        return _dictValueOrFallback(
-          engine,
-          'gguf_no_model_loaded',
-          'Local GGUF',
-        );
+    final state = engine.backendState;
+    final String activeName = state.activeModelName.trim();
+    if (state.isRemoteApi) {
+      return activeName.isNotEmpty ? activeName : 'Remote API';
+    }
+    if (state.isLlama) {
+      if (activeName.isNotEmpty) {
+        return activeName;
       }
-    } else {
-      try {
-        final dynamic dynEngine = engine;
-        final dynamic llamaService = dynEngine.llamaService;
-        if (llamaService?.isLoadingModel == true) {
-          return _dictValueOrFallback(engine, 'gguf_loading', 'Loading…');
-        }
-        // NOTE: `isLlamaBackend` is an extension getter on AIEngine and cannot
-        // be invoked on `dynamic` (throws NoSuchMethodError). Read the real
-        // instance field `config.inferenceBackend` instead.
-        final String? backend = dynEngine.config?.inferenceBackend as String?;
-        if (backend == 'remote_api') {
-          try {
-            final String? remoteModel =
-                dynEngine.config?.remoteApiActiveModelId as String?;
-            if (remoteModel != null && remoteModel.trim().isNotEmpty) {
-              return remoteModel.trim();
-            }
-          } catch (_) {}
-          return 'Remote API';
-        }
-        final bool isLlamaBackend = backend == 'llama_cpp';
-        if (isLlamaBackend) {
-          final String? loadedName = llamaService?.loadedModelName as String?;
-          if (loadedName != null && loadedName.trim().isNotEmpty) {
-            return loadedName.trim();
-          }
-          return _dictValueOrFallback(
-            engine,
-            'gguf_no_model_loaded',
-            'Local GGUF',
-          );
-        }
-      } catch (_) {
-        // Non-native controllers do not expose local llamaService/config fields.
+      if (state.isReady) {
+        return _dictValueOrFallback(engine, 'gguf_loading', 'Loading…');
       }
+      return _dictValueOrFallback(
+        engine,
+        'gguf_no_model_loaded',
+        'Local GGUF',
+      );
     }
     final version = engine.modelInfo["version"]?.toString().trim();
     if (version != null && version.isNotEmpty && version != "null") {
       return version;
     }
-    final status = engine.modelInfo["status"]?.toString().toLowerCase();
-    final available = engine.modelInfo["available"];
-    final statusCode = engine.modelInfo["statusCode"];
-    final bool isUnavailable = !engine.isAiCoreAvailable ||
-        status == "unavailable" ||
-        available == false ||
-        available?.toString().toLowerCase() == "false" ||
-        (engine.modelInfo.isNotEmpty &&
-            (statusCode == 0 || statusCode?.toString() == "0"));
-    if (isUnavailable) {
+    if (!state.isReady) {
       return engine.dict.value("aicore_unavailable");
     }
     return engine.dict.value("loading");
@@ -328,25 +372,45 @@ class ChatsPageState extends State<ChatsPage> {
                                         .trim();
                                     final isGguf =
                                         ownedBy == 'paios-llama-cpp';
+                                    final isRemoteApi =
+                                        ownedBy == 'paios-remote-api';
+                                    final remoteState = remote.backendState;
+                                    final activeModelLower = remoteState
+                                        .activeModelName
+                                        .trim()
+                                        .toLowerCase();
                                     final idLower = id.toLowerCase();
                                     final bool isActive = isGguf
-                                        ? (remote.inferenceBackend ==
-                                                'llama_cpp' &&
+                                        ? (remoteState.isLlama &&
                                             (model['loaded'] == true ||
+                                                (activeModelLower.isNotEmpty &&
+                                                    idLower ==
+                                                        activeModelLower) ||
                                                 (activeLlamaName.isNotEmpty &&
                                                     idLower ==
                                                         activeLlamaName) ||
                                                 (activeVersion.isNotEmpty &&
                                                     idLower == activeVersion)))
-                                        : (remote.inferenceBackend !=
-                                                'llama_cpp' &&
-                                            activeVersion.isNotEmpty &&
-                                            idLower == activeVersion);
+                                        : isRemoteApi
+                                            ? (remoteState.isRemoteApi &&
+                                                (model['loaded'] == true ||
+                                                    (activeModelLower
+                                                            .isNotEmpty &&
+                                                        idLower ==
+                                                            activeModelLower) ||
+                                                    (activeVersion.isNotEmpty &&
+                                                        idLower ==
+                                                            activeVersion)))
+                                            : (remoteState.isAiCore &&
+                                                activeVersion.isNotEmpty &&
+                                                idLower == activeVersion);
                                     return ListTile(
                                       leading: Icon(
                                         isGguf
                                             ? Icons.memory_rounded
-                                            : Icons.auto_awesome_rounded,
+                                            : (isRemoteApi
+                                                ? Icons.cloud_outlined
+                                                : Icons.auto_awesome_rounded),
                                         color: isActive
                                             ? scheme.primary
                                             : scheme.onSurfaceVariant,
@@ -365,8 +429,10 @@ class ChatsPageState extends State<ChatsPage> {
                                         isGguf
                                             ? remote.dict
                                                 .value("gguf_backend_llama")
-                                            : remote.dict
-                                                .value("gguf_backend_aicore"),
+                                            : (isRemoteApi
+                                                ? 'Remote API'
+                                                : remote.dict.value(
+                                                    "gguf_backend_aicore")),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -461,64 +527,22 @@ class ChatsPageState extends State<ChatsPage> {
 
   bool _shouldShowLocalGgufSetupBanner(PaiosChatController engine) {
     if (!supportsNativeSettingsPages) return false;
-    bool isLlamaModelLoaded = false;
-    bool isLlamaLoading = false;
-    bool isRealAiCoreReady = false;
+    final state = engine.backendState;
+    if ((state.isRemoteApi || state.isLlama) && state.isReady) {
+      return false;
+    }
+    if (engine.isDemoMode) {
+      // In Demo Mode `isAvailable` is forced true for the simulator, so real
+      // AICore is not ready and the user should still be offered Local GGUF.
+      return true;
+    }
     try {
       final dynamic dynEngine = engine;
-      final String? backend = dynEngine.config?.inferenceBackend as String?;
-      if (backend == 'remote_api') {
-        bool remoteReady = false;
-        try {
-          remoteReady = dynEngine.isRemoteApiReady == true;
-        } catch (_) {
-          final String activeProfileId =
-              (dynEngine.config?.remoteApiActiveProfileId as String? ?? '')
-                  .trim();
-          final String activeModelId =
-              (dynEngine.config?.remoteApiActiveModelId as String? ?? '')
-                  .trim();
-          if (activeProfileId.isNotEmpty) {
-            final dynamic rawProfiles = dynEngine.config?.remoteApiProfiles;
-            if (rawProfiles is List) {
-              for (final dynamic item in rawProfiles) {
-                if (item is Map &&
-                    (item['id'] ?? '').toString().trim() == activeProfileId) {
-                  final String fallbackModel =
-                      (item['defaultModel'] ?? '').toString().trim();
-                  remoteReady =
-                      activeModelId.isNotEmpty || fallbackModel.isNotEmpty;
-                  break;
-                }
-              }
-            }
-          }
-        }
-        if (remoteReady) {
-          return false;
-        }
-      }
-      isLlamaModelLoaded = dynEngine.llamaService?.isModelLoaded == true;
-      isLlamaLoading = dynEngine.llamaService?.isLoadingModel == true;
-      if (isLlamaModelLoaded || isLlamaLoading) {
-        return false;
-      }
-      if (engine.isDemoMode) {
-        // In Demo Mode `isAvailable` is forced true for the simulator, so real
-        // AICore is not ready and the user should still be offered Local GGUF.
-        return true;
-      }
       if (dynEngine.isInitialized == false && dynEngine.isInitializing == true) {
         return false;
       }
-      final bool isAvailable = dynEngine.isAvailable is bool
-          ? dynEngine.isAvailable as bool
-          : engine.isAiCoreAvailable;
-      isRealAiCoreReady = isAvailable && engine.isAiCoreAvailable;
-    } catch (_) {
-      return false;
-    }
-    return !isRealAiCoreReady;
+    } catch (_) {}
+    return !state.isReady;
   }
 
   Widget _buildLocalGgufSetupBanner(
@@ -782,6 +806,7 @@ class ChatsPageState extends State<ChatsPage> {
                     onPressed: _isEngineBusy(engine)
                         ? null
                         : () {
+                            PaiosNavigationHistory.instance.clearForward();
                             engine.startNewChat();
                             setState(() {
                               _isChatOpen = true;
@@ -844,6 +869,7 @@ class ChatsPageState extends State<ChatsPage> {
           (_isEngineBusy(engine) && engine.currentChat != key)
               ? () {}
               : () async {
+                  PaiosNavigationHistory.instance.clearForward();
                   if (engine.currentChat != key) {
                     await engine.selectChat(key);
                   }
@@ -872,31 +898,33 @@ class ChatsPageState extends State<ChatsPage> {
         selected: isSelectedCard,
         action: cardAction,
         icon: Icons.tune_rounded,
-        secondAction: _isEngineBusy(engine)
-            ? () {}
-            : () async {
-                if (isSplit) {
-                  if (engine.currentChat != key) {
-                    await engine.selectChat(key);
-                  } else {
-                    engine.chats[key] = engine.chats[key] ?? {};
-                  }
-                  if (!mounted) return;
-                  setState(() {
-                    _isChatOpen = true;
-                    _showingNewsInSplit = false;
-                    _settingsForChatKey = key;
-                    _dismissedWhileGenerating = false;
-                  });
-                  openDetail();
-                  return;
-                }
-                if (engine.currentChat != key) {
-                  await engine.selectChat(key);
-                }
-                if (!context.mounted) return;
-                await showChatSettingsSheet(context);
-              },
+        secondAction: () async {
+          PaiosNavigationHistory.instance.clearForward();
+          final bool busy = _isEngineBusy(engine);
+          if (isSplit) {
+            if (!busy && engine.currentChat != key) {
+              await engine.selectChat(key);
+            } else {
+              engine.chats[key] = engine.chats[key] ?? {};
+            }
+            if (!mounted) return;
+            setState(() {
+              _isChatOpen = true;
+              _showingNewsInSplit = false;
+              _settingsForChatKey = key;
+              _dismissedWhileGenerating = false;
+            });
+            openDetail();
+            return;
+          }
+          if (!busy && engine.currentChat != key) {
+            await engine.selectChat(key);
+          } else {
+            engine.chats[key] = engine.chats[key] ?? {};
+          }
+          if (!context.mounted) return;
+          await showChatSettingsSheet(context, chatId: key);
+        },
       );
     }
 
@@ -947,6 +975,7 @@ class ChatsPageState extends State<ChatsPage> {
         onPressed: _isEngineBusy(engine)
             ? () {}
             : () {
+                PaiosNavigationHistory.instance.clearForward();
                 engine.startNewChat();
                 setState(() {
                   _isChatOpen = true;
@@ -1074,6 +1103,7 @@ class ChatsPageState extends State<ChatsPage> {
                               hasActiveChat &&
                               engine.currentChat == "0",
                           action: () {
+                            PaiosNavigationHistory.instance.clearForward();
                             setState(() {
                               _isChatOpen = true;
                               _showingNewsInSplit = false;
@@ -1214,6 +1244,7 @@ class ChatsPageState extends State<ChatsPage> {
                         : _isEngineBusy(engine)
                             ? () {}
                             : () {
+                                PaiosNavigationHistory.instance.clearForward();
                                 engine.startNewChat();
                                 setState(() {
                                   _isChatOpen = true;
@@ -1283,6 +1314,8 @@ class ChatsPageState extends State<ChatsPage> {
               masterCollapsed: _sidebarCollapsed,
               onDetailClosed: () {
                 if (!mounted) return;
+                final bool wasOpen = _isChatOpen || hasEngineChat;
+                final String closedChatId = engine.currentChat;
                 final bool busy = _isEngineBusy(engine);
                 setState(() {
                   _isChatOpen = false;
@@ -1295,8 +1328,19 @@ class ChatsPageState extends State<ChatsPage> {
                   engine.context.clear();
                   engine.contextSize = 0;
                 }
+                if (wasOpen &&
+                    closedChatId != "0" &&
+                    closedChatId != "testing" &&
+                    engine.chats.containsKey(closedChatId)) {
+                  PaiosNavigationHistory.instance.recordPopped(
+                    'chat_$closedChatId',
+                    () => _openChatById(closedChatId),
+                  );
+                }
               },
               masterBuilder: (context, isSplit, openDetail) {
+                _latestIsSplit = isSplit;
+                _latestOpenDetail = openDetail;
                 if (!isSplit) {
                   return _buildMasterPane(
                     context,
@@ -1334,6 +1378,7 @@ class ChatsPageState extends State<ChatsPage> {
                             activeSettingsKey != null &&
                             supportsNativeSettingsPages)
                         ? buildChatSettingsView(
+                            chatId: activeSettingsKey,
                             embedded: true,
                             onClose: () {
                               if (!mounted) return;
@@ -1353,6 +1398,7 @@ class ChatsPageState extends State<ChatsPage> {
                         : ChatPage(
                             embedded: isSplit,
                             onClose: () {
+                              final String closedChatId = engine.currentChat;
                               final bool busy = _isEngineBusy(engine);
                               setState(() {
                                 _isChatOpen = false;
@@ -1364,6 +1410,14 @@ class ChatsPageState extends State<ChatsPage> {
                                 engine.currentChat = "0";
                                 engine.context.clear();
                                 engine.contextSize = 0;
+                              }
+                              if (closedChatId != "0" &&
+                                  closedChatId != "testing" &&
+                                  engine.chats.containsKey(closedChatId)) {
+                                PaiosNavigationHistory.instance.recordPopped(
+                                  'chat_$closedChatId',
+                                  () => _openChatById(closedChatId),
+                                );
                               }
                               closeDetail();
                             },

@@ -1188,6 +1188,9 @@ class PaiosLocalAiServer {
     if (engine.isDemoMode) {
       return 'paios-demo-sim';
     }
+    if (engine.isRemoteApiBackend && engine.isRemoteApiReady) {
+      return engine.activeRemoteApiModelName;
+    }
     if (engine.isLlamaBackend &&
         engine.llamaService.isModelLoaded &&
         (engine.llamaService.loadedModelName ?? '').isNotEmpty) {
@@ -1388,7 +1391,8 @@ class PaiosLocalAiServer {
         'locale': engine.dict.locale,
         'activeModelName': activeVariantModelId,
         'isDemoMode': engine.isDemoMode,
-        'isBackgrounded': engine.isAppInBackground && !engine.isLlamaBackend,
+        'isBackgrounded': engine.isAppInBackground &&
+            !engine.backendState.capabilities.supportsBackgroundExecution,
         'downsampleImages': engine.downsampleImages,
         'enableThinking': engine.enableThinking,
         'thinkingAvailable': engine.isActiveBackendThinkingAvailable,
@@ -1430,6 +1434,9 @@ class PaiosLocalAiServer {
     final bool activeIsGguf = engine.isLlamaBackend &&
         engine.llamaService.isModelLoaded &&
         (engine.llamaService.loadedModelName ?? '').isNotEmpty;
+    final String activeOwnedBy = engine.isRemoteApiBackend
+        ? 'remote-api'
+        : (engine.isLlamaBackend ? 'llama.cpp' : 'google-aicore');
     final models = <Map<String, dynamic>>[
       <String, dynamic>{
         'id': 'paios-local',
@@ -1442,7 +1449,7 @@ class PaiosLocalAiServer {
           'id': activeVariantId,
           'object': 'model',
           'created': createdTs,
-          'owned_by': 'google-aicore',
+          'owned_by': activeOwnedBy,
         },
     ];
     for (final v in engine.modelVariants) {
@@ -2000,7 +2007,12 @@ class PaiosLocalAiServer {
         requestedModel.toLowerCase().startsWith('gemini-nano');
     final bool targetsGguf = matchedGguf != null ||
         (!explicitlyRequestsAiCore && engine.isLlamaBackend);
-    if (!targetsGguf && engine.isAppInBackground && !engine.isDemoMode) {
+    final bool targetsBackgroundCapable = targetsGguf ||
+        (!explicitlyRequestsAiCore &&
+            engine.backendState.capabilities.supportsBackgroundExecution);
+    if (!targetsBackgroundCapable &&
+        engine.isAppInBackground &&
+        !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
       notifyWakeWaiting(clientLabel: clientLabel);
       final resumed = await engine.waitForForeground(
@@ -2527,7 +2539,12 @@ class PaiosLocalAiServer {
     final String? forceBackend = targetsGguf
         ? 'llama_cpp'
         : (explicitlyRequestsAiCore ? 'aicore' : null);
-    if (!targetsGguf && engine.isAppInBackground && !engine.isDemoMode) {
+    final bool targetsBackgroundCapable = targetsGguf ||
+        (!explicitlyRequestsAiCore &&
+            engine.backendState.capabilities.supportsBackgroundExecution);
+    if (!targetsBackgroundCapable &&
+        engine.isAppInBackground &&
+        !engine.isDemoMode) {
       engine.onBackgroundInferenceBlocked?.call(clientLabel);
       notifyWakeWaiting(clientLabel: clientLabel);
       final resumed = await engine.waitForForeground(
@@ -3341,7 +3358,7 @@ class PaiosLocalAiServer {
             lowerModel.startsWith('gemini-nano');
 
         if (targetAiCore) {
-          if (engine.isLlamaBackend) {
+          if (engine.isLlamaBackend || engine.isRemoteApiBackend) {
             await engine.setInferenceBackend('aicore');
           }
           PaiosModelVariant? matchedVariant;

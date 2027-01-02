@@ -25,6 +25,7 @@ class LlamaModelSettingsPage extends StatefulWidget {
 class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
   ShizukuStatus _shizukuStatus = const ShizukuStatus.unavailable();
   bool _shizukuBusy = false;
+  double? _gpuLayerSliderDraft;
 
   bool get _isWindows {
     if (kIsWeb) return false;
@@ -814,6 +815,17 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                           ),
                                         ),
                                       ],
+                                      if ((info?.vramTotalBytes ?? 0) > 0) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          '${engine.dict.value("gguf_device_free_vram")}: ${engine.convertSize(info!.vramFreeBytes, false)} / ${engine.convertSize(info.vramTotalBytes, false)}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: textTheme.bodySmall?.copyWith(
+                                            color: colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -906,6 +918,95 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                                           ),
                                         ),
                                       ],
+                                      if (showThinkingBadge) ...[
+                                        const SizedBox(height: 6),
+                                        Container(
+                                          key: const ValueKey<String>(
+                                            'gguf_thinking_mode_badge',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color:
+                                                colorScheme.tertiaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.psychology_alt_rounded,
+                                                size: 14,
+                                                color: colorScheme
+                                                    .onTertiaryContainer,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Flexible(
+                                                child: Text(
+                                                  engine.dict.value(
+                                                    "badge_thinking_mode",
+                                                  ),
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: textTheme.labelSmall
+                                                      ?.copyWith(
+                                                    fontWeight: FontWeight.w600,
+                                                    color: colorScheme
+                                                        .onTertiaryContainer,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                      if (showVisionBadge) ...[
+                                        const SizedBox(height: 6),
+                                        Container(
+                                          key: const ValueKey<String>(
+                                            'gguf_vision_mode_badge',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: colorScheme.primaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.visibility_outlined,
+                                                size: 14,
+                                                color: colorScheme
+                                                    .onPrimaryContainer,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Flexible(
+                                                child: Text(
+                                                  'Vision',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: textTheme.labelSmall
+                                                      ?.copyWith(
+                                                    fontWeight: FontWeight.w600,
+                                                    color: colorScheme
+                                                        .onPrimaryContainer,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -913,89 +1014,12 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                             );
                           },
                         ),
-                        if (showThinkingBadge ||
-                            showVisionBadge ||
-                            isThermalWarm) ...[
+                        if (isThermalWarm) ...[
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
                             runSpacing: 6,
                             children: [
-                              if (showVisionBadge)
-                                Container(
-                                  key: const ValueKey<String>(
-                                    'gguf_vision_mode_badge',
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colorScheme.primaryContainer,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.visibility_outlined,
-                                        size: 14,
-                                        color: colorScheme.onPrimaryContainer,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Flexible(
-                                        child: Text(
-                                          'Vision',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: textTheme.labelSmall?.copyWith(
-                                            fontWeight: FontWeight.w600,
-                                            color:
-                                                colorScheme.onPrimaryContainer,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              if (showThinkingBadge)
-                                Container(
-                                  key: const ValueKey<String>(
-                                    'gguf_thinking_mode_badge',
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colorScheme.tertiaryContainer,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.psychology_alt_rounded,
-                                        size: 14,
-                                        color: colorScheme.onTertiaryContainer,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Flexible(
-                                        child: Text(
-                                          engine.dict
-                                              .value("badge_thinking_mode"),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: textTheme.labelSmall?.copyWith(
-                                            fontWeight: FontWeight.w600,
-                                            color:
-                                                colorScheme.onTertiaryContainer,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
                               if (isThermalWarm)
                                 Container(
                                   key: const ValueKey<String>(
@@ -1241,49 +1265,94 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
                       },
                       value: engine.llamaUseGpu,
                     ),
-                    if (engine.llamaUseGpu)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 12,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              engine.dict.value("gguf_gpu_layers_title"),
-                              style: textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
+                    Builder(
+                      builder: (BuildContext context) {
+                        final int gpuPct = (_gpuLayerSliderDraft ??
+                                engine.llamaGpuLayerPercent.toDouble())
+                            .round()
+                            .clamp(5, 100);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      engine.dict
+                                          .value("gguf_gpu_layers_title"),
+                                      style: textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: engine.llamaUseGpu
+                                          ? colorScheme.secondaryContainer
+                                          : colorScheme.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Text(
+                                      '$gpuPct%',
+                                      style: textTheme.labelSmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: engine.llamaUseGpu
+                                            ? colorScheme.onSecondaryContainer
+                                            : colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              engine.dict.value("gguf_gpu_layers_desc"),
-                              style: textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
+                              const SizedBox(height: 2),
+                              Text(
+                                engine.dict.value("gguf_gpu_layers_desc"),
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: const <int>[25, 50, 75, 100]
-                                  .map((int pct) {
-                                final bool selected =
-                                    engine.llamaGpuLayerPercent == pct;
-                                return ChoiceChip(
-                                  label: Text('$pct%'),
-                                  selected: selected,
-                                  onSelected: (_) {
+                              const SizedBox(height: 4),
+                              Slider(
+                                value: gpuPct.toDouble(),
+                                min: 5,
+                                max: 100,
+                                divisions: 19,
+                                label: '$gpuPct%',
+                                onChanged: (double value) {
+                                  final int snapped =
+                                      ((value / 5).round() * 5).clamp(5, 100);
+                                  if (_gpuLayerSliderDraft?.round() !=
+                                      snapped) {
                                     HapticFeedback.selectionClick();
-                                    engine.setLlamaGpuLayerPercent(pct);
-                                  },
-                                );
-                              }).toList(),
-                            ),
-                          ],
-                        ),
-                      ),
+                                  }
+                                  setState(() {
+                                    _gpuLayerSliderDraft = snapped.toDouble();
+                                  });
+                                },
+                                onChangeEnd: (double value) {
+                                  final int snapped =
+                                      ((value / 5).round() * 5).clamp(5, 100);
+                                  setState(() {
+                                    _gpuLayerSliderDraft = null;
+                                  });
+                                  engine.setLlamaGpuLayerPercent(snapped);
+                                },
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   ],
                   Padding(
                     padding: const EdgeInsets.symmetric(

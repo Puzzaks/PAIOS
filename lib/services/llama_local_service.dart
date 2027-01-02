@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../parts/gemini.dart';
+import 'dart_parallel_downloader.dart';
 import 'llama_ffi_bridge_stub.dart'
     if (dart.library.ffi) 'llama_ffi_bridge.dart';
 
@@ -46,6 +47,8 @@ class LlamaDeviceInfo {
   final int appNativePssBytes;
   final int ramThresholdBytes;
   final int swapFreeBytes;
+  final int vramFreeBytes;
+  final int vramTotalBytes;
 
   bool get g6NpuSupported => isTensorG6 && kernelsInstalled;
   bool get g4NpuSupported => isTensorG4 && g4KernelsInstalled;
@@ -87,6 +90,8 @@ class LlamaDeviceInfo {
     this.appNativePssBytes = 0,
     this.ramThresholdBytes = 0,
     this.swapFreeBytes = 0,
+    this.vramFreeBytes = 0,
+    this.vramTotalBytes = 0,
   });
 
   static String? _nonEmptyString(dynamic value) {
@@ -151,6 +156,8 @@ class LlamaDeviceInfo {
       appNativePssBytes: _asInt(map['appNativePssBytes']),
       ramThresholdBytes: _asInt(map['ramThresholdBytes']),
       swapFreeBytes: _asInt(map['swapFreeBytes']),
+      vramFreeBytes: _asInt(map['vramFreeBytes']),
+      vramTotalBytes: _asInt(map['vramTotalBytes']),
     );
   }
 }
@@ -760,7 +767,7 @@ class LlamaLocalService extends ChangeNotifier {
   int _prefillTotal = 0;
 
   http.Client? _activeHttpClient;
-  File? _activePartFile;
+  DartParallelDownloader? _activeDartDownloader;
   bool _downloadCancelled = false;
   bool _usingNativeDownloader = false;
   StreamSubscription<dynamic>? _nativeDownloadSub;
@@ -1504,14 +1511,20 @@ class LlamaLocalService extends ChangeNotifier {
     '</think>',
     '<thought>',
     '</thought>',
+    '<reasoning>',
+    '</reasoning>',
     '<|channel>thought',
     '<channel|>',
+    '<|begin_of_thought|>',
+    '<|end_of_thought|>',
+    '<|thought|>',
+    '<|/thought|>',
   ];
 
-  static const int _maxThinkTagLiteralLen = 17; // '<|channel>thought'.length
+  static const int _maxThinkTagLiteralLen = 20; // '<|begin_of_thought|>'.length
 
   static final RegExp _thinkTagRegex = RegExp(
-    r'<(?:(/)?(?:think|thought)>|\|channel>thought[ \t]*\r?\n?|(channel\|)>)',
+    r'<(?:(/)?(?:think|thought|reasoning)>|\|channel>thought[ \t]*\r?\n?|\|begin_of_thought\|>|\|thought\|>|(channel\||\|end_of_thought\||\|/thought\|)>)',
     caseSensitive: false,
   );
 
@@ -1632,11 +1645,10 @@ class LlamaLocalService extends ChangeNotifier {
   static String _stripResidualThinkTags(String raw) {
     final stripped = raw
         .replaceAll(
-          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
-          '',
-        )
-        .replaceAll(
-          RegExp(r'<thought>[\s\S]*?</thought>', caseSensitive: false),
+          RegExp(
+            r'<(think|thought|reasoning)>[\s\S]*?</\1>',
+            caseSensitive: false,
+          ),
           '',
         )
         .replaceAll(
@@ -1644,11 +1656,21 @@ class LlamaLocalService extends ChangeNotifier {
           '',
         )
         .replaceAll(
-          RegExp(r'<think>[\s\S]*$', caseSensitive: false),
+          RegExp(
+            r'<\|begin_of_thought\|>[\s\S]*?<\|end_of_thought\|>',
+            caseSensitive: false,
+          ),
           '',
         )
         .replaceAll(
-          RegExp(r'<thought>[\s\S]*$', caseSensitive: false),
+          RegExp(
+            r'<\|thought\|>[\s\S]*?<\|/thought\|>',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'<(?:think|thought|reasoning)>[\s\S]*$', caseSensitive: false),
           '',
         )
         .replaceAll(
@@ -1656,8 +1678,17 @@ class LlamaLocalService extends ChangeNotifier {
           '',
         )
         .replaceAll(
-          RegExp(r'^[\s\S]*?(?:</(?:think|thought)>|<channel\|>)',
-              caseSensitive: false),
+          RegExp(
+            r'<\|(?:begin_of_thought|thought)\|>[\s\S]*$',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'^[\s\S]*?(?:</(?:think|thought|reasoning)>|<channel\|>|<\|end_of_thought\|>|<\|/thought\|>)',
+            caseSensitive: false,
+          ),
           '',
         );
     return sanitizeModelOutput(stripped).trim();
@@ -1938,10 +1969,20 @@ class LlamaLocalService extends ChangeNotifier {
     String formattedPrompt = await formatChat(messages);
     if (supportsThinking) {
       final trimmedRight = formattedPrompt.trimRight();
-      if (trimmedRight.endsWith('<think>')) {
-        formattedPrompt = '$formattedPrompt</think>\n';
-      } else if (trimmedRight.endsWith('<|channel>thought')) {
+      final isGemma4Model = RegExp(
+        r'gemma[-_ ]?4',
+        caseSensitive: false,
+      ).hasMatch(
+        '${loadedModelPath ?? ''} ${_deviceInfo?.loadedModelDesc ?? ''}',
+      );
+      if (trimmedRight.endsWith('<|channel>thought')) {
         formattedPrompt = '$formattedPrompt<channel|>\n';
+      } else if (trimmedRight.endsWith('<think>')) {
+        formattedPrompt = '$formattedPrompt</think>\n';
+      } else if (isGemma4Model) {
+        formattedPrompt = '$formattedPrompt<|channel>thought\n<channel|>\n';
+      } else if (trimmedRight.endsWith('Assistant:')) {
+        formattedPrompt = '$formattedPrompt <think>\n</think>\n';
       } else {
         formattedPrompt = '$formattedPrompt<think>\n</think>\n';
       }
@@ -2382,9 +2423,7 @@ class LlamaLocalService extends ChangeNotifier {
       'GGUF: Downloading $name${approxMb > 0 ? ' (~$approxMb MB)' : ''}',
     );
 
-    http.Client? client;
-    File? partFile;
-    IOSink? sink;
+    DartParallelDownloader? downloader;
     try {
       if (_isAndroidPlatform) {
         final nativeResult = await _tryNativeParallelDownload(
@@ -2400,81 +2439,50 @@ class LlamaLocalService extends ChangeNotifier {
         }
       }
 
-      client = http.Client();
-      _activeHttpClient = client;
-
       final dir = Directory(modelsDir);
       if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
       final finalPath = '${dir.path}${Platform.pathSeparator}$safeFilename';
-      partFile = File('$finalPath.part');
-      _activePartFile = partFile;
+      final partFile = File('$finalPath.part');
+      final metaFile = File('$finalPath.part.meta');
 
-      if (await partFile.exists()) {
-        await partFile.delete();
-      }
-      final request = http.Request('GET', Uri.parse(url));
-      final trimmedToken = hfToken?.trim();
-      if (trimmedToken != null && trimmedToken.isNotEmpty) {
-        request.headers['Authorization'] = 'Bearer $trimmedToken';
-      }
-      final streamedResponse = await client.send(request);
-      if (streamedResponse.statusCode != 200) {
-        _lastError = 'Download failed (HTTP ${streamedResponse.statusCode}).';
-        _log('error', 'GGUF: Download failed ($name): $_lastError');
-        return null;
+      downloader = DartParallelDownloader(
+        connections: 8,
+        minParallelBytes: 16 * 1024 * 1024,
+      );
+      _activeDartDownloader = downloader;
+      if (_downloadCancelled || _disposed) {
+        downloader.cancel(deletePartial: false);
       }
 
-      final int totalBytes =
-          (streamedResponse.contentLength != null &&
-                  streamedResponse.contentLength! > 0)
-              ? streamedResponse.contentLength!
-              : expectedBytes;
-      _downloadTotalBytes = totalBytes > 0 ? totalBytes : 0;
-      final int totalMb = totalBytes > 0
-          ? (totalBytes / (1024 * 1024)).round().clamp(1, 1 << 30)
-          : 0;
-
-      sink = partFile.openWrite();
-      int receivedBytes = 0;
-      int lastSpeedBytes = 0;
-      final speedWatch = Stopwatch()..start();
-
-      await for (final chunk in streamedResponse.stream) {
-        if (_downloadCancelled || _disposed) {
-          break;
-        }
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        final elapsedMs = speedWatch.elapsedMilliseconds;
-        if (elapsedMs >= 250 ||
-            (totalBytes > 0 && receivedBytes >= totalBytes)) {
-          if (elapsedMs > 0) {
-            final deltaBytes = receivedBytes - lastSpeedBytes;
-            final double instantBps = (deltaBytes * 1000.0) / elapsedMs;
-            _updateEmaSpeed(instantBps);
-            lastSpeedBytes = receivedBytes;
-            speedWatch.reset();
-          }
+      final result = await downloader.download(
+        url: url,
+        finalPath: finalPath,
+        hfToken: hfToken,
+        expectedBytes: expectedBytes,
+        renameOnComplete: false,
+        onProgress: (receivedBytes, totalBytes, instantBps) {
+          if (_downloadCancelled || _disposed) return;
           _downloadReceivedBytes = receivedBytes;
-          _downloadProgress =
-              totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
-          final recMb = (receivedBytes / (1024 * 1024)).round();
+          if (totalBytes > 0) {
+            _downloadTotalBytes = totalBytes;
+          }
+          _updateEmaSpeed(instantBps);
+          _downloadProgress = _downloadTotalBytes > 0
+              ? (_downloadReceivedBytes / _downloadTotalBytes).clamp(0.0, 1.0)
+              : 0.0;
+          final recMb = (_downloadReceivedBytes / (1024 * 1024)).round();
+          final totalMb = _downloadTotalBytes > 0
+              ? (_downloadTotalBytes / (1024 * 1024)).round().clamp(1, 1 << 30)
+              : 0;
           _downloadStatusText =
               totalMb > 0 ? '$recMb / $totalMb MB' : '$recMb MB';
           _notifyDownloadProgress();
-        }
-      }
-
-      await sink.flush();
-      await sink.close();
-      sink = null;
+        },
+      );
 
       if (_downloadCancelled || _disposed) {
-        if (await partFile.exists()) {
-          await partFile.delete();
-        }
         _log('warning', 'GGUF: Download cancelled ($name)');
         return null;
       }
@@ -2483,6 +2491,9 @@ class LlamaLocalService extends ChangeNotifier {
       if (!validMagic) {
         if (await partFile.exists()) {
           await partFile.delete();
+        }
+        if (await metaFile.exists()) {
+          await metaFile.delete();
         }
         _lastError = 'Downloaded file is not a valid GGUF model.';
         _log('error', 'GGUF: Download failed ($name): $_lastError');
@@ -2494,31 +2505,38 @@ class LlamaLocalService extends ChangeNotifier {
         await targetFile.delete();
       }
       await partFile.rename(finalPath);
-      _activePartFile = null;
+      if (await metaFile.exists()) {
+        try {
+          await metaFile.delete();
+        } catch (_) {
+          // Best-effort cleanup of stale sidecar metadata.
+        }
+      }
+
+      final int finalReceived = result.receivedBytes;
+      final int finalTotal =
+          result.totalBytes > 0 ? result.totalBytes : finalReceived;
+      final int totalMb = finalTotal > 0
+          ? (finalTotal / (1024 * 1024)).round().clamp(1, 1 << 30)
+          : 0;
 
       _downloadProgress = 1.0;
-      _downloadReceivedBytes = receivedBytes;
-      _downloadTotalBytes = totalBytes > 0 ? totalBytes : receivedBytes;
+      _downloadReceivedBytes = finalReceived;
+      _downloadTotalBytes = finalTotal;
       _resetDownloadSpeedState();
-      final finalMb = (receivedBytes / (1024 * 1024)).round();
+      final finalMb = (finalReceived / (1024 * 1024)).round();
       _downloadStatusText =
           totalMb > 0 ? '$finalMb / $totalMb MB' : '$finalMb MB';
-      _log('info', 'GGUF: Downloaded $name ($finalMb MB)');
+      _log(
+        'info',
+        'GGUF: Downloaded $name ($finalMb MB${result.usedParallel ? ', 8x parallel' : ''})',
+      );
       await refreshStatus();
       return finalPath;
+    } on DownloadCancelledException {
+      _log('warning', 'GGUF: Download cancelled ($name)');
+      return null;
     } catch (e) {
-      try {
-        await sink?.close();
-      } catch (_) {
-        // Best-effort cleanup of download sink.
-      }
-      try {
-        if (partFile != null && await partFile.exists()) {
-          await partFile.delete();
-        }
-      } catch (_) {
-        // Best-effort cleanup of partial download file.
-      }
       if (_downloadCancelled) {
         _log('warning', 'GGUF: Download cancelled ($name)');
       } else {
@@ -2527,16 +2545,8 @@ class LlamaLocalService extends ChangeNotifier {
       }
       return null;
     } finally {
-      try {
-        client?.close();
-      } catch (_) {
-        // Best-effort cleanup of HTTP client.
-      }
-      if (client != null && identical(_activeHttpClient, client)) {
-        _activeHttpClient = null;
-      }
-      if (partFile != null && identical(_activePartFile, partFile)) {
-        _activePartFile = null;
+      if (downloader != null && identical(_activeDartDownloader, downloader)) {
+        _activeDartDownloader = null;
       }
       if (_downloadSessionSeq == sessionId) {
         _isDownloading = false;
@@ -2721,7 +2731,7 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
-  void cancelDownload() {
+  void cancelDownload({bool deletePartial = false}) {
     _downloadCancelled = true;
     if (_usingNativeDownloader) {
       _usingNativeDownloader = false;
@@ -2741,25 +2751,16 @@ class LlamaLocalService extends ChangeNotifier {
         completer.complete(null);
       }
     }
+    final downloader = _activeDartDownloader;
+    _activeDartDownloader = null;
+    downloader?.cancel(deletePartial: deletePartial);
+
     final client = _activeHttpClient;
     _activeHttpClient = null;
     try {
       client?.close();
     } catch (_) {
       // Best-effort cleanup of HTTP client on cancel.
-    }
-    final part = _activePartFile;
-    _activePartFile = null;
-    if (part != null) {
-      unawaited(() async {
-        try {
-          if (await part.exists()) {
-            await part.delete();
-          }
-        } catch (_) {
-          // Best-effort cleanup of partial download file on cancel.
-        }
-      }());
     }
     _isDownloading = false;
     _activeDownloadId = null;

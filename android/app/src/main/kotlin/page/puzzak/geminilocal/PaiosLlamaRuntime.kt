@@ -48,6 +48,21 @@ object PaiosLlamaRuntime {
         RegexOption.IGNORE_CASE
     )
 
+    private val NON_THINKING_MODEL_REGEX = Regex(
+        "qwen3.*instruct[-_ ]?25",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val EXPLICIT_THINKING_REGEX = Regex(
+        "(thinking|reasoning)",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isNonThinkingVariant(text: String): Boolean {
+        return NON_THINKING_MODEL_REGEX.containsMatchIn(text) &&
+            !EXPLICIT_THINKING_REGEX.containsMatchIn(text)
+    }
+
     private val SPLIT_SHARD_REGEX = Regex(
         """^(.+)-\d{5}-of-\d{5}\.gguf$""",
         RegexOption.IGNORE_CASE
@@ -110,6 +125,12 @@ object PaiosLlamaRuntime {
 
     @Volatile
     var vulkanAvailable: Boolean = false
+
+    @Volatile
+    var vramFreeBytes: Long = 0L
+
+    @Volatile
+    var vramTotalBytes: Long = 0L
 
     @Volatile
     var backends: String = ""
@@ -436,6 +457,15 @@ object PaiosLlamaRuntime {
         }
     }
 
+    private fun updateVramFromJson(json: JSONObject) {
+        val total = json.optLong("vramTotalBytes", 0L)
+        val free = json.optLong("vramFreeBytes", 0L)
+        if (total > 0L) {
+            vramTotalBytes = total
+            vramFreeBytes = free.coerceAtLeast(0L)
+        }
+    }
+
     // ── Native Lifecycle Helpers (call on nativeExecutor) ─────────────────────
 
     fun initBackendSync(context: Context, enableG6Npu: Boolean): JSONObject =
@@ -466,6 +496,7 @@ object PaiosLlamaRuntime {
                 vulkanAvailable = json.optBoolean("vulkan_available", false)
             }
             backends = json.optString("backends", backends)
+            updateVramFromJson(json)
         }
         return json
     }
@@ -527,6 +558,7 @@ object PaiosLlamaRuntime {
                         vulkanAvailable = initJson.optBoolean("vulkan_available", false)
                     }
                     backends = initJson.optString("backends", backends)
+                    updateVramFromJson(initJson)
                 }
             }
 
@@ -571,6 +603,7 @@ object PaiosLlamaRuntime {
                     vulkanAvailable = json.optBoolean("vulkan_available", false)
                 }
                 backends = json.optString("backends", backends)
+                updateVramFromJson(json)
             } else {
                 clearLoadedState()
             }
@@ -852,6 +885,13 @@ object PaiosLlamaRuntime {
     // ── GGUF Thinking-Model Detection ─────────────────────────────────────────
 
     fun detectGgufSupportsThinking(modelPath: String, modelDesc: String?): Boolean {
+        val fileName = File(modelPath).name
+        if (isNonThinkingVariant(fileName) ||
+            (!modelDesc.isNullOrBlank() && isNonThinkingVariant(modelDesc))
+        ) {
+            return false
+        }
+
         val fromMetadata = runCatching {
             val file = File(modelPath)
             if (!file.exists() || !file.isFile || file.length() < 24L) {
@@ -936,7 +976,6 @@ object PaiosLlamaRuntime {
 
         if (fromMetadata) return true
 
-        val fileName = File(modelPath).name
         if (THINKING_MODEL_REGEX.containsMatchIn(fileName)) return true
         if (!modelDesc.isNullOrBlank() && THINKING_MODEL_REGEX.containsMatchIn(modelDesc)) return true
         return false

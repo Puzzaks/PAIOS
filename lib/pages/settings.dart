@@ -29,12 +29,15 @@ import 'package:geminilocal/pages/settings/model.dart';
 import 'package:geminilocal/pages/settings/doc_explorer.dart';
 import 'package:geminilocal/pages/settings/extensions.dart';
 import 'package:geminilocal/pages/settings/storage.dart';
+import 'package:geminilocal/pages/settings/keyboard_shortcuts.dart';
+import 'package:geminilocal/services/keyboard_shortcuts_service.dart';
 
 enum SettingsSection {
   model,
   prompts,
   extensions,
   localServer,
+  shortcuts,
   storage,
   logs,
   resources,
@@ -275,6 +278,11 @@ class SettingsPageState extends State<SettingsPage> {
         return ExtensionsSettingsPage(embedded: embedded, onBack: onBack);
       case SettingsSection.localServer:
         return LocalServerSettingsPage(embedded: embedded, onBack: onBack);
+      case SettingsSection.shortcuts:
+        return KeyboardShortcutsSettingsPage(
+          embedded: embedded,
+          onBack: onBack,
+        );
       case SettingsSection.storage:
         return StorageSettings(embedded: embedded, onBack: onBack);
       case SettingsSection.logs:
@@ -302,6 +310,7 @@ class SettingsPageState extends State<SettingsPage> {
         _selectedSection ?? SettingsSection.model;
 
     void selectSection(SettingsSection section) {
+      PaiosNavigationHistory.instance.clearForward();
       setState(() {
         _selectedSection = section;
         _resetDetailNavigator();
@@ -544,6 +553,17 @@ class SettingsPageState extends State<SettingsPage> {
                           ],
                         ),
                       ),
+                    CardContents.tapIcon(
+                      title: engine.dict.value("settings_keyboard_shortcuts"),
+                      subtitle:
+                          engine.dict.value("settings_keyboard_shortcuts_desc"),
+                      icon: Icons.keyboard_rounded,
+                      colorBG: scheme.primaryContainer,
+                      color: scheme.onPrimaryContainer,
+                      selected: isSplit &&
+                          activeSplitSection == SettingsSection.shortcuts,
+                      action: () => selectSection(SettingsSection.shortcuts),
+                    ),
                     if (_isAndroid)
                       CardContents.tapIcon(
                         title: engine.dict.value("storage_settings_title"),
@@ -782,6 +802,27 @@ class SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  void _recordClosedDetailSection(SettingsSection section) {
+    final NavigatorState? rootNav = Navigator.maybeOf(context);
+    PaiosNavigationHistory.instance.recordPopped(
+      'settings:${section.name}',
+      () {
+        if (mounted) {
+          setState(() {
+            _selectedSection = section;
+            _resetDetailNavigator();
+          });
+        } else if (rootNav != null && rootNav.mounted) {
+          rootNav.push(
+            MaterialPageRoute<void>(
+              builder: (_) => SettingsPage(initialSection: section),
+            ),
+          );
+        }
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<AIEngine>(
@@ -796,6 +837,27 @@ class SettingsPageState extends State<SettingsPage> {
           onPopInvokedWithResult: (bool didPop, Object? result) {
             if (!didPop && (_detailNavKey.currentState?.canPop() ?? false)) {
               _detailNavKey.currentState?.maybePop();
+              return;
+            }
+            if (didPop) {
+              final SettingsSection? lastSection = _selectedSection;
+              final NavigatorState? rootNav = Navigator.maybeOf(context);
+              if (rootNav != null) {
+                PaiosNavigationHistory.instance.recordPopped(
+                  lastSection != null
+                      ? 'settings:${lastSection.name}'
+                      : 'settings',
+                  () {
+                    if (!rootNav.mounted) return;
+                    rootNav.push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            SettingsPage(initialSection: lastSection),
+                      ),
+                    );
+                  },
+                );
+              }
             }
           },
           child: Material(
@@ -805,6 +867,10 @@ class SettingsPageState extends State<SettingsPage> {
               detailKey: effectiveSection,
               onDetailClosed: () {
                 if (mounted) {
+                  final SettingsSection? previousSection = _selectedSection;
+                  if (previousSection != null) {
+                    _recordClosedDetailSection(previousSection);
+                  }
                   setState(() {
                     _selectedSection = null;
                     _resetDetailNavigator();
@@ -829,6 +895,10 @@ class SettingsPageState extends State<SettingsPage> {
                     effectiveSection,
                     embedded: false,
                     onBack: () {
+                      final SettingsSection? previousSection = _selectedSection;
+                      if (previousSection != null) {
+                        _recordClosedDetailSection(previousSection);
+                      }
                       setState(() {
                         _selectedSection = null;
                         _resetDetailNavigator();

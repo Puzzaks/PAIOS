@@ -12,9 +12,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -344,6 +347,110 @@ int read_gguf_block_count(const std::string & path) {
     return blocks;
 }
 
+bool query_vulkan_vram(size_t & freeBytes, size_t & totalBytes) {
+    freeBytes = 0;
+    totalBytes = 0;
+    try {
+        const bool vulkanAvail = has_vulkan_backend();
+        const size_t nDev = ggml_backend_dev_count();
+
+        auto tryDevice = [&](ggml_backend_dev_t dev) {
+            if (!dev) return;
+            size_t f = 0;
+            size_t t = 0;
+            ggml_backend_dev_memory(dev, &f, &t);
+            if (t > totalBytes) {
+                freeBytes = f;
+                totalBytes = t;
+            }
+        };
+
+        for (size_t i = 0; i < nDev; ++i) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (!dev) continue;
+            const char * devName = ggml_backend_dev_name(dev);
+            const char * devDesc = ggml_backend_dev_description(dev);
+            if (contains_icase(devName, "vulkan") || contains_icase(devDesc, "vulkan")) {
+                tryDevice(dev);
+            }
+        }
+
+        if (totalBytes == 0 && vulkanAvail) {
+            for (size_t i = 0; i < nDev; ++i) {
+                ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+                if (!dev) continue;
+                const enum ggml_backend_dev_type devType = ggml_backend_dev_type(dev);
+                if (devType == GGML_BACKEND_DEVICE_TYPE_GPU ||
+                    devType == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                    tryDevice(dev);
+                }
+            }
+        }
+    } catch (...) {
+        freeBytes = 0;
+        totalBytes = 0;
+        return false;
+    }
+    return totalBytes > 0;
+}
+
+uint64_t compute_gguf_total_bytes(const std::string & modelPath) {
+    if (modelPath.empty()) return 0ULL;
+
+    auto fileSizeOrZero = [](const std::string & p) -> uint64_t {
+        std::error_code ec;
+        const uintmax_t sz = std::filesystem::file_size(std::filesystem::u8path(p), ec);
+        return (!ec && sz != static_cast<uintmax_t>(-1)) ? static_cast<uint64_t>(sz) : 0ULL;
+    };
+
+    // Detect split GGUF shard pattern: <prefix>-00001-of-0000N.gguf
+    constexpr size_t kExtLen = 5; // ".gguf"
+    if (modelPath.size() > kExtLen + 6) {
+        const size_t dotPos = modelPath.size() - kExtLen;
+        const char * ext = modelPath.c_str() + dotPos;
+        if (contains_icase(ext, ".gguf")) {
+            const size_t ofPos = modelPath.rfind("-of-", dotPos);
+            if (ofPos != std::string::npos && ofPos > 1 && ofPos + 4 < dotPos) {
+                const size_t totalDigits = dotPos - (ofPos + 4);
+                bool totalAllDigits = (totalDigits >= 1 && totalDigits <= 9);
+                for (size_t i = ofPos + 4; totalAllDigits && i < dotPos; ++i) {
+                    if (!std::isdigit(static_cast<unsigned char>(modelPath[i]))) {
+                        totalAllDigits = false;
+                    }
+                }
+                const size_t dashPos = modelPath.rfind('-', ofPos - 1);
+                if (totalAllDigits && dashPos != std::string::npos && dashPos + 1 < ofPos) {
+                    const size_t idxDigits = ofPos - (dashPos + 1);
+                    bool idxAllDigits = (idxDigits >= 1 && idxDigits <= 9);
+                    for (size_t i = dashPos + 1; idxAllDigits && i < ofPos; ++i) {
+                        if (!std::isdigit(static_cast<unsigned char>(modelPath[i]))) {
+                            idxAllDigits = false;
+                        }
+                    }
+                    if (idxAllDigits) {
+                        const int totalShards = std::atoi(modelPath.substr(ofPos + 4, totalDigits).c_str());
+                        if (totalShards >= 2 && totalShards <= 256) {
+                            const std::string prefix = modelPath.substr(0, dashPos + 1);
+                            const std::string suffix = modelPath.substr(ofPos);
+                            uint64_t sumBytes = 0ULL;
+                            for (int shard = 1; shard <= totalShards; ++shard) {
+                                char numBuf[16];
+                                std::snprintf(numBuf, sizeof(numBuf), "%0*d", static_cast<int>(idxDigits), shard);
+                                sumBytes += fileSizeOrZero(prefix + numBuf + suffix);
+                            }
+                            if (sumBytes > 0ULL) {
+                                return sumBytes;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return fileSizeOrZero(modelPath);
+}
+
 } // namespace
 
 extern "C" {
@@ -416,10 +523,16 @@ PAIOS_API const char * paios_init_backend(
     g_npu_active = (g_npu_requested_mode == 1 && g6npuAvailable) ||
                    (g_npu_requested_mode == 2 && g4npuAvailable);
     const bool vulkanAvailable = has_vulkan_backend();
+    size_t vramFreeBytes = 0;
+    size_t vramTotalBytes = 0;
+    if (vulkanAvailable) {
+        query_vulkan_vram(vramFreeBytes, vramTotalBytes);
+    }
     const std::string backends = list_backends();
-    LOGI("Backend initialized: npu_mode=%d npu_requested=%d npu_active=%d g4npu_available=%d vulkan_available=%d backends=%s",
+    LOGI("Backend initialized: npu_mode=%d npu_requested=%d npu_active=%d g4npu_available=%d vulkan_available=%d vram_free=%zu vram_total=%zu backends=%s",
          g_npu_requested_mode, g_npu_requested ? 1 : 0, g_npu_active ? 1 : 0,
-         g4npuAvailable ? 1 : 0, vulkanAvailable ? 1 : 0, backends.c_str());
+         g4npuAvailable ? 1 : 0, vulkanAvailable ? 1 : 0,
+         vramFreeBytes, vramTotalBytes, backends.c_str());
 
     std::ostringstream oss;
     oss << "{\"ok\":true"
@@ -428,6 +541,8 @@ PAIOS_API const char * paios_init_backend(
         << ",\"g4npu_available\":" << (g4npuAvailable ? "true" : "false")
         << ",\"gpu_active\":" << (g_gpu_active ? "true" : "false")
         << ",\"vulkan_available\":" << (vulkanAvailable ? "true" : "false")
+        << ",\"vramFreeBytes\":" << vramFreeBytes
+        << ",\"vramTotalBytes\":" << vramTotalBytes
         << ",\"backends\":\"" << json_escape(backends) << "\"}";
     return paios_dup_string(oss.str());
 }
@@ -481,16 +596,65 @@ PAIOS_API const char * paios_load_model(
     }
     const bool npuActive = (npuMode != 0);
     const bool gpuMode = !npuActive && (use_gpu != 0) && vulkanAvailable;
+    bool mmprojOnGpu = false;
+    size_t freeVram = 0;
+    size_t totalVram = 0;
     if (npuActive) {
         mparams.n_gpu_layers = 999;
     } else if (gpuMode) {
-        if (gpu_layer_percent >= 100) {
-            mparams.n_gpu_layers = 999;
-        } else if (gpu_layer_percent <= 0) {
+        if (gpu_layer_percent <= 0) {
             mparams.n_gpu_layers = 0;
+            mmprojOnGpu = false;
         } else {
+            query_vulkan_vram(freeVram, totalVram);
+            const uint64_t modelBytes = compute_gguf_total_bytes(modelPath);
+            const uint64_t mmprojBytes = mmprojPath.empty() ? 0ULL : compute_gguf_total_bytes(mmprojPath);
             const int totalLayers = read_gguf_block_count(modelPath);
-            mparams.n_gpu_layers = std::max(1, (totalLayers * static_cast<int>(gpu_layer_percent)) / 100);
+            if (totalVram > 0 && freeVram > 0 && modelBytes > 0ULL && totalLayers > 0) {
+                const uint64_t freeVramU64 = static_cast<uint64_t>(freeVram);
+                const uint64_t totalVramU64 = static_cast<uint64_t>(totalVram);
+                const uint64_t reserve = std::clamp<uint64_t>(
+                    totalVramU64 / 10ULL,
+                    512ULL * 1024ULL * 1024ULL,
+                    1536ULL * 1024ULL * 1024ULL
+                );
+                const uint64_t usableVram = freeVramU64 > reserve ? (freeVramU64 - reserve) : 0ULL;
+                const uint64_t budgetBytes =
+                    (usableVram * static_cast<uint64_t>(std::clamp<int32_t>(gpu_layer_percent, 0, 100))) / 100ULL;
+                mmprojOnGpu = !mmprojPath.empty() && mmprojBytes > 0ULL &&
+                              budgetBytes > (mmprojBytes + 512ULL * 1024ULL * 1024ULL);
+                const uint64_t kvOverhead = std::max<uint64_t>(
+                    256ULL * 1024ULL * 1024ULL,
+                    budgetBytes / 7ULL
+                );
+                const uint64_t reservedForExtras = kvOverhead + (mmprojOnGpu ? mmprojBytes : 0ULL);
+                const uint64_t layerBudget = budgetBytes > reservedForExtras ? (budgetBytes - reservedForExtras) : 0ULL;
+                const uint64_t bytesPerLayer = std::max<uint64_t>(
+                    1ULL,
+                    modelBytes / static_cast<uint64_t>(totalLayers + 2)
+                );
+                const int targetLayers = static_cast<int>(layerBudget / bytesPerLayer);
+                if (targetLayers >= totalLayers) {
+                    mparams.n_gpu_layers = 999;
+                } else {
+                    mparams.n_gpu_layers = std::max(0, targetLayers);
+                }
+                LOGI("Vulkan VRAM budget: freeVram=%zu totalVram=%zu pct=%d%% budgetBytes=%llu modelBytes=%llu mmprojOnGpu=%d layers=%d/%d",
+                     freeVram, totalVram, static_cast<int>(gpu_layer_percent),
+                     static_cast<unsigned long long>(budgetBytes),
+                     static_cast<unsigned long long>(modelBytes),
+                     mmprojOnGpu ? 1 : 0, mparams.n_gpu_layers, totalLayers);
+            } else {
+                if (gpu_layer_percent >= 100) {
+                    mparams.n_gpu_layers = 999;
+                } else {
+                    mparams.n_gpu_layers = std::max(1, (totalLayers * static_cast<int>(gpu_layer_percent)) / 100);
+                }
+                mmprojOnGpu = gpuMode && gpu_layer_percent >= 80;
+                LOGI("Vulkan VRAM unreported; fallback layer-percent: pct=%d%% layers=%d/%d mmprojOnGpu=%d",
+                     static_cast<int>(gpu_layer_percent), mparams.n_gpu_layers, totalLayers,
+                     mmprojOnGpu ? 1 : 0);
+            }
         }
     } else {
         mparams.n_gpu_layers = 0;
@@ -509,107 +673,153 @@ PAIOS_API const char * paios_load_model(
          static_cast<int>(kv_cache_type), mparams.n_gpu_layers, selectedDevStr.c_str(),
          mmprojPath.empty() ? "<none>" : mmprojPath.c_str());
 
-    g_model = llama_model_load_from_file(modelPath.c_str(), mparams);
-    if (!g_model) {
-        const std::string err = get_last_llama_error();
-        LOGE("Failed to load GGUF model: %s (%s)", modelPath.c_str(), err.c_str());
-        std::string msg = "Failed to load GGUF model";
-        if (!err.empty()) {
-            msg += ": " + err;
-        }
-        std::ostringstream errOss;
-        errOss << "{\"ok\":false,\"error\":\"" << json_escape(msg) << "\"}";
-        return paios_dup_string(errOss.str());
-    }
-
-    const int hwCores = std::max(2, static_cast<int>(std::thread::hardware_concurrency()));
-    const int autoThreads = npuActive ? 1 : std::clamp(hwCores / 2, 2, 6);
-    const bool isRecurrent = llama_model_is_recurrent(g_model);
-    const uint32_t nCtxTrain = static_cast<uint32_t>(std::max<int32_t>(0, llama_model_n_ctx_train(g_model)));
-    uint32_t requestedCtx = n_ctx > 0 ? static_cast<uint32_t>(n_ctx) : 4096u;
-    if (isRecurrent) {
-        constexpr uint32_t kMaxRecurrentCtx = 65536u;
-        if (requestedCtx > kMaxRecurrentCtx) {
-            LOGW("Requested recurrent n_ctx=%u exceeds safety cap %u; clamping", requestedCtx, kMaxRecurrentCtx);
-            requestedCtx = kMaxRecurrentCtx;
-        }
-    } else if (nCtxTrain > 0 && requestedCtx > nCtxTrain) {
-        LOGW("Requested n_ctx=%u exceeds model n_ctx_train=%u; clamping to %u", requestedCtx, nCtxTrain, nCtxTrain);
-        requestedCtx = nCtxTrain;
-    }
-
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = requestedCtx;
-    cparams.n_batch = gpuMode ? 128 : 512;
-    cparams.n_ubatch = gpuMode ? 128 : 512;
-    if (!mmprojPath.empty()) {
-        cparams.n_batch = std::max<uint32_t>(cparams.n_batch, 512);
-        cparams.n_ubatch = std::max<uint32_t>(cparams.n_ubatch, 512);
-    }
-    cparams.n_seq_max = 2;
-    cparams.kv_unified = !isRecurrent;
-    cparams.n_threads = n_threads > 0 ? std::min(static_cast<int>(n_threads), hwCores) : autoThreads;
-    cparams.n_threads_batch = n_threads_batch > 0 ? std::min(static_cast<int>(n_threads_batch), hwCores) : cparams.n_threads;
-    cparams.flash_attn_type = npuActive ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
-    LOGI("Context params: n_ctx=%u (train=%u, recurrent=%d), n_batch=%u, n_ubatch=%u, n_seq_max=%u, kv_unified=%d, threads=%d/%d (hwCores=%d)",
-         cparams.n_ctx, nCtxTrain, isRecurrent ? 1 : 0, cparams.n_batch, cparams.n_ubatch, cparams.n_seq_max,
-         cparams.kv_unified ? 1 : 0, cparams.n_threads, cparams.n_threads_batch, hwCores);
-    if (kv_cache_type == 1) {
-        cparams.type_k = GGML_TYPE_Q8_0;
-        cparams.type_v = GGML_TYPE_Q8_0;
-    } else if (kv_cache_type == 2) {
-        cparams.type_k = GGML_TYPE_Q4_0;
-        cparams.type_v = GGML_TYPE_Q4_0;
-    } else {
-        cparams.type_k = GGML_TYPE_F16;
-        cparams.type_v = GGML_TYPE_F16;
-    }
-
-    g_ctx = llama_init_from_model(g_model, cparams);
-    if (!g_ctx) {
-        const std::string firstErr = get_last_llama_error();
-        if (cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED || cparams.type_k != GGML_TYPE_F16) {
-            LOGW("llama_init_from_model failed (%s); retrying with flash_attn=DISABLED, kv=F16",
-                 firstErr.c_str());
-            clear_last_llama_error();
-            cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
-            cparams.type_k = GGML_TYPE_F16;
-            cparams.type_v = GGML_TYPE_F16;
-            g_ctx = llama_init_from_model(g_model, cparams);
-        }
-        if (!g_ctx) {
-            const std::string retryErr = get_last_llama_error();
-            const std::string & detail = !retryErr.empty() ? retryErr : firstErr;
-            LOGE("Failed to create llama_context: %s", detail.c_str());
-            unload_locked();
-            std::string errMsg = "Failed to create llama context";
-            if (!detail.empty()) {
-                errMsg += ": " + detail;
+    uint32_t nCtxTrain = 0;
+    try {
+        g_model = llama_model_load_from_file(modelPath.c_str(), mparams);
+        if (!g_model) {
+            const std::string err = get_last_llama_error();
+            LOGE("Failed to load GGUF model: %s (%s)", modelPath.c_str(), err.c_str());
+            std::string msg = "Failed to load GGUF model";
+            if (!err.empty()) {
+                msg += ": " + err;
             }
             std::ostringstream errOss;
-            errOss << "{\"ok\":false,\"error\":\"" << json_escape(errMsg) << "\"}";
+            errOss << "{\"ok\":false,\"error\":\"" << json_escape(msg) << "\"}";
             return paios_dup_string(errOss.str());
         }
-    }
 
-    if (!mmprojPath.empty()) {
-        mtmd_context_params mctxParams = mtmd_context_params_default();
-        mctxParams.use_gpu = gpuMode;
-        mctxParams.n_threads = cparams.n_threads;
-        mctxParams.media_marker = mtmd_default_marker();
-        mctxParams.warmup = false;
-        g_mtmd_ctx = mtmd_init_from_file(mmprojPath.c_str(), g_model, mctxParams);
-        if (g_mtmd_ctx) {
-            g_supports_vision = mtmd_support_vision(g_mtmd_ctx);
-            g_loaded_mmproj_path = mmprojPath;
-            LOGI("Initialized mtmd vision projector: %s (supports_vision=%d)",
-                 mmprojPath.c_str(), g_supports_vision ? 1 : 0);
-        } else {
-            g_supports_vision = false;
-            g_loaded_mmproj_path.clear();
-            LOGW("Failed to initialize mtmd context from mmproj '%s'; continuing in text-only mode",
-                 mmprojPath.c_str());
+        const int hwCores = std::max(2, static_cast<int>(std::thread::hardware_concurrency()));
+        const int autoThreads = npuActive ? 1 : std::clamp(hwCores / 2, 2, 6);
+        const bool isRecurrent = llama_model_is_recurrent(g_model);
+        nCtxTrain = static_cast<uint32_t>(std::max<int32_t>(0, llama_model_n_ctx_train(g_model)));
+        uint32_t requestedCtx = n_ctx > 0 ? static_cast<uint32_t>(n_ctx) : 4096u;
+        if (isRecurrent) {
+            constexpr uint32_t kMaxRecurrentCtx = 65536u;
+            if (requestedCtx > kMaxRecurrentCtx) {
+                LOGW("Requested recurrent n_ctx=%u exceeds safety cap %u; clamping", requestedCtx, kMaxRecurrentCtx);
+                requestedCtx = kMaxRecurrentCtx;
+            }
+        } else if (nCtxTrain > 0 && requestedCtx > nCtxTrain) {
+            LOGW("Requested n_ctx=%u exceeds model n_ctx_train=%u; clamping to %u", requestedCtx, nCtxTrain, nCtxTrain);
+            requestedCtx = nCtxTrain;
         }
+
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = requestedCtx;
+        cparams.n_batch = gpuMode ? 128 : 512;
+        cparams.n_ubatch = gpuMode ? 128 : 512;
+        if (!mmprojPath.empty()) {
+            cparams.n_batch = std::max<uint32_t>(cparams.n_batch, 512);
+            cparams.n_ubatch = std::max<uint32_t>(cparams.n_ubatch, 512);
+        }
+        cparams.n_seq_max = 2;
+        cparams.kv_unified = !isRecurrent;
+        cparams.n_threads = n_threads > 0 ? std::min(static_cast<int>(n_threads), hwCores) : autoThreads;
+        cparams.n_threads_batch = n_threads_batch > 0 ? std::min(static_cast<int>(n_threads_batch), hwCores) : cparams.n_threads;
+        cparams.flash_attn_type = npuActive ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+        LOGI("Context params: n_ctx=%u (train=%u, recurrent=%d), n_batch=%u, n_ubatch=%u, n_seq_max=%u, kv_unified=%d, threads=%d/%d (hwCores=%d)",
+             cparams.n_ctx, nCtxTrain, isRecurrent ? 1 : 0, cparams.n_batch, cparams.n_ubatch, cparams.n_seq_max,
+             cparams.kv_unified ? 1 : 0, cparams.n_threads, cparams.n_threads_batch, hwCores);
+        if (kv_cache_type == 1) {
+            cparams.type_k = GGML_TYPE_Q8_0;
+            cparams.type_v = GGML_TYPE_Q8_0;
+        } else if (kv_cache_type == 2) {
+            cparams.type_k = GGML_TYPE_Q4_0;
+            cparams.type_v = GGML_TYPE_Q4_0;
+        } else {
+            cparams.type_k = GGML_TYPE_F16;
+            cparams.type_v = GGML_TYPE_F16;
+        }
+
+        g_ctx = llama_init_from_model(g_model, cparams);
+        if (!g_ctx) {
+            const std::string firstErr = get_last_llama_error();
+            if (cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED || cparams.type_k != GGML_TYPE_F16) {
+                LOGW("llama_init_from_model failed (%s); retrying with flash_attn=DISABLED, kv=F16",
+                     firstErr.c_str());
+                clear_last_llama_error();
+                cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+                cparams.type_k = GGML_TYPE_F16;
+                cparams.type_v = GGML_TYPE_F16;
+                g_ctx = llama_init_from_model(g_model, cparams);
+            }
+            if (!g_ctx) {
+                const std::string retryErr = get_last_llama_error();
+                const std::string & detail = !retryErr.empty() ? retryErr : firstErr;
+                LOGE("Failed to create llama_context: %s", detail.c_str());
+                unload_locked();
+                std::string errMsg = "Failed to create llama context";
+                if (!detail.empty()) {
+                    errMsg += ": " + detail;
+                }
+                std::ostringstream errOss;
+                errOss << "{\"ok\":false,\"error\":\"" << json_escape(errMsg) << "\"}";
+                return paios_dup_string(errOss.str());
+            }
+        }
+
+        if (!mmprojPath.empty()) {
+            mtmd_context_params mctxParams = mtmd_context_params_default();
+            mctxParams.use_gpu = mmprojOnGpu;
+            mctxParams.n_threads = cparams.n_threads;
+            mctxParams.media_marker = mtmd_default_marker();
+            mctxParams.warmup = false;
+            try {
+                g_mtmd_ctx = mtmd_init_from_file(mmprojPath.c_str(), g_model, mctxParams);
+            } catch (const std::exception & e) {
+                LOGW("mtmd_init_from_file threw with use_gpu=%d: %s", mctxParams.use_gpu ? 1 : 0, e.what());
+                g_mtmd_ctx = nullptr;
+            } catch (...) {
+                LOGW("mtmd_init_from_file threw unknown exception with use_gpu=%d", mctxParams.use_gpu ? 1 : 0);
+                g_mtmd_ctx = nullptr;
+            }
+            if (!g_mtmd_ctx && mmprojOnGpu) {
+                LOGW("mtmd_init_from_file failed on GPU; retrying mmproj on CPU: %s", mmprojPath.c_str());
+                mctxParams.use_gpu = false;
+                try {
+                    g_mtmd_ctx = mtmd_init_from_file(mmprojPath.c_str(), g_model, mctxParams);
+                } catch (const std::exception & e) {
+                    LOGW("mtmd_init_from_file CPU fallback threw: %s", e.what());
+                    g_mtmd_ctx = nullptr;
+                } catch (...) {
+                    LOGW("mtmd_init_from_file CPU fallback threw unknown exception");
+                    g_mtmd_ctx = nullptr;
+                }
+            }
+            if (g_mtmd_ctx) {
+                g_supports_vision = mtmd_support_vision(g_mtmd_ctx);
+                g_loaded_mmproj_path = mmprojPath;
+                LOGI("Initialized mtmd vision projector: %s (supports_vision=%d, use_gpu=%d)",
+                     mmprojPath.c_str(), g_supports_vision ? 1 : 0, mctxParams.use_gpu ? 1 : 0);
+            } else {
+                g_supports_vision = false;
+                g_loaded_mmproj_path.clear();
+                LOGW("Failed to initialize mtmd context from mmproj '%s'; continuing in text-only mode",
+                     mmprojPath.c_str());
+            }
+        }
+    } catch (const std::exception & e) {
+        const std::string detail = get_last_llama_error();
+        LOGE("Exception during paios_load_model: %s (detail=%s)", e.what(), detail.c_str());
+        unload_locked();
+        std::string errMsg = std::string("Native model load error: ") + e.what();
+        if (!detail.empty()) {
+            errMsg += " (" + detail + ")";
+        }
+        std::ostringstream errOss;
+        errOss << "{\"ok\":false,\"error\":\"" << json_escape(errMsg) << "\"}";
+        return paios_dup_string(errOss.str());
+    } catch (...) {
+        const std::string detail = get_last_llama_error();
+        LOGE("Unknown exception during paios_load_model (detail=%s)", detail.c_str());
+        unload_locked();
+        std::string errMsg = "Unknown native model load error";
+        if (!detail.empty()) {
+            errMsg += ": " + detail;
+        }
+        std::ostringstream errOss;
+        errOss << "{\"ok\":false,\"error\":\"" << json_escape(errMsg) << "\"}";
+        return paios_dup_string(errOss.str());
     }
 
     g_loaded_path = modelPath;
@@ -618,6 +828,10 @@ PAIOS_API const char * paios_load_model(
     g_cached_tokens.clear();
     g_sys_checkpoint_state.clear();
     g_sys_checkpoint_tokens.clear();
+
+    if (vulkanAvailable) {
+        query_vulkan_vram(freeVram, totalVram);
+    }
 
     char desc[256] = {0};
     llama_model_desc(g_model, desc, sizeof(desc));
@@ -630,6 +844,8 @@ PAIOS_API const char * paios_load_model(
         << ",\"npu_active\":" << (npuActive ? "true" : "false")
         << ",\"gpu_active\":" << (gpuMode ? "true" : "false")
         << ",\"vulkan_available\":" << (vulkanAvailable ? "true" : "false")
+        << ",\"vramFreeBytes\":" << freeVram
+        << ",\"vramTotalBytes\":" << totalVram
         << ",\"supports_vision\":" << (g_supports_vision ? "true" : "false")
         << ",\"mmproj_path\":\"" << json_escape(g_loaded_mmproj_path) << "\""
         << ",\"backends\":\"" << json_escape(list_backends()) << "\"}";
@@ -837,6 +1053,7 @@ PAIOS_API void paios_generate_stream(
         }
     };
 
+    try {
     if (!g_model || !g_ctx) {
         emitError("No GGUF model is loaded");
         return;
@@ -1217,7 +1434,16 @@ PAIOS_API void paios_generate_stream(
     const int64_t ttftMs = std::chrono::duration_cast<std::chrono::milliseconds>(tPrefillEnd - tStart).count();
 
     auto sparams = llama_sampler_chain_default_params();
-    llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    struct SamplerGuard {
+        llama_sampler * ptr;
+        explicit SamplerGuard(llama_sampler * p) : ptr(p) {}
+        ~SamplerGuard() {
+            if (ptr) {
+                llama_sampler_free(ptr);
+            }
+        }
+    } smplGuard(llama_sampler_chain_init(sparams));
+    llama_sampler * smpl = smplGuard.ptr;
     const float effectiveTopP = top_p > 0.0f ? top_p : 0.90f;
     const uint32_t effectiveSeed = static_cast<uint32_t>(
         std::chrono::high_resolution_clock::now().time_since_epoch().count()
@@ -1443,14 +1669,19 @@ PAIOS_API void paios_generate_stream(
         clearSeq0();
     }
 
-    llama_sampler_free(smpl);
-
     auto tEnd = std::chrono::steady_clock::now();
     const double decodeSec = std::chrono::duration<double>(tEnd - tPrefillEnd).count();
     const double tps = decodeSec > 0.001 ? (static_cast<double>(genCount) / decodeSec) : 0.0;
 
     if (on_done) {
         on_done(finishReason, genCount, ttftMs, tps, user_data);
+    }
+    } catch (const std::exception & e) {
+        LOGE("Exception during paios_generate_stream: %s", e.what());
+        emitError(std::string("Native inference error: ") + e.what());
+    } catch (...) {
+        LOGE("Unknown exception during paios_generate_stream");
+        emitError("Unknown native inference error");
     }
 }
 

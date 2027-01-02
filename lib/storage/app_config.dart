@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:geminilocal/services/demo_ai_service.dart';
+import 'package:geminilocal/services/keyboard_shortcuts_service.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -71,6 +72,9 @@ class AppConfig {
   List<Map<String, dynamic>> remoteApiProfiles = <Map<String, dynamic>>[];
   Set<String> trustedMeshPackages =
       Set<String>.from(builtInFirstPartyMeshPackages);
+  String chatEscapeBehavior = 'stop_first';
+  Map<String, Map<String, dynamic>> keyboardShortcuts =
+      <String, Map<String, dynamic>>{};
   
   // Future remote config overrides could go here
   int usualModelSize = 3854827928;
@@ -126,6 +130,61 @@ class AppConfig {
     _motionBlurIntensity = clamped;
     if (Hive.isBoxOpen('paios_storage')) {
       await Hive.box('paios_storage').put('motionBlurIntensity', clamped);
+    }
+    notifyEngine();
+  }
+
+  ChatEscapeBehavior get resolvedChatEscapeBehavior =>
+      ChatEscapeBehavior.fromStorage(chatEscapeBehavior);
+
+  PaiosKeyCombo shortcutFor(PaiosShortcutAction action) {
+    final stored = PaiosKeyCombo.fromJson(keyboardShortcuts[action.id]);
+    return stored ?? PaiosShortcutDefaults.defaults[action]!;
+  }
+
+  Future<void> setChatEscapeBehavior(ChatEscapeBehavior behavior) async {
+    chatEscapeBehavior = behavior.storageValue;
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put(
+        'chat_escape_behavior',
+        chatEscapeBehavior,
+      );
+    }
+    notifyEngine();
+  }
+
+  Future<void> setKeyboardShortcut(
+    PaiosShortcutAction action,
+    PaiosKeyCombo combo,
+  ) async {
+    keyboardShortcuts[action.id] = combo.toJson();
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put(
+        'keyboard_shortcuts',
+        Map<String, dynamic>.from(keyboardShortcuts),
+      );
+    }
+    notifyEngine();
+  }
+
+  Future<void> resetKeyboardShortcut(PaiosShortcutAction action) async {
+    keyboardShortcuts.remove(action.id);
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put(
+        'keyboard_shortcuts',
+        Map<String, dynamic>.from(keyboardShortcuts),
+      );
+    }
+    notifyEngine();
+  }
+
+  Future<void> resetAllKeyboardShortcuts() async {
+    keyboardShortcuts.clear();
+    if (Hive.isBoxOpen('paios_storage')) {
+      await Hive.box('paios_storage').put(
+        'keyboard_shortcuts',
+        <String, dynamic>{},
+      );
     }
     notifyEngine();
   }
@@ -512,6 +571,27 @@ class AppConfig {
     } else {
       trustedMeshPackages = Set<String>.from(builtInFirstPartyMeshPackages);
     }
+
+    chatEscapeBehavior = ChatEscapeBehavior.fromStorage(
+      box?.get('chat_escape_behavior', defaultValue: 'stop_first')?.toString(),
+    ).storageValue;
+
+    final rawShortcuts = box?.get('keyboard_shortcuts');
+    final parsedShortcuts = <String, Map<String, dynamic>>{};
+    if (rawShortcuts is Map) {
+      for (final entry in rawShortcuts.entries) {
+        final key = entry.key?.toString().trim() ?? '';
+        if (key.isEmpty) continue;
+        final value = entry.value;
+        if (value is Map) {
+          final combo = PaiosKeyCombo.fromJson(value);
+          if (combo != null) {
+            parsedShortcuts[key] = combo.toJson();
+          }
+        }
+      }
+    }
+    keyboardShortcuts = parsedShortcuts;
 
     final bool userUpdated =
         box?.get("settings_user_updated", defaultValue: false) == true;

@@ -310,12 +310,16 @@ class Prompt{
     Map modelInfo, {
     String? activeModelLabel,
     bool isLocalGguf = false,
+    bool isStructuredChat = false,
   }) {
     var resolved = _replacePlaceholders(userprompt, modelInfo, appInfo, ghUrl);
     if (isLocalGguf &&
         activeModelLabel != null &&
         activeModelLabel.trim().isNotEmpty) {
       resolved = _applyLocalGgufIdentity(resolved, activeModelLabel);
+    }
+    if (isLocalGguf || isStructuredChat) {
+      return resolved;
     }
     return "## [SYSTEM INSTRUCTIONS]\n$resolved";
   }
@@ -346,15 +350,20 @@ class Prompt{
   String _buildAvailableToolsSection(
     List<M3xTool> tools, {
     required int schemaBudget,
+    bool isLocalGguf = false,
   }) {
     final hasWikipediaTools = tools.any(
       (t) => t.name == 'wikipedia_summary' || t.name == 'wikipedia_details',
     );
     final hasMcpTools = tools.any((t) => t.app == 'paios_mcp');
+    final hasAiCoreDocsTool = !isLocalGguf &&
+        tools.any((t) => t.name == 'query_aicore_documentation');
     final toolsBuffer = StringBuffer()
       ..write("\n\n### [AVAILABLE TOOLS]")
       ..write(
-        "\nUse a tool when the user asks for live, external, or domain-specific data or an app action covered below; otherwise reply directly in plain text. Never call query_aicore_documentation for facts the user shared in [CHAT HISTORY].",
+        hasAiCoreDocsTool
+            ? "\nUse a tool when the user asks for live, external, or domain-specific data or an app action covered below; otherwise reply directly in plain text. Never call query_aicore_documentation for facts the user shared in [CHAT HISTORY]."
+            : "\nUse a tool when the user asks for live, external, or domain-specific data or an app action covered below; otherwise reply directly in plain text. Never call a tool for facts the user already shared in this conversation.",
       )
       ..write(
         '\nWhen calling a tool, start your reply immediately with { and respond with ONLY a raw JSON object using double quotes (NO introductory text, self-introduction, or explanation before {):',
@@ -465,6 +474,7 @@ class Prompt{
           _buildAvailableToolsSection(
             tools,
             schemaBudget: schemaBudget,
+            isLocalGguf: isLocalGguf,
           ).trimLeft(),
         );
       }
@@ -495,6 +505,7 @@ class Prompt{
       modelInfo,
       activeModelLabel: activeModelLabel,
       isLocalGguf: isLocalGguf,
+      isStructuredChat: isLocalGguf,
     );
 
     // ── 2. Optional contextual data ──────────────────────────────────────────
@@ -509,7 +520,8 @@ class Prompt{
     final List<String> guidelines = [
       "Respond naturally, clearly, and completely.",
       "Stay truthful; say when you do not know something instead of guessing.",
-      "Never echo internal bracketed section headers (like ## [SYSTEM INSTRUCTIONS] or ### [CHAT HISTORY]) verbatim; explain how you work in plain words.",
+      if (!isLocalGguf)
+        "Never echo internal bracketed section headers (like ## [SYSTEM INSTRUCTIONS] or ### [CHAT HISTORY]) verbatim; explain how you work in plain words.",
     ];
     final bool hasActiveToolResult = chatlog.isNotEmpty &&
         chatlog.last is Map &&
@@ -547,6 +559,7 @@ class Prompt{
       output += _buildAvailableToolsSection(
         tools,
         schemaBudget: schemaBudget,
+        isLocalGguf: isLocalGguf,
       );
     }
 

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -44,6 +46,49 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
     }
   }
 
+  bool _isEngineBusy(AIEngine engine) {
+    return engine.isLoading || engine.isGenerating || engine.isContinuing;
+  }
+
+  List<dynamic> _historyForChat(AIEngine engine, String chatId) {
+    if (chatId == engine.currentChat) {
+      return engine.context;
+    }
+    final rawChat = engine.chats[chatId];
+    if (rawChat is! Map) return const <dynamic>[];
+    final rawHistory = rawChat['history'];
+    if (rawHistory is String && rawHistory.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawHistory);
+        if (decoded is List) return decoded;
+      } catch (_) {}
+    } else if (rawHistory is List) {
+      return rawHistory;
+    }
+    return const <dynamic>[];
+  }
+
+  String _formatConversationForChat(AIEngine engine, String chatId) {
+    if (chatId == engine.currentChat) {
+      return engine.formatConversationForExport().trim();
+    }
+    final List<String> blocks = <String>[];
+    for (final entry in _historyForChat(engine, chatId)) {
+      if (entry is! Map) continue;
+      final role = entry['user']?.toString().trim() ?? '';
+      final message = entry['message']?.toString().trim() ?? '';
+      if (message.isEmpty) continue;
+      if (role.toLowerCase() == 'system') continue;
+      final String label = switch (role) {
+        'User' => 'User',
+        'Gemini' => 'PAIOS',
+        _ => role.isNotEmpty ? role : 'PAIOS',
+      };
+      blocks.add('$label:\n$message');
+    }
+    return blocks.join('\n\n').trim();
+  }
+
   @override
   Widget build(BuildContext context) {
     final Widget content = LayoutBuilder(
@@ -51,6 +96,10 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
         Cards cards = Cards(context: context);
         return Consumer<AIEngine>(builder: (context, engine, child) {
           final String activeChatId = widget.chatId ?? engine.currentChat;
+          final bool isCurrentChat = activeChatId == engine.currentChat;
+          final bool hasConversationHistory = isCurrentChat
+              ? engine.context.isNotEmpty
+              : _historyForChat(engine, activeChatId).isNotEmpty;
           final ColorScheme scheme = Theme.of(context).colorScheme;
           return Scaffold(
             key: widget.embedded
@@ -245,6 +294,13 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                             icon: Icons.auto_awesome_rounded,
                             secondAction: () async {
                               if (_isRegeneratingTitle) return;
+                              if (_isEngineBusy(engine)) {
+                                await showAppToast(
+                                  engine.dict.value("still_generating"),
+                                  context: context,
+                                );
+                                return;
+                              }
                               setState(() {
                                 _isRegeneratingTitle = true;
                               });
@@ -364,7 +420,10 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                             ),
                             action: () async {
                               final String exported =
-                                  engine.formatConversationForExport().trim();
+                                  _formatConversationForChat(
+                                engine,
+                                activeChatId,
+                              );
                               if (exported.isEmpty) {
                                 await showAppToast(
                                   engine.dict
@@ -398,7 +457,10 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                             ),
                             action: () async {
                               final String exported =
-                                  engine.formatConversationForExport().trim();
+                                  _formatConversationForChat(
+                                engine,
+                                activeChatId,
+                              );
                               if (exported.isEmpty) {
                                 await showAppToast(
                                   engine.dict
@@ -414,7 +476,7 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                             },
                           ),
                         ],
-                        if (engine.context.isNotEmpty)
+                        if (hasConversationHistory)
                           CardContents.longTap(
                             title: engine.dict.value("clear_context"),
                             subtitle: engine.dict
@@ -429,8 +491,20 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
                                 context: context,
                               );
                             },
-                            longAction: () {
-                              engine.clearContext();
+                            longAction: () async {
+                              if (isCurrentChat && _isEngineBusy(engine)) {
+                                await showAppToast(
+                                  engine.dict.value("still_generating"),
+                                  context: context,
+                                );
+                                return;
+                              }
+                              if (isCurrentChat) {
+                                await engine.clearContext();
+                              } else {
+                                await engine.deleteChat(activeChatId);
+                              }
+                              if (!context.mounted) return;
                               showAppToast(
                                 engine.dict.value("long_tap_cleared"),
                                 context: context,

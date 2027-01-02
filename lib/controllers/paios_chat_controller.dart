@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geminilocal/parts/translator.dart';
+import 'package:geminilocal/services/inference_backend.dart';
+
+export 'package:geminilocal/services/inference_backend.dart';
 
 class _StaticZeroListenable implements ValueListenable<int> {
   const _StaticZeroListenable();
@@ -39,6 +42,24 @@ extension PaiosChatControllerStreamTick on PaiosChatController {
 /// Implemented natively by `AIEngine` on Android/Desktop/VM and by remote
 /// web controllers on Flutter Web without importing `dart:io`.
 abstract class PaiosChatController extends ChangeNotifier {
+  PaiosBackendState get backendState => const PaiosBackendState(
+        id: PaiosBackendId.aicore,
+        isReady: false,
+        activeModelName: '',
+        statusMessage: '',
+        capabilities: PaiosBackendCapabilities(
+          supportsVision: false,
+          supportsAudio: false,
+          supportsThinking: false,
+          supportsBackgroundExecution: false,
+          supportsIsolatedSubagent: false,
+          requiresAndroid: true,
+        ),
+      );
+  bool get isBackendReady => backendState.isReady;
+  bool get supportsImageAttachment => backendState.supportsVision;
+  String get activeModelName => backendState.activeModelName;
+
   String get assistantAuthorLabel;
   String? get lastImagePath;
   Map get chats;

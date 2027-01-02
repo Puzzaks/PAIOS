@@ -36,7 +36,7 @@ class AiCoreModelSettingsPage extends StatelessWidget {
   }
 
   String _resolveAiCoreModelName(AIEngine engine) {
-    if (!engine.isLlamaBackend) {
+    if (!engine.isLlamaBackend && !engine.isRemoteApiBackend) {
       return engine.activeModelName;
     }
     final raw = engine.modelInfo["baseModelName"]?.toString().trim();

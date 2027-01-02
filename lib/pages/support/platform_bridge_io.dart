@@ -54,25 +54,30 @@ PaiosChatController? maybeReadChatController(BuildContext context) {
 }
 
 Widget buildChatSettingsView({
+  String? chatId,
   required bool embedded,
   VoidCallback? onClose,
 }) {
   return ChatSettingsPage(
+    chatId: chatId,
     embedded: embedded,
     onClose: onClose,
   );
 }
 
-Future<void> showChatSettingsSheet(BuildContext context) {
+Future<void> showChatSettingsSheet(
+  BuildContext context, {
+  String? chatId,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
     builder: (BuildContext _) {
-      return const FractionallySizedBox(
+      return FractionallySizedBox(
         heightFactor: 0.85,
-        child: ChatSettingsPage(),
+        child: ChatSettingsPage(chatId: chatId),
       );
     },
   );

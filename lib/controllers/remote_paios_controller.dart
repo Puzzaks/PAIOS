@@ -79,7 +79,13 @@ class RemotePaiosController extends ChangeNotifier
   bool _showLiveThoughts = true;
   bool _showPerformanceStats = false;
   String _inferenceBackend = 'aicore';
+  String _activeModelName = '';
   String? _llamaModelName;
+  bool _llamaModelLoaded = false;
+  bool _remoteApiReady = false;
+  bool? _configSupportsVision;
+  bool? _configSupportsThinking;
+  bool? _configAiCoreAvailable;
   List<Map<String, dynamic>> _availableModels = const <Map<String, dynamic>>[];
   bool _isFetchingModels = false;
   bool _isSwitchingModelConfig = false;
@@ -500,6 +506,79 @@ class RemotePaiosController extends ChangeNotifier
   // ---------------------------------------------------------------------------
 
   @override
+  PaiosBackendState get backendState {
+    final id = PaiosBackendId.fromConfigString(_inferenceBackend);
+    final bool hostReachable = !_isRemoteDisconnected;
+
+    final bool isReady = hostReachable &&
+        switch (id) {
+          PaiosBackendId.llamaCpp => _llamaModelLoaded,
+          PaiosBackendId.remoteApi => _remoteApiReady,
+          PaiosBackendId.aicore => _configAiCoreAvailable ?? _isAiCoreAvailable,
+        };
+
+    final String resolvedModelName = _activeModelName.isNotEmpty
+        ? _activeModelName
+        : (id == PaiosBackendId.llamaCpp &&
+                (_llamaModelName?.isNotEmpty ?? false)
+            ? _llamaModelName!
+            : (_modelInfo['version']?.toString().trim() ?? ''));
+
+    final bool supportsVision = _configSupportsVision ??
+        switch (id) {
+          PaiosBackendId.aicore => true,
+          PaiosBackendId.remoteApi => true,
+          PaiosBackendId.llamaCpp => false,
+        };
+
+    final bool supportsThinking = _configSupportsThinking ?? _thinkingAvailable;
+
+    final capabilities = switch (id) {
+      PaiosBackendId.aicore => PaiosBackendCapabilities(
+          supportsVision: supportsVision,
+          supportsAudio: true,
+          supportsThinking: supportsThinking,
+          supportsBackgroundExecution: false,
+          supportsIsolatedSubagent: false,
+          requiresAndroid: true,
+        ),
+      PaiosBackendId.llamaCpp => PaiosBackendCapabilities(
+          supportsVision: supportsVision,
+          supportsAudio: false,
+          supportsThinking: supportsThinking,
+          supportsBackgroundExecution: true,
+          supportsIsolatedSubagent: false,
+          requiresAndroid: false,
+        ),
+      PaiosBackendId.remoteApi => PaiosBackendCapabilities(
+          supportsVision: supportsVision,
+          supportsAudio: false,
+          supportsThinking: supportsThinking,
+          supportsBackgroundExecution: true,
+          supportsIsolatedSubagent: true,
+          requiresAndroid: false,
+        ),
+    };
+
+    return PaiosBackendState(
+      id: id,
+      isReady: isReady,
+      activeModelName: resolvedModelName,
+      statusMessage: _status,
+      capabilities: capabilities,
+    );
+  }
+
+  @override
+  bool get isBackendReady => backendState.isReady;
+
+  @override
+  bool get supportsImageAttachment => backendState.supportsVision;
+
+  @override
+  String get activeModelName => backendState.activeModelName;
+
+  @override
   String get assistantAuthorLabel => _assistantAuthorLabel;
 
   @override
@@ -811,9 +890,11 @@ class RemotePaiosController extends ChangeNotifier
             await _applyPhoneLocale(rawLocale);
           }
           if (map.containsKey('isBackgrounded')) {
-            final nextBg =
-                map['isBackgrounded'] == true &&
-                map['inferenceBackend'] != 'llama_cpp';
+            final backend =
+                map['inferenceBackend']?.toString().trim() ?? _inferenceBackend;
+            final nextBg = map['isBackgrounded'] == true &&
+                backend != 'llama_cpp' &&
+                backend != 'remote_api';
             if (_isPhoneBackgrounded != nextBg) {
               _isPhoneBackgrounded = nextBg;
               _safeNotify();
@@ -854,6 +935,31 @@ class RemotePaiosController extends ChangeNotifier
               configUpdated = true;
             }
           }
+          if (map['llamaModelLoaded'] is bool &&
+              _llamaModelLoaded != map['llamaModelLoaded']) {
+            _llamaModelLoaded = map['llamaModelLoaded'] as bool;
+            configUpdated = true;
+          }
+          if (map['remoteApiReady'] is bool &&
+              _remoteApiReady != map['remoteApiReady']) {
+            _remoteApiReady = map['remoteApiReady'] as bool;
+            configUpdated = true;
+          }
+          if (map['supportsVision'] is bool &&
+              _configSupportsVision != map['supportsVision']) {
+            _configSupportsVision = map['supportsVision'] as bool;
+            configUpdated = true;
+          }
+          if (map['supportsThinking'] is bool &&
+              _configSupportsThinking != map['supportsThinking']) {
+            _configSupportsThinking = map['supportsThinking'] as bool;
+            configUpdated = true;
+          }
+          if (map['isAiCoreAvailable'] is bool &&
+              _configAiCoreAvailable != map['isAiCoreAvailable']) {
+            _configAiCoreAvailable = map['isAiCoreAvailable'] as bool;
+            configUpdated = true;
+          }
           if (map.containsKey('llamaModelName')) {
             final rawLlama = map['llamaModelName']?.toString().trim();
             final nextLlama =
@@ -865,6 +971,10 @@ class RemotePaiosController extends ChangeNotifier
           }
           final activeModelName = map['activeModelName']?.toString().trim();
           if (activeModelName != null && activeModelName.isNotEmpty) {
+            if (_activeModelName != activeModelName) {
+              _activeModelName = activeModelName;
+              configUpdated = true;
+            }
             if (_assistantAuthorLabel != activeModelName) {
               _assistantAuthorLabel = activeModelName;
               configUpdated = true;
@@ -1114,7 +1224,11 @@ class RemotePaiosController extends ChangeNotifier
             _status = 'available';
           }
           if (activeModelName.isNotEmpty) {
+            _activeModelName = activeModelName;
             _assistantAuthorLabel = activeModelName;
+          }
+          if (map['llamaModelLoaded'] is bool) {
+            _llamaModelLoaded = map['llamaModelLoaded'] as bool;
           }
           _modelInfo = <String, dynamic>{
             'available': online,

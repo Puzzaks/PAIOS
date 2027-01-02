@@ -13,6 +13,10 @@ const int _heapZeroMemory = 0x00000008;
 const int _ofnPathMustExist = 0x00000800;
 const int _ofnFileMustExist = 0x00001000;
 const int _ofnNoChangeDir = 0x00000008;
+const int _cfDib = 8;
+const int _cfHDrop = 15;
+const int _biBitfields = 3;
+const int _biAlphaBitfields = 6;
 const int _maxSessionStateFiles = 3;
 
 final class _MemoryStatusEx extends Struct {
@@ -322,6 +326,197 @@ String? _pickGgufFileOnWindowsSync(String initialDir) {
   } catch (_) {
     return null;
   }
+}
+
+String? _pickImageFileOnWindowsSync() {
+  try {
+    final comdlg32 = DynamicLibrary.open('comdlg32.dll');
+    final getOpenFileNameW = comdlg32.lookupFunction<
+        Int32 Function(Pointer<_OpenFileNameW>),
+        int Function(Pointer<_OpenFileNameW>)>('GetOpenFileNameW');
+
+    const int maxFileChars = 4096;
+    final ofn =
+        _Win32Heap.allocZeroed(sizeOf<_OpenFileNameW>()).cast<_OpenFileNameW>();
+    final fileBuf = _Win32Heap.allocZeroed(maxFileChars * 2).cast<Uint16>();
+    final filterPtr = _Win32Heap.toNativeUtf16(
+      'Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\u0000*.png;*.jpg;*.jpeg;*.webp;*.bmp\u0000All Files (*.*)\u0000*.*\u0000\u0000',
+    );
+    final titlePtr = _Win32Heap.toNativeUtf16('Select Image');
+    try {
+      ofn.ref.lStructSize = sizeOf<_OpenFileNameW>();
+      ofn.ref.lpstrFilter = filterPtr;
+      ofn.ref.nFilterIndex = 1;
+      ofn.ref.lpstrFile = fileBuf;
+      ofn.ref.nMaxFile = maxFileChars;
+      ofn.ref.lpstrInitialDir = Pointer<Uint16>.fromAddress(0);
+      ofn.ref.lpstrTitle = titlePtr;
+      ofn.ref.lpstrDefExt = Pointer<Uint16>.fromAddress(0);
+      ofn.ref.flags = _ofnPathMustExist | _ofnFileMustExist | _ofnNoChangeDir;
+
+      final ok = getOpenFileNameW(ofn);
+      if (ok == 0) return null;
+      final selected = _Win32Heap.fromNativeUtf16(fileBuf).trim();
+      return selected.isNotEmpty ? selected : null;
+    } finally {
+      _Win32Heap.free(ofn);
+      _Win32Heap.free(fileBuf);
+      _Win32Heap.free(filterPtr);
+      _Win32Heap.free(titlePtr);
+    }
+  } catch (_) {
+    return null;
+  }
+}
+
+const Set<String> _clipboardImageExtensions = <String>{
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.bmp',
+  '.gif',
+};
+
+({Uint8List? dibBmpBytes, String? droppedImagePath})
+    _readClipboardImageOnWindowsSync() {
+  try {
+    final user32 = DynamicLibrary.open('user32.dll');
+    final isFormatAvailable = user32.lookupFunction<
+        Int32 Function(Uint32),
+        int Function(int)>('IsClipboardFormatAvailable');
+
+    final bool hasDib = isFormatAvailable(_cfDib) != 0;
+    final bool hasHDrop = isFormatAvailable(_cfHDrop) != 0;
+    if (!hasDib && !hasHDrop) {
+      return (dibBmpBytes: null, droppedImagePath: null);
+    }
+
+    final openClipboard = user32.lookupFunction<
+        Int32 Function(IntPtr),
+        int Function(int)>('OpenClipboard');
+    final closeClipboard = user32.lookupFunction<
+        Int32 Function(),
+        int Function()>('CloseClipboard');
+    final getClipboardData = user32.lookupFunction<
+        IntPtr Function(Uint32),
+        int Function(int)>('GetClipboardData');
+
+    if (openClipboard(0) == 0) {
+      return (dibBmpBytes: null, droppedImagePath: null);
+    }
+
+    try {
+      // Priority 1: CF_DIB (8) -> wrap in 14-byte BITMAPFILEHEADER
+      if (hasDib) {
+        final hMem = getClipboardData(_cfDib);
+        if (hMem != 0) {
+          final kernel32 = DynamicLibrary.open('kernel32.dll');
+          final globalLock = kernel32.lookupFunction<
+              Pointer<Void> Function(IntPtr),
+              Pointer<Void> Function(int)>('GlobalLock');
+          final globalUnlock = kernel32.lookupFunction<
+              Int32 Function(IntPtr),
+              int Function(int)>('GlobalUnlock');
+          final globalSize = kernel32.lookupFunction<
+              IntPtr Function(IntPtr),
+              int Function(int)>('GlobalSize');
+
+          final dibSize = globalSize(hMem);
+          final ptr = globalLock(hMem);
+          if (ptr.address != 0) {
+            try {
+              if (dibSize >= 40) {
+                final dibView = ptr.cast<Uint8>().asTypedList(dibSize);
+                final infoData = ByteData.sublistView(dibView, 0, 40);
+                final int biSize = infoData.getUint32(0, Endian.little);
+                final int biBitCount = infoData.getUint16(14, Endian.little);
+                final int biCompression = infoData.getUint32(16, Endian.little);
+                final int biClrUsed = infoData.getUint32(32, Endian.little);
+
+                if (biSize >= 40 && biSize <= dibSize) {
+                  int colorTableBytes = 0;
+                  if (biBitCount <= 8) {
+                    final int entries =
+                        biClrUsed != 0 ? biClrUsed : (1 << biBitCount);
+                    colorTableBytes = entries * 4;
+                  } else if (biCompression == _biBitfields && biSize == 40) {
+                    colorTableBytes = 12;
+                  } else if (biCompression == _biAlphaBitfields &&
+                      biSize == 40) {
+                    colorTableBytes = 16;
+                  } else if (biClrUsed != 0) {
+                    colorTableBytes = biClrUsed * 4;
+                  }
+
+                  final int fileSize = 14 + dibSize;
+                  final int bfOffBits = 14 + biSize + colorTableBytes;
+                  final bmpBytes = Uint8List(fileSize);
+                  bmpBytes[0] = 0x42; // 'B'
+                  bmpBytes[1] = 0x4D; // 'M'
+                  final headerData = ByteData.sublistView(bmpBytes, 0, 14);
+                  headerData.setUint32(2, fileSize, Endian.little);
+                  headerData.setUint16(6, 0, Endian.little);
+                  headerData.setUint16(8, 0, Endian.little);
+                  headerData.setUint32(10, bfOffBits, Endian.little);
+                  bmpBytes.setRange(14, fileSize, dibView);
+                  return (dibBmpBytes: bmpBytes, droppedImagePath: null);
+                }
+              }
+            } finally {
+              globalUnlock(hMem);
+            }
+          }
+        }
+      }
+
+      // Priority 2: CF_HDROP (15) -> copied image file from Explorer
+      if (hasHDrop) {
+        final hDrop = getClipboardData(_cfHDrop);
+        if (hDrop != 0) {
+          final shell32 = DynamicLibrary.open('shell32.dll');
+          final dragQueryFileW = shell32.lookupFunction<
+              Uint32 Function(IntPtr, Uint32, Pointer<Uint16>, Uint32),
+              int Function(int, int, Pointer<Uint16>, int)>('DragQueryFileW');
+          final int count = dragQueryFileW(
+            hDrop,
+            0xFFFFFFFF,
+            Pointer<Uint16>.fromAddress(0),
+            0,
+          );
+          for (int i = 0; i < count; i++) {
+            final int charLen = dragQueryFileW(
+              hDrop,
+              i,
+              Pointer<Uint16>.fromAddress(0),
+              0,
+            );
+            if (charLen <= 0) continue;
+            final buf =
+                _Win32Heap.allocZeroed((charLen + 1) * 2).cast<Uint16>();
+            try {
+              final int copied = dragQueryFileW(hDrop, i, buf, charLen + 1);
+              if (copied > 0) {
+                final candidate = _Win32Heap.fromNativeUtf16(buf).trim();
+                final lower = candidate.toLowerCase();
+                final int dotIdx = lower.lastIndexOf('.');
+                if (dotIdx >= 0 &&
+                    _clipboardImageExtensions
+                        .contains(lower.substring(dotIdx))) {
+                  return (dibBmpBytes: null, droppedImagePath: candidate);
+                }
+              }
+            } finally {
+              _Win32Heap.free(buf);
+            }
+          }
+        }
+      }
+    } finally {
+      closeClipboard();
+    }
+  } catch (_) {}
+  return (dibBmpBytes: null, droppedImagePath: null);
 }
 
 // ── Shared C API Contract (paios_llama.dll) ────────────────────────────────────
@@ -910,6 +1105,16 @@ class LlamaFfiBridge {
     caseSensitive: false,
   );
 
+  static final RegExp _nonThinkingModelRegex = RegExp(
+    r'qwen3.*instruct[-_ ]?25',
+    caseSensitive: false,
+  );
+
+  static final RegExp _explicitThinkingRegex = RegExp(
+    r'(thinking|reasoning)',
+    caseSensitive: false,
+  );
+
   SendPort? _workerSendPort;
   Future<SendPort>? _workerStarting;
 
@@ -922,6 +1127,8 @@ class LlamaFfiBridge {
   String _backends = '';
   bool _vulkanAvailable = false;
   bool _gpuActive = false;
+  int _vramFreeBytes = 0;
+  int _vramTotalBytes = 0;
   String? _loadedModelPath;
   String? _loadedModelDesc;
   int _loadedNCtxTrain = 0;
@@ -933,7 +1140,16 @@ class LlamaFfiBridge {
 
   bool get isSupportedPlatform => !kIsWeb && Platform.isWindows;
 
+  static bool _isNonThinkingVariant(String text) {
+    return _nonThinkingModelRegex.hasMatch(text) &&
+        !_explicitThinkingRegex.hasMatch(text);
+  }
+
   static bool _detectSupportsThinking(String modelPath, String? modelDesc) {
+    if (_isNonThinkingVariant(modelPath) ||
+        (modelDesc != null && _isNonThinkingVariant(modelDesc))) {
+      return false;
+    }
     return _thinkingModelRegex.hasMatch(modelPath) ||
         (modelDesc != null && _thinkingModelRegex.hasMatch(modelDesc));
   }
@@ -1129,7 +1345,18 @@ class LlamaFfiBridge {
       'appNativePssBytes': 0,
       'ramThresholdBytes': 0,
       'swapFreeBytes': mem.swapFreeBytes,
+      'vramFreeBytes': _vramFreeBytes,
+      'vramTotalBytes': _vramTotalBytes,
     };
+  }
+
+  void _updateVramFromResponse(Map<String, dynamic> res) {
+    final vramTotal = (res['vramTotalBytes'] as num?)?.toInt() ?? 0;
+    final vramFree = (res['vramFreeBytes'] as num?)?.toInt() ?? 0;
+    if (vramTotal > 0) {
+      _vramTotalBytes = vramTotal;
+      _vramFreeBytes = vramFree >= 0 ? vramFree : 0;
+    }
   }
 
   Future<Map<String, dynamic>> initBackend({bool enableG6Npu = false}) async {
@@ -1152,6 +1379,7 @@ class LlamaFfiBridge {
       if (bStr != null) {
         _backends = bStr;
       }
+      _updateVramFromResponse(res);
     }
     return res;
   }
@@ -1213,6 +1441,7 @@ class LlamaFfiBridge {
       if (bStr != null && bStr.isNotEmpty) {
         _backends = bStr;
       }
+      _updateVramFromResponse(res);
       _loadError = null;
     } else {
       _clearLoadedState();
@@ -1229,6 +1458,16 @@ class LlamaFfiBridge {
     cancelGeneration();
     await _callWorker('unloadModel');
     _clearLoadedState();
+    try {
+      final res = await _callWorker('initBackend', <String, dynamic>{
+        'kernelDir': '',
+        'packCacheDir': '',
+        'enableG6Npu': false,
+      });
+      if (res['ok'] == true) {
+        _updateVramFromResponse(res);
+      }
+    } catch (_) {}
   }
 
   void _clearLoadedState() {
@@ -1542,5 +1781,59 @@ class LlamaFfiBridge {
     }
     await sourceFile.copy(targetPath);
     return targetPath;
+  }
+
+  /// Opens a native Win32 file picker for image attachments and returns
+  /// `{'bytes': Uint8List, 'name': String}` (or `null` if cancelled/unreadable).
+  Future<Map<String, dynamic>?> pickImageFile() async {
+    if (!isSupportedPlatform) return null;
+    final selectedPath = await Isolate.run<String?>(
+      _pickImageFileOnWindowsSync,
+    );
+    if (selectedPath == null || selectedPath.isEmpty) return null;
+    try {
+      final file = File(selectedPath);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) return null;
+      final baseName = selectedPath.replaceAll('\\', '/').split('/').last;
+      return <String, dynamic>{
+        'bytes': bytes,
+        'name': baseName.isNotEmpty ? baseName : 'image.png',
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Reads an image from the Windows clipboard (`CF_DIB` wrapped as BMP, or
+  /// `CF_HDROP` copied image file) and returns `{'bytes': Uint8List, 'name': String}`,
+  /// or `null` when the clipboard does not contain an image.
+  Future<Map<String, dynamic>?> readClipboardImage() async {
+    if (!isSupportedPlatform) return null;
+    final result = _readClipboardImageOnWindowsSync();
+    if (result.dibBmpBytes != null && result.dibBmpBytes!.isNotEmpty) {
+      return <String, dynamic>{
+        'bytes': result.dibBmpBytes!,
+        'name': 'clipboard_${DateTime.now().millisecondsSinceEpoch}.bmp',
+      };
+    }
+    final droppedPath = result.droppedImagePath;
+    if (droppedPath != null && droppedPath.isNotEmpty) {
+      try {
+        final file = File(droppedPath);
+        if (!await file.exists()) return null;
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) return null;
+        final baseName = droppedPath.replaceAll('\\', '/').split('/').last;
+        return <String, dynamic>{
+          'bytes': bytes,
+          'name': baseName.isNotEmpty ? baseName : 'clipboard_image.png',
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
   }
 }

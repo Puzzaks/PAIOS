@@ -197,6 +197,17 @@ class ModelSettingsState extends State<ModelSettings> {
                         ),
                       ),
                     ],
+                    if (isLlama && (info?.vramTotalBytes ?? 0) > 0) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '${engine.dict.value("gguf_device_free_vram")}: ${engine.convertSize(info!.vramFreeBytes, false)} / ${engine.convertSize(info.vramTotalBytes, false)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

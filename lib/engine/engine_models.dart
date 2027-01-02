@@ -535,19 +535,6 @@ extension AIEngineModels on AIEngine {
   bool get effectiveEnableThinking =>
       isActiveBackendThinkingAvailable ? config.enableThinking : false;
 
-  String get activeModelName {
-    if (isRemoteApiBackend) return activeRemoteApiModelName;
-    if (isLlamaBackend) {
-      if (llamaService.isLoadingModel) {
-        return dict.value('gguf_loading');
-      }
-      return llamaService.loadedModelName ?? dict.value('gguf_no_model_loaded');
-    }
-    final raw = modelInfo["baseModelName"]?.toString().trim();
-    if (raw != null && raw.isNotEmpty && raw != "null") return raw;
-    return "Gemini Nano";
-  }
-
   String get activeReleaseStage {
     final raw = modelInfo["releaseStage"]?.toString().trim();
     if (raw != null && raw.isNotEmpty && raw != "null") return raw;
