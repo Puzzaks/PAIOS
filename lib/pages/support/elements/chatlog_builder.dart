@@ -103,29 +103,121 @@ class text {
     );
   }
 
+  static Future<void> _copyUserMessageText(
+    BuildContext context,
+    String text, {
+    Dictionary? dict,
+  }) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    HapticFeedback.selectionClick();
+    if (!context.mounted) return;
+    final ScaffoldMessengerState? messenger =
+        ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    final String copiedLabel = dictOrDefault(
+      dict,
+      'local_server_copied',
+      'Copied to clipboard',
+    );
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(copiedLabel),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  static Widget _buildUserMessageBubble({
+    required ChatMessageBubble bubble,
+    required String rawText,
+    required String revealKey,
+    required String copyButtonKey,
+    required Dictionary? dict,
+  }) {
+    final Widget selectableBubble = SelectionArea(child: bubble);
+    if (rawText.trim().isEmpty) {
+      return selectableBubble;
+    }
+    return TapRevealAiMessage(
+      key: ValueKey<String>(revealKey),
+      bubble: selectableBubble,
+      enableTapReveal: true,
+      dict: dict,
+      actionsBuilder: (ctx, isExpanded) {
+        if (!isExpanded) return const SizedBox.shrink();
+        final ColorScheme scheme = Theme.of(ctx).colorScheme;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 6, top: 2, bottom: 2),
+            child: IconButton(
+              key: ValueKey<String>(copyButtonKey),
+              icon: const Icon(Icons.copy_rounded),
+              iconSize: 20,
+              color: scheme.onSurfaceVariant,
+              tooltip: dictOrDefault(
+                dict,
+                'chat_copy_response',
+                'Copy',
+              ),
+              padding: const EdgeInsets.all(10),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.padded,
+              ),
+              onPressed: () => _copyUserMessageText(ctx, rawText, dict: dict),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget userMessage(String text, BuildContext context, double width) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final double contentWidth = (width - 40).clamp(0.0, double.infinity);
     return Padding(
-      padding: EdgeInsetsGeometry.only(
+      padding: const EdgeInsets.only(
         bottom: 50,
         left: 20,
         right: 20,
         top: 10,
       ),
       child: SizedBox(
-        width: width - 40,
+        width: contentWidth,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(
-              Icons.info_outline_rounded,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-              size: 24,
+            Row(
+              children: [
+                Icon(
+                  Icons.info_outline_rounded,
+                  color: scheme.onSurfaceVariant,
+                  size: 24,
+                ),
+                const Spacer(),
+                if (text.trim().isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.copy_rounded),
+                    iconSize: 20,
+                    color: scheme.onSurfaceVariant,
+                    tooltip: 'Copy',
+                    padding: const EdgeInsets.all(8),
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
+                    onPressed: () => _copyUserMessageText(context, text),
+                  ),
+              ],
             ),
-            const SizedBox(height: 20),
-            Text(
+            const SizedBox(height: 12),
+            SelectableText(
               text,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    color: scheme.onSurfaceVariant,
                   ),
             ),
           ],
@@ -302,19 +394,26 @@ class text {
             : null;
         final bool hasValidImage = hasLocalImage || resolvedImageUrl != null;
         if (rawMsg.isNotEmpty || hasValidImage) {
+          final ChatMessageBubble userBubble = ChatMessageBubble(
+            showAvatar: false,
+            message: parsed.copyWith(
+              sender: sender.isNotEmpty ? sender : 'User',
+              isUser: true,
+              author: effectiveAuthor,
+            ),
+            customContent: resolvedImageUrl != null
+                ? buildRemoteImageThumbnail(context, resolvedImageUrl)
+                : null,
+          );
           splits.add(
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
-              child: ChatMessageBubble(
-                showAvatar: false,
-                message: parsed.copyWith(
-                  sender: sender.isNotEmpty ? sender : 'User',
-                  isUser: true,
-                  author: effectiveAuthor,
-                ),
-                customContent: resolvedImageUrl != null
-                    ? buildRemoteImageThumbnail(context, resolvedImageUrl)
-                    : null,
+              child: _buildUserMessageBubble(
+                bubble: userBubble,
+                rawText: rawMsg,
+                revealKey: 'user_message_reveal_$i',
+                copyButtonKey: 'copy_user_message_btn_$i',
+                dict: effectiveDict,
               ),
             ),
           );
@@ -495,19 +594,26 @@ class text {
     }
 
     if ((lastUser.isNotEmpty || hasPendingImage) && !isPendingUserCommitted) {
+      final ChatMessageBubble pendingUserBubble = ChatMessageBubble(
+        showAvatar: false,
+        message: ChatMessage(
+          sender: 'User',
+          author: resolvedUserAuthor,
+          message: lastUser,
+          isUser: true,
+          timestamp: effectiveUserTime,
+          imagePath: hasPendingImage ? pendingUserImagePath : null,
+        ),
+      );
       splits.add(
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 2),
-          child: ChatMessageBubble(
-            showAvatar: false,
-            message: ChatMessage(
-              sender: 'User',
-              author: resolvedUserAuthor,
-              message: lastUser,
-              isUser: true,
-              timestamp: effectiveUserTime,
-              imagePath: hasPendingImage ? pendingUserImagePath : null,
-            ),
+          child: _buildUserMessageBubble(
+            bubble: pendingUserBubble,
+            rawText: lastUser,
+            revealKey: 'user_message_reveal_pending',
+            copyButtonKey: 'copy_user_message_btn_pending',
+            dict: effectiveDict,
           ),
         ),
       );

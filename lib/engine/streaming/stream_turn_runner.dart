@@ -125,6 +125,53 @@ extension AIEngineStreamTurnRunner on AIEngine {
     );
     if (explicitMention == null) return false;
 
+    if (isRemoteApiBackend && remoteApiReachable == false) {
+      final int myGenId = _streamGenerationId;
+      final pingResult = await pingRemoteApiNow(silent: true);
+      if (myGenId != _streamGenerationId || _disposed) return true;
+      final bool stillUnreachable = pingResult != null
+          ? !pingResult.reachable
+          : remoteApiReachable == false;
+      if (stillUnreachable) {
+        final String detail =
+            (pingResult?.error ?? remoteApiPingError ?? '').trim();
+        final String errorMessage = detail.isNotEmpty
+            ? 'Remote API server is unreachable ($detail).'
+            : 'Remote API server is unreachable.';
+        await log(
+          "mesh",
+          "warning",
+          "Aborted direct @${explicitMention.server.name} MCP dispatch: $errorMessage",
+          sendRemote: false,
+        );
+        if (myGenId != _streamGenerationId || _disposed) return true;
+        final orphanPath = chatData.lastImagePath ?? _turnImagePathForMemory;
+        final orphanChatId = _turnChatIdForMemory ?? chatData.currentChat;
+        chatData.lastImagePath = null;
+        _clearTurnVisualMemory();
+        if (orphanPath != null && orphanPath.isNotEmpty) {
+          unawaited(
+            chatData.purgeOrphanedTurnImage(orphanPath, chatId: orphanChatId),
+          );
+        }
+        _resetTurnLifecycleFlags();
+        _clearThoughtChunk();
+        isError = true;
+        lastAiCoreError = errorMessage;
+        status = errorMessage;
+        responseText = errorMessage;
+        streamingMessageTime = null;
+        streamingUserMessageTime = null;
+        _completeActiveTraceWithError(
+          errorMessage,
+          rawText: "",
+          committedText: "",
+        );
+        _notify();
+        return true;
+      }
+    }
+
     _generationStopwatch.reset();
     _generationStopwatch.start();
     _firstTokenMs = null;
@@ -908,6 +955,7 @@ extension AIEngineStreamTurnRunner on AIEngine {
             status = _dictValueOrFallback('error_status', 'Error');
             _clearThoughtChunk();
             responseText = event.error ?? "Unknown stream error";
+            _recordRemoteApiUnreachableIfNetworkError(event.error);
             await log("model", "error", responseText, sendRemote: false);
             await logger.logAiGeneration(
               success: false,

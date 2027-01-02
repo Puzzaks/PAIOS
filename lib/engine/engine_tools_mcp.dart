@@ -115,6 +115,65 @@ McpServerConfig _resolveNamedMcpTarget({
   return selectedServer;
 }
 
+String _normalizeMcpIdentifier(String raw) => raw
+    .trim()
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+    .replaceAll(RegExp(r'^_+|_+$'), '');
+
+String _stripLeadingMcpPrefix(String toolName) {
+  final trimmed = toolName.trim();
+  if (trimmed.toLowerCase().startsWith('mcp_') && trimmed.length > 4) {
+    return trimmed.substring(4);
+  }
+  return trimmed;
+}
+
+bool _appMatchesMcpServer(String app, McpServerConfig server) {
+  final lowerApp = app.trim().toLowerCase();
+  if (lowerApp.isEmpty) return false;
+  if (lowerApp == server.id.toLowerCase() ||
+      lowerApp == server.name.toLowerCase() ||
+      lowerApp == server.orchestratorToolName.toLowerCase()) {
+    return true;
+  }
+  final normApp = _normalizeMcpIdentifier(lowerApp);
+  if (normApp.isEmpty) return false;
+  final normId = _normalizeMcpIdentifier(server.id);
+  final normName = _normalizeMcpIdentifier(server.name);
+  final normOrch = _normalizeMcpIdentifier(server.orchestratorToolName);
+  if (normApp == normId || normApp == normName || normApp == normOrch) {
+    return true;
+  }
+  if (normApp.startsWith('mcp_') && normApp.length > 4) {
+    final strippedApp = normApp.substring(4);
+    if (strippedApp == normId || strippedApp == normName) {
+      return true;
+    }
+  }
+  return false;
+}
+
+McpToolDefinition? _findEnabledMcpSubTool(
+  McpServerConfig server,
+  String toolName,
+) {
+  final lowerTool = toolName.trim().toLowerCase();
+  if (lowerTool.isEmpty) return null;
+  if (lowerTool == server.orchestratorToolName.toLowerCase() ||
+      lowerTool == 'paios_mcp') {
+    return null;
+  }
+  final strippedLower = _stripLeadingMcpPrefix(lowerTool);
+  for (final tool in server.enabledTools) {
+    final candidate = tool.name.trim().toLowerCase();
+    if (candidate == lowerTool || candidate == strippedLower) {
+      return tool;
+    }
+  }
+  return null;
+}
+
 
 String? _trimOrNull(String? value) {
   final trimmed = value?.trim();
@@ -769,8 +828,15 @@ extension AIEngineToolsMcp on AIEngine {
   Future<void> _handleMcpServerUpdated(McpServerConfig updated) async {
     final idx = _mcpServers.indexWhere((s) => s.id == updated.id);
     if (idx == -1) return;
+    final existing = _mcpServers[idx];
     final next = List<McpServerConfig>.from(_mcpServers);
-    next[idx] = updated;
+    next[idx] = existing.copyWith(
+      oauthAccessToken: updated.oauthAccessToken,
+      oauthRefreshToken: updated.oauthRefreshToken,
+      oauthTokenExpiresAt: updated.oauthTokenExpiresAt,
+      clearOAuthTokenExpiresAt: updated.oauthTokenExpiresAt == null,
+      oauthScope: updated.oauthScope,
+    );
     _mcpServers = next;
     await _saveMcpServersToHive();
     if (!_disposed) {
@@ -824,6 +890,7 @@ extension AIEngineToolsMcp on AIEngine {
               current,
               args,
               fallbackRequest: lastPrompt,
+              requestedTool: current.orchestratorToolName,
             );
           },
         ),
@@ -832,31 +899,79 @@ extension AIEngineToolsMcp on AIEngine {
   }
 
   /// Resolves an MCP server config matching `(app, toolName)` by orchestrator
-  /// name, server ID/name, inner tool name, or `requestHint`.
+  /// name, enabled server `app` alias/slug, `paios_mcp` inner tool/hint, or a
+  /// unique enabled MCP sub-tool name (with optional leading `mcp_` stripped).
+  ///
+  /// Never hijacks internal PAIOS tools (`wikipedia_*`, `web_search`,
+  /// `weather`, `escalate_to_cloud`, etc.) or trusted M3x Mesh tools.
   McpServerConfig? _findMcpServerForToolCall(
     String app,
     String toolName, {
     String requestHint = '',
   }) {
-    final lowerTool = toolName.trim().toLowerCase();
+    final trimmedApp = app.trim();
+    final lowerApp = trimmedApp.toLowerCase();
+    final trimmedTool = toolName.trim();
+    final lowerTool = trimmedTool.toLowerCase();
+
+    // Never hijack internal PAIOS tools or built-in self tools.
+    if (lowerTool.isNotEmpty &&
+        (InternalToolsService.moduleForTool(trimmedTool) != null ||
+            lowerTool == 'escalate_to_cloud' ||
+            lowerTool == 'query_local_ai' ||
+            lowerTool == 'get_ai_status')) {
+      return null;
+    }
+    if (trimmedApp.isNotEmpty && lowerApp != 'paios_mcp') {
+      if (InternalToolsService.moduleById(trimmedApp) != null) {
+        return null;
+      }
+      final canonApp = AIEngine.canonicalExtensionId(trimmedApp);
+      if (canonApp != _selfPackageId && isMeshPackageTrusted(trimmedApp)) {
+        return null;
+      }
+    }
+
+    // 1. Exact orchestrator tool name match (preserves disabled-server errors).
     for (final server in _mcpServers) {
       if (server.orchestratorToolName.toLowerCase() == lowerTool) {
         return server;
       }
     }
-    if (app == 'paios_mcp' || lowerTool == 'paios_mcp') {
+
+    final enabledServers = _mcpServers
+        .where((s) => s.enabled && s.enabledTools.isNotEmpty)
+        .toList();
+
+    // 2. Match by `app` name against enabled MCP servers (display name / id / slug).
+    if (trimmedApp.isNotEmpty && lowerApp != 'paios_mcp') {
+      final appMatches = _mcpServers
+          .where((s) => s.enabled && _appMatchesMcpServer(trimmedApp, s))
+          .toList();
+      if (appMatches.length == 1) {
+        return appMatches.first;
+      }
+      if (appMatches.length > 1) {
+        final bySubTool = appMatches
+            .where((s) => _findEnabledMcpSubTool(s, trimmedTool) != null)
+            .toList();
+        if (bySubTool.length == 1) {
+          return bySubTool.first;
+        }
+      }
+    }
+
+    // 3. Explicit `paios_mcp` app/tool routing (supports `mcp_`-stripped sub-tools).
+    if (lowerApp == 'paios_mcp' || lowerTool == 'paios_mcp') {
       for (final server in _mcpServers) {
         if (server.id.toLowerCase() == lowerTool ||
-            server.name.toLowerCase() == lowerTool) {
+            server.name.toLowerCase() == lowerTool ||
+            _appMatchesMcpServer(trimmedTool, server)) {
           return server;
         }
       }
-      final enabledServers = _mcpServers
-          .where((s) => s.enabled && s.enabledTools.isNotEmpty)
-          .toList();
       for (final server in enabledServers) {
-        if (server.enabledTools
-            .any((t) => t.name.toLowerCase() == lowerTool)) {
+        if (_findEnabledMcpSubTool(server, trimmedTool) != null) {
           return server;
         }
       }
@@ -873,6 +988,22 @@ extension AIEngineToolsMcp on AIEngine {
         return enabledServers.first;
       }
     }
+
+    // 4. Match by sub-tool name alone (unique across enabled MCP servers),
+    //    never overriding a registered non-MCP tool.
+    final registeredTool =
+        trimmedTool.isNotEmpty ? toolRegistry.get(trimmedTool) : null;
+    final isRegisteredNonMcpTool =
+        registeredTool != null && registeredTool.app != 'paios_mcp';
+    if (!isRegisteredNonMcpTool && lowerTool.isNotEmpty) {
+      final subToolMatches = enabledServers
+          .where((s) => _findEnabledMcpSubTool(s, trimmedTool) != null)
+          .toList();
+      if (subToolMatches.length == 1) {
+        return subToolMatches.first;
+      }
+    }
+
     return null;
   }
 
@@ -892,9 +1023,6 @@ extension AIEngineToolsMcp on AIEngine {
       if (parsed == null) continue;
       final app = (parsed['app'] ?? '').toString().trim();
       final tool = (parsed['tool'] ?? '').toString().trim();
-      if (app != 'paios_mcp' && !tool.toLowerCase().startsWith('mcp_')) {
-        continue;
-      }
       final server = _findMcpServerForToolCall(app, tool);
       if (server != null && server.enabled && server.enabledTools.isNotEmpty) {
         return server;
@@ -905,11 +1033,17 @@ extension AIEngineToolsMcp on AIEngine {
 
   /// Runs the two-stage MCP sub-agent pipeline for `server` and returns a
   /// structured result map (or `{'error': ...}`) for final synthesis.
+  ///
+  /// When [requestedTool] (or the active `_lastToolCall?.tool`) matches an
+  /// enabled sub-tool on [server] (with optional leading `mcp_` stripped),
+  /// scopes execution directly to that sub-tool instead of re-routing across
+  /// the whole server catalog.
   Future<Map<String, dynamic>> _executeMcpOrchestratorTool(
     McpServerConfig server,
     Map<String, dynamic> arguments, {
     String fallbackRequest = '',
     int? myGenId,
+    String? requestedTool,
   }) async {
     final argRequest = (arguments['request'] ?? arguments['query'] ?? '')
         .toString()
@@ -917,17 +1051,44 @@ extension AIEngineToolsMcp on AIEngine {
     final userPrompt = fallbackRequest.trim().isNotEmpty
         ? fallbackRequest.trim()
         : lastPrompt.trim();
-    final request = AIEngine.buildEffectiveMcpRequest(
-      argRequest: argRequest,
-      userPrompt: userPrompt,
+
+    final effectiveRequestedTool =
+        (requestedTool ?? _lastToolCall?.tool ?? '').trim();
+    final matchedSubTool = _findEnabledMcpSubTool(
+      server,
+      effectiveRequestedTool,
     );
-    final targetServer = AIEngine.resolveNamedMcpTarget(
-      selectedServer: server,
-      requestText: request,
-      availableServers: _mcpServers,
-    );
+
+    final McpServerConfig targetServer;
+    final McpServerConfig pipelineServer;
+    final String request;
+    if (matchedSubTool != null) {
+      targetServer = server;
+      pipelineServer = server.copyWith(
+        tools: <McpToolDefinition>[matchedSubTool],
+      );
+      if (arguments.isNotEmpty) {
+        request = '${matchedSubTool.name} ${jsonEncode(arguments)}';
+      } else if (userPrompt.isNotEmpty) {
+        request = '${matchedSubTool.name}: $userPrompt';
+      } else {
+        request = matchedSubTool.name;
+      }
+    } else {
+      request = AIEngine.buildEffectiveMcpRequest(
+        argRequest: argRequest,
+        userPrompt: userPrompt,
+      );
+      targetServer = AIEngine.resolveNamedMcpTarget(
+        selectedServer: server,
+        requestText: request,
+        availableServers: _mcpServers,
+      );
+      pipelineServer = targetServer;
+    }
+
     final res = await _mcpPipeline.execute(
-      server: targetServer,
+      server: pipelineServer,
       userRequest: request,
       runModel: runIsolatedSubagentPrompt,
       preferredLocale: dict.locale,

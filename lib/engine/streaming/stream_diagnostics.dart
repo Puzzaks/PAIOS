@@ -19,9 +19,59 @@ bool _isCancellationError(dynamic error) {
   return str.contains('cancel');
 }
 
+bool _isRemoteApiNetworkError(dynamic error) {
+  if (error == null) return false;
+  if (error is SocketException || error is TimeoutException) return true;
+  final str = error.toString().toLowerCase();
+  return str.contains('socketexception') ||
+      str.contains('clientexception') ||
+      str.contains('timeoutexception') ||
+      str.contains('connection refused') ||
+      str.contains('failed host lookup') ||
+      str.contains('connection reset') ||
+      str.contains('connection timed out') ||
+      str.contains('timed out') ||
+      str.contains('network is unreachable');
+}
+
+String _conciseRemoteApiNetworkReason(dynamic error) {
+  final raw = error?.toString().trim() ?? '';
+  final lower = raw.toLowerCase();
+  if (lower.contains('connection refused')) return 'Connection refused';
+  if (lower.contains('failed host lookup')) return 'Failed host lookup';
+  if (error is TimeoutException ||
+      lower.contains('timeoutexception') ||
+      lower.contains('timed out')) {
+    return 'Connection timed out';
+  }
+  if (lower.contains('connection reset')) return 'Connection reset';
+  if (lower.contains('network is unreachable')) return 'Network is unreachable';
+  if (raw.isEmpty) return 'Server unreachable';
+  final singleLine = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (singleLine.length <= 140) return singleLine;
+  return '${singleLine.substring(0, 137)}...';
+}
+
 /// Stream error classification, finish-reason normalization, and eval trace
 /// failure reporting for `AIEngine`.
 extension AIEngineStreamDiagnostics on AIEngine {
+  /// Immediately flips the active Remote API profile to unreachable when a
+  /// network/connection failure occurs so Model Selector & Settings update
+  /// without waiting for the next 60s periodic ping.
+  void _recordRemoteApiUnreachableIfNetworkError(dynamic e) {
+    if (!isRemoteApiBackend || !_isRemoteApiNetworkError(e)) return;
+    final profile = activeRemoteApiProfile ?? _pingTargetRemoteApiProfile;
+    if (profile == null || profile.id.isEmpty) return;
+    remoteApiService.recordPingResult(
+      profile.id,
+      RemotePingResult(
+        reachable: false,
+        error: _conciseRemoteApiNetworkReason(e),
+        checkedAt: DateTime.now(),
+      ),
+    );
+  }
+
   /// Sets the error state
   void analyzeError(String action, dynamic e) {
     isAvailable = false;
@@ -31,6 +81,7 @@ extension AIEngineStreamDiagnostics on AIEngine {
     _resetTurnLifecycleFlags();
     lastAiCoreError = e?.toString() ?? "";
     status = "Error during $action: ${e.toString()}";
+    _recordRemoteApiUnreachableIfNetworkError(e);
     _notify();
   }
 

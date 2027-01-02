@@ -96,6 +96,83 @@ class ChatPageState extends State<ChatPage> {
     return !engine.isBackendReady;
   }
 
+  String _conciseErrorText(String raw) {
+    final String normalized = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (normalized.length <= 240) return normalized;
+    return '${normalized.substring(0, 237)}...';
+  }
+
+  String _buildErrorBannerSubtitle(PaiosChatController engine) {
+    final String statusText = engine.status.trim();
+    final String genericErrorTitle =
+        engine.dict.value('chat_error_title').trim();
+    final bool isGenericStatus = statusText.isEmpty ||
+        statusText.toLowerCase() == 'error' ||
+        (genericErrorTitle.isNotEmpty &&
+            statusText.toLowerCase() == genericErrorTitle.toLowerCase());
+
+    if (!isGenericStatus) {
+      return _conciseErrorText(statusText);
+    }
+
+    final String responseErr = engine.responseText.trim();
+    if (responseErr.isNotEmpty && responseErr.toLowerCase() != 'error') {
+      return _conciseErrorText(responseErr);
+    }
+
+    try {
+      final dynamic dyn = engine;
+      final String lastErr = (dyn.lastAiCoreError as String?)?.trim() ?? '';
+      if (lastErr.isNotEmpty) {
+        return _conciseErrorText(lastErr);
+      }
+      if (engine.backendState.isRemoteApi) {
+        final String pingErr =
+            (dyn.remoteApiPingError as String?)?.trim() ?? '';
+        if (pingErr.isNotEmpty) {
+          return _conciseErrorText(pingErr);
+        }
+      }
+    } catch (_) {}
+
+    if (statusText.isNotEmpty) {
+      return _conciseErrorText(statusText);
+    }
+    return (_isRemoteApiActive(engine) || _isLlamaBackend(engine))
+        ? engine.dict.value('chat_error_title')
+        : engine.dict.value('chat_aicore_unavailable_desc');
+  }
+
+  Future<void> _recheckRemoteApiConnection(PaiosChatController engine) async {
+    HapticFeedback.lightImpact();
+    try {
+      final dynamic dyn = engine;
+      final dynamic result = await dyn.pingRemoteApiNow();
+      final bool reachable = result != null
+          ? result.reachable == true
+          : dyn.remoteApiReachable == true;
+      if (reachable) {
+        dyn.isError = false;
+        dyn.isAvailable = true;
+        dyn.status = '';
+        dyn.notifyListeners();
+      } else if (result != null) {
+        final String err = (result.error?.toString().trim() ?? '');
+        dyn.status = err.isNotEmpty
+            ? 'Remote API server is unreachable ($err).'
+            : 'Remote API server is unreachable.';
+        dyn.notifyListeners();
+      }
+    } catch (_) {
+      try {
+        final dynamic dyn = engine;
+        dyn.isError = false;
+        dyn.status = '';
+        dyn.notifyListeners();
+      } catch (_) {}
+    }
+  }
+
   bool _supportsImageAttachment(PaiosChatController engine) =>
       engine.supportsImageAttachment;
 
@@ -1030,22 +1107,8 @@ class ChatPageState extends State<ChatPage> {
                                                               : aiCoreUnavailable
                                                                   ? engine.dict.value(
                                                                       "chat_aicore_unavailable_desc")
-                                                                  : (engine.status
-                                                                          .isNotEmpty
-                                                                      ? engine
-                                                                          .status
-                                                                      : (_isRemoteApiActive(
-                                                                                  engine) ||
-                                                                              _isLlamaBackend(
-                                                                                  engine)
-                                                                          ? engine
-                                                                              .dict
-                                                                              .value(
-                                                                                  "chat_error_title")
-                                                                          : engine
-                                                                              .dict
-                                                                              .value(
-                                                                                  "chat_aicore_unavailable_desc"))),
+                                                                  : _buildErrorBannerSubtitle(
+                                                                      engine),
                                                       style: textTheme
                                                           .bodySmall
                                                           ?.copyWith(
@@ -1240,9 +1303,12 @@ class ChatPageState extends State<ChatPage> {
                                                     engine.setDemoMode(true);
                                                   },
                                                 ),
-                                              if (!isLlamaUnloaded &&
-                                                  !isRemoteApiUnconfigured)
+                                              if (engine.backendState.id ==
+                                                  PaiosBackendId.aicore)
                                                 TextButton.icon(
+                                                  key: const ValueKey<String>(
+                                                    'chat_error_recheck_aicore_btn',
+                                                  ),
                                                   style: TextButton.styleFrom(
                                                     foregroundColor:
                                                         scheme.onErrorContainer,
@@ -1267,6 +1333,35 @@ class ChatPageState extends State<ChatPage> {
                                                         .clear();
                                                     engine.checkEngine();
                                                   },
+                                                )
+                                              else if (engine.backendState.id ==
+                                                      PaiosBackendId
+                                                          .remoteApi &&
+                                                  !isRemoteApiUnconfigured)
+                                                TextButton.icon(
+                                                  key: const ValueKey<String>(
+                                                    'chat_error_recheck_remote_btn',
+                                                  ),
+                                                  style: TextButton.styleFrom(
+                                                    foregroundColor:
+                                                        scheme.onErrorContainer,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                  icon: const Icon(
+                                                    Icons.refresh_rounded,
+                                                    size: 18,
+                                                  ),
+                                                  label: const Text(
+                                                    'Re-check Connection',
+                                                  ),
+                                                  onPressed: () =>
+                                                      _recheckRemoteApiConnection(
+                                                    engine,
+                                                  ),
                                                 ),
                                               if (supportsNativeSettingsPages) ...[
                                                 TextButton.icon(

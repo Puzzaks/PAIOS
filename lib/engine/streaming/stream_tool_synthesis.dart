@@ -249,16 +249,12 @@ extension AIEngineStreamToolSynthesis on AIEngine {
     _activeTurnTraceCollector?.resetDisplayedTextBaseline();
     final Stopwatch toolSw = Stopwatch()..start();
 
-    final McpServerConfig? mcpServer = (effectiveApp == 'paios_mcp' ||
-            call.tool == 'paios_mcp' ||
-            call.tool.startsWith('mcp_'))
-        ? _findMcpServerForToolCall(
-            effectiveApp,
-            call.tool,
-            requestHint:
-                '${effectiveArgs['request'] ?? ''} $effectiveOriginalPrompt',
-          )
-        : null;
+    final McpServerConfig? mcpServer = _findMcpServerForToolCall(
+      effectiveApp,
+      call.tool,
+      requestHint:
+          '${effectiveArgs['request'] ?? ''} $effectiveOriginalPrompt',
+    );
 
     final M3xToolResult toolResult;
     if (mcpServer != null) {
@@ -275,6 +271,7 @@ extension AIEngineStreamToolSynthesis on AIEngine {
           effectiveArgs,
           fallbackRequest: effectiveOriginalPrompt,
           myGenId: myGenId,
+          requestedTool: call.tool,
         );
         if (mcpResult.containsKey('error') &&
             mcpResult['error'] != null &&
