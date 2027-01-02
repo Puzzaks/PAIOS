@@ -1,3 +1,13 @@
+## Update 1.12.8 ([1.12.8] - 2027-01-02) — Pre-Release
+#### Multi-Turn Session Caching, GPU VRAM Safety, In-App Wiki, Cloud Handoff & Unified Inference Router
+- **ML Kit GenAI `sessionId` Multi-Turn Caching (`#107`)**: Deterministic rotating per-chat & Android Overlay session IDs with graceful legacy AICore fallback.
+- **GPU Offloading, VRAM Telemetry & Memory Safety (`#159`)**: VRAM-budget GPU offload (`5%`–`100%` slider), live post-load `Free VRAM`, Vulkan OOM crash guard + `mmproj` CPU fallback, auto-unload of Local GGUF when switching backends, and Android `onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL)` guard.
+- **In-App PAIOS Wiki Reader (`#123`)**: 14 bundled PAIOS Wiki pages with 3-Tier SWR caching, `PAIOS` / `ML Kit` switcher, in-app cross-links, and top-bar Search.
+- **In-Character Cloud Gemini Handoff (`#112`)**: On-device in-character handoff note composer, Material 3 preview & edit sheet, and `escalate_to_cloud` internal tool.
+- **Performance & Virtualization (`#78`)**: Root `Selector` rebuild isolation, `IntroPage` unmount after onboarding, `ListView.builder` / `SliverList.builder` virtualization for Chat & Logs.
+- **Desktop, Keyboard & UX Polish (`#170`)**: Remappable keyboard shortcuts, configurable `Escape` behavior, mouse back/forward navigation, wide-screen Chat Settings unlocked during active generation, opaque Settings split-pane surfaces, user message select/copy, and 8-connection parallel HTTP Range HF downloader.
+- **Unified Inference Router, BYOK & MCP**: Unified `InferenceBackendAdapter` router (Phases 1 & 2), BYOK periodic `/models` reachability pings with greyed-out unreachable status & backend-aware error banner, MCP sub-tool alias routing, in-place tool call preambles, structured-role prompt cleanup, GGUF thinking triggers & `<reasoning>`/`<|begin_of_thought|>`/`<|thought|>` tag parsing, plus 4-wave domain-driven modularization & `ARCHITECTURE.md`.
+
 ## Update 1.12.7 ([1.12.7] - 2027-01-01) — Pre-Release
 #### Vision GGUF Tool-Hallucination Fix & WebUI Session Pairing Gate
 - **Fixed Vision GGUF Hallucinating `{"tool": "query_image"}` (`#168`, `engine_streaming.dart`, `prompt.dart`, `llama_local_service.dart`)**: Suppressed `### [AVAILABLE TOOLS]` injection on attached-image turns, strengthened the plain-text vision cue so vision GGUFs describe attached images directly instead of inventing tool JSON, added `_isKnownActiveTool()` validation to route unknown/hallucinated tool JSON into tool-free fallback while preserving `lastImagePath`, and hardened `mmproj` auto-pairing when `_localModels` is empty.
