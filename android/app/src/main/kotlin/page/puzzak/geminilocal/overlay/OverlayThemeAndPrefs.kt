@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import org.json.JSONObject
 import page.puzzak.geminilocal.*
 
+/** Resolved Material 3 color tokens used by the native Android overlay sheet and bubbles. */
 data class ThemePalette(
     val cardBg: Int,
     val surfaceContainer: Int,
@@ -130,6 +131,7 @@ class OverlayThemeAndPrefs(
         }
     }
 
+    /** Resolves Material You dynamic colors (API 31+) merged with Flutter theme prefs, or a dark teal fallback palette. */
     fun resolveThemePalette(): ThemePalette {
         val prefs = activity.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val cachedPrimary = getSafeColorPref(prefs, "flutter.theme_color_primary")
@@ -214,6 +216,7 @@ class OverlayThemeAndPrefs(
         }
     }
 
+    /** Returns true when `libpaios_llama.so` is loaded and the configured GGUF model file exists on disk. */
     fun hasValidConfiguredGgufModel(): Boolean {
         if (!PaiosLlamaBridge.isLibraryLoaded) return false
         val path = getConfiguredGgufModelPath()
@@ -222,6 +225,7 @@ class OverlayThemeAndPrefs(
         return file.exists() && file.isFile
     }
 
+    /** Returns true if local GGUF inference is explicitly selected or active via AICore-unavailable fallback. */
     fun isLocalGgufBackendActive(): Boolean {
         if (!hasValidConfiguredGgufModel()) return false
         val backend = try {
@@ -279,6 +283,7 @@ class OverlayThemeAndPrefs(
         }
     }
 
+    /** Reads the Flutter-persisted sampling temperature (including Flutter's base64-prefixed double format), clamped to `[0, 1]`. */
     fun resolveTemperatureSetting(): Float {
         return try {
             val prefs = activity.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -296,6 +301,7 @@ class OverlayThemeAndPrefs(
         }
     }
 
+    /** Returns true if [targetPkg] shares this app's signing certificate. */
     fun hasMatchingSigningCertificate(targetPkg: String): Boolean {
         if (targetPkg.isBlank()) return false
         if (targetPkg == activity.packageName) return true
@@ -308,6 +314,7 @@ class OverlayThemeAndPrefs(
         }
     }
 
+    /** Checks whether a Mesh extension package is enabled in prefs (defaulting to true for same-signature sibling apps). */
     fun isExtensionEnabledInPrefs(
         appPackage: String,
         canonicalAppIdResolver: (String) -> String
@@ -360,6 +367,7 @@ class OverlayThemeAndPrefs(
         return "system_default"
     }
 
+    /** Loads and interpolates the active persona markdown (`%appname%`, `%appversion%`, `%devname%`) from assets or prefs. */
     fun resolveActivePersonaContent(): String {
         val personaId = resolveActivePersona()
         if (personaId == "system_blank") return ""
@@ -428,6 +436,7 @@ class OverlayThemeAndPrefs(
             .trim()
     }
 
+    /** Resolves the OS-verified launching package via `callingActivity` or `launchedFromPackage` (API 34+). */
     fun resolveVerifiedCallingPackage(): String? {
         val fromCallingActivity = activity.callingActivity?.packageName?.trim()
         if (!fromCallingActivity.isNullOrEmpty()) return fromCallingActivity
@@ -442,6 +451,7 @@ class OverlayThemeAndPrefs(
         return null
     }
 
+    /** Verifies whether [callerPkg] is permitted to invoke silent headless RPC mode without UI. */
     fun isCallerAuthorizedForSilentMode(
         callerPkg: String?,
         canonicalAppIdResolver: (String) -> String

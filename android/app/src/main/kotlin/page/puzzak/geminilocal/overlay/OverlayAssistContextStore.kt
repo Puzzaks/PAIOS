@@ -39,6 +39,7 @@ class OverlayAssistContextStore(
         const val SCREEN_CONTEXT_TTL_TURNS = PaiosModelHelper.SCREEN_CONTEXT_TTL_TURNS
     }
 
+    /** Snapshot of the currently available screen context (screenshot, assist text, mesh text) for `inspect_screen`. */
     data class ScreenInspectSnapshot(
         val bitmap: Bitmap?,
         val assistText: String?,
@@ -251,6 +252,7 @@ class OverlayAssistContextStore(
         return pendingScreenTurnsRemaining > 0 && hasAnyPendingScreenContent()
     }
 
+    /** Recycles [bitmap] only if it is no longer referenced by any active overlay session, attachment, or assist cache slot. */
     fun recycleBitmapSafely(bitmap: Bitmap?) {
         if (bitmap == null) return
         if (bitmap === activeInspectScreenBitmap ||
@@ -268,6 +270,7 @@ class OverlayAssistContextStore(
         }
     }
 
+    /** Replaces [pendingScreenBitmap] and safely recycles the previous bitmap if unreferenced. */
     fun replacePendingScreenBitmap(newBitmap: Bitmap?) {
         val oldBitmap = pendingScreenBitmap
         pendingScreenBitmap = newBitmap
@@ -276,6 +279,7 @@ class OverlayAssistContextStore(
         }
     }
 
+    /** Clears all pending screen-context fields and optionally recycles [pendingScreenBitmap]. */
     fun clearPendingScreenContext(recycleBitmap: Boolean = true) {
         val oldBitmap = pendingScreenBitmap
         pendingScreenBitmap = null
@@ -289,6 +293,7 @@ class OverlayAssistContextStore(
         }
     }
 
+    /** Decrements the screen-context TTL once for [turnId] and clears/updates the badge when expired. */
     fun consumePendingScreenTurnIfNeeded(turnId: Long) {
         if (state.activeTurnIdPendingTtlConsume != turnId) return
         state.activeTurnIdPendingTtlConsume = -1L
@@ -303,6 +308,7 @@ class OverlayAssistContextStore(
         }
     }
 
+    /** Captures an immutable snapshot of active pending screen context and pins its bitmap against premature recycling. */
     fun captureScreenInspectSnapshot(): ScreenInspectSnapshot? {
         if (pendingScreenTurnsRemaining <= 0 || !hasAnyPendingScreenContent()) {
             return null
@@ -329,6 +335,7 @@ class OverlayAssistContextStore(
         state.pendingCameraPhotoFile = null
     }
 
+    /** Applies EXIF rotation/flip transforms to [bitmap], recycling the source if a new bitmap is allocated. */
     private fun applyExifOrientation(bitmap: Bitmap, exif: ExifInterface?): Bitmap {
         if (exif == null) return bitmap
         val orientation = exif.getAttributeInt(

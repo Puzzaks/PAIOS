@@ -66,6 +66,7 @@ bool _isVerboseToolDescription(String? desc) {
       lower.startsWith('searches official ');
 }
 
+/// Converts raw snake_case/camelCase tool identifiers into concise human-readable status titles.
 String _humanizeToolName(String toolName, {String appName = '', Dictionary? dict}) {
   final trimmed = toolName.trim();
   if (trimmed.isEmpty) {
@@ -182,6 +183,7 @@ String _humanizeToolName(String toolName, {String appName = '', Dictionary? dict
   return words.length > 1 ? '$capitalized ${words.skip(1).join(' ')}' : capitalized;
 }
 
+/// Normalized representation of a raw tool result string, distinguishing JSON-RPC/MCP/engine errors.
 class _ParsedToolResult {
   final bool hasResult;
   final bool isError;

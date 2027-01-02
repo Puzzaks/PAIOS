@@ -1,6 +1,8 @@
 part of '../extensions.dart';
 
+/// Tile builder and navigation helpers for Remote MCP server entries in `ExtensionsSettingsPage`.
 extension _ExtensionsMcpServerTile on _ExtensionsSettingsPageState {
+  /// Renders a Remote MCP server row showing sync/error status, enabled tool counts, and toggle switch.
   Widget _buildMcpServerTile(
     BuildContext context,
     AIEngine engine,

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:http/http.dart' as http;
 
+/// Immutable announcement item supporting localized text, scheduling windows, and version/flavor targeting.
 class NewsItem {
   final String id;
   final String category;
@@ -131,6 +132,7 @@ class NewsItem {
 
   String localizedCtaLabel(String lang) => _pickLocalized(ctaLabelMap, lang);
 
+  /// Returns whether this item has a valid `id` and falls within its `[startsAt, expiresAt)` UTC window.
   bool isActiveAt(DateTime nowUtc) {
     if (id.isEmpty) return false;
     if (startsAt != null && nowUtc.isBefore(startsAt!)) {
@@ -143,6 +145,8 @@ class NewsItem {
   }
 }
 
+/// Singleton `ChangeNotifier` repository for PAIOS news announcements with Hive caching,
+/// bundled asset fallback, read-state tracking, and 6-hour throttled SWR refresh.
 class NewsRepository extends ChangeNotifier {
   static final NewsRepository instance = NewsRepository._();
 
@@ -179,6 +183,7 @@ class NewsRepository extends ChangeNotifier {
     return Hive.isBoxOpen(_boxName) ? Hive.box<dynamic>(_boxName) : null;
   }
 
+  /// Decodes raw feed JSON, filters to items active at `nowUtc`, and sorts by descending priority.
   static List<NewsItem>? _parseAndFilterFeed(String rawJson, DateTime nowUtc) {
     final dynamic decoded = jsonDecode(rawJson);
     List<dynamic>? rawItems;
@@ -230,6 +235,7 @@ class NewsRepository extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Marks a single news item as read and persists the updated read set to Hive.
   Future<void> markAsRead(String id) async {
     if (id.isEmpty) return;
     if (_readIds.add(id)) {
@@ -238,6 +244,7 @@ class NewsRepository extends ChangeNotifier {
     }
   }
 
+  /// Marks all currently loaded news items as read and persists to Hive.
   Future<void> markAllAsRead() async {
     bool changed = false;
     for (final item in _items) {
@@ -251,6 +258,7 @@ class NewsRepository extends ChangeNotifier {
     }
   }
 
+  /// Ensures cached or bundled news items are loaded, then kicks off a throttled background refresh.
   Future<void> ensureInitialized() {
     if (_initialized) {
       unawaited(refresh(force: false));
@@ -302,6 +310,7 @@ class NewsRepository extends ChangeNotifier {
     unawaited(refresh(force: false));
   }
 
+  /// Fetches the latest news feed from GitHub and updates the Hive cache (failing silently offline).
   Future<void> refresh({bool force = true}) async {
     if (_isRefreshing) return;
     if (!force &&

@@ -116,6 +116,8 @@ int _variantReadinessRank(
 }
 
 
+/// AICore model capability probing, variant selection/deduplication, Demo Mode
+/// lifecycle, and variant download triggers for `AIEngine`.
 extension AIEngineModels on AIEngine {
   bool _modelBool(String key, {bool defaultValue = false}) {
     if (!modelInfo.containsKey(key) || modelInfo[key] == null) {
@@ -170,6 +172,8 @@ extension AIEngineModels on AIEngine {
     return true;
   }
 
+  /// Reconciles persisted `modelReleaseStage` / `modelPreference` with
+  /// hardware-reported capabilities when a requested combo is unsupported.
   Future<bool> _syncConfigWithModelCapabilities() async {
     bool changed = false;
     final syncedStage = AppConfig.normalizeReleaseStage(
@@ -720,6 +724,7 @@ extension AIEngineModels on AIEngine {
             .toList(),
       );
 
+  /// Persists the thinking-mode toggle to `AppConfig`.
   Future<void> setEnableThinking(bool value) async {
     config.enableThinking = value;
     await config.saveModelConfig();
@@ -727,12 +732,14 @@ extension AIEngineModels on AIEngine {
   }
 
   bool get showLiveThoughts => config.showLiveThoughts;
+  /// Persists whether live thought-process bubbles are shown during streaming.
   Future<void> setShowLiveThoughts(bool value) async {
     config.showLiveThoughts = value;
     await config.saveModelConfig();
     _notify();
   }
 
+  /// Persists whether per-turn performance metrics (TTFT, tok/s) are displayed.
   Future<void> setShowPerformanceStats(bool value) async {
     config.showPerformanceStats = value;
     await config.saveModelConfig();
@@ -740,6 +747,8 @@ extension AIEngineModels on AIEngine {
     _notify();
   }
 
+  /// Switches AICore `releaseStage` and/or `preference`, re-probing native
+  /// capabilities and broadcasting the updated model state.
   Future<void> setModelConfiguration({
     String? releaseStage,
     String? preference,
@@ -818,12 +827,15 @@ extension AIEngineModels on AIEngine {
     }
   }
 
+  /// Returns the tracked download state for `(stage, pref)`, if any.
   PaiosVariantDownloadState? downloadStateFor(String stage, String pref) {
     final key =
         '${AppConfig.normalizeReleaseStage(stage)}:${AppConfig.normalizePreference(pref)}';
     return variantDownloads[key];
   }
 
+  /// Queries native AICore for current model info and variant capabilities
+  /// (with a 12s timeout) and updates availability flags.
   Future<void> refreshModelInfo() async {
     if (_disposed) return;
     if (isDemoMode) {
@@ -869,6 +881,8 @@ extension AIEngineModels on AIEngine {
     }
   }
 
+  /// Triggers a background AICore download for a specific `(releaseStage,
+  /// preference)` variant without changing the currently active model config.
   Future<void> downloadVariant(String releaseStage, String preference) async {
     if (isDemoMode || !_isAndroidPlatform) return;
     final stage = AppConfig.normalizeReleaseStage(releaseStage);
@@ -979,6 +993,7 @@ extension AIEngineModels on AIEngine {
     }
   }
 
+  /// Triggers an AICore download for the currently configured model variant.
   Future<void> downloadSelectedModel() async {
     if (isDemoMode || !_isAndroidPlatform) return;
     if (isDownloadingModel) return;

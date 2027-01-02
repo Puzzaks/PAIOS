@@ -5,6 +5,7 @@ import '../../../engine.dart';
 import '../../../services/hf_gguf_service.dart';
 import '../../../services/llama_local_service.dart';
 
+/// Tracks a Hugging Face repo + GGUF file pair across active downloads and post-queue failure reconciliation.
 class HfTrackedDownload {
   final String repoId;
   final HfGgufFile file;
@@ -15,6 +16,7 @@ class HfTrackedDownload {
   });
 }
 
+/// Pinned progress banner displaying active GGUF download percentage, speed, ETA, and cancel action.
 class HfPinnedDownloadBanner extends StatelessWidget {
   final AIEngine engine;
   final LlamaLocalService llama;
@@ -140,6 +142,7 @@ class HfPinnedDownloadBanner extends StatelessWidget {
   }
 }
 
+/// Collapsible banner listing queued GGUF downloads waiting behind the active transfer.
 class HfDownloadQueueBanner extends StatelessWidget {
   final AIEngine engine;
   final LlamaLocalService llama;

@@ -1,6 +1,9 @@
 part of '../../engine.dart';
 
+/// Offline Lorem Ipsum Demo Mode streaming runner for `AIEngine`.
 extension AIEngineStreamDemoRunner on AIEngine {
+  /// Simulates a full streaming turn (thoughts, optional tool call/result, and
+  /// prose) via `PaiosDemoService` without touching native inference backends.
   Future<void> _runDemoGenerateStream({
     required bool submittedViaVoice,
     String? promptOverride,

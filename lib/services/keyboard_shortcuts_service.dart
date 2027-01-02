@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// Global keyboard shortcut actions supported across desktop and web shells.
 enum PaiosShortcutAction {
   newChat,
   openSettings,
@@ -31,6 +32,8 @@ enum PaiosShortcutAction {
   };
 }
 
+/// Configures whether pressing `Escape` during chat generation stops inference
+/// first or always navigates back immediately.
 enum ChatEscapeBehavior {
   stopGenerationFirst,
   alwaysNavigateBack;
@@ -49,6 +52,8 @@ enum ChatEscapeBehavior {
   }
 }
 
+/// Immutable logical key plus modifier-key combination for shortcut matching
+/// and JSON persistence.
 @immutable
 class PaiosKeyCombo {
   final int keyId;
@@ -65,6 +70,7 @@ class PaiosKeyCombo {
     this.meta = false,
   });
 
+  /// Returns `true` when `event` matches `keyId` and the exact modifier state.
   bool matchesEvent(KeyDownEvent event) {
     if (event.logicalKey.keyId != keyId) return false;
     final hw = HardwareKeyboard.instance;
@@ -84,6 +90,7 @@ class PaiosKeyCombo {
     return parts.join(' + ');
   }
 
+  /// Formats a `LogicalKeyboardKey` ID into a compact display name (e.g. `Esc`, `,`).
   static String _formatKeyLabel(int keyId) {
     if (keyId == LogicalKeyboardKey.arrowLeft.keyId) return 'Left';
     if (keyId == LogicalKeyboardKey.arrowRight.keyId) return 'Right';
@@ -119,6 +126,7 @@ class PaiosKeyCombo {
     'meta': meta,
   };
 
+  /// Deserializes a `PaiosKeyCombo` from a persisted JSON map, returning `null` if invalid.
   static PaiosKeyCombo? fromJson(dynamic raw) {
     if (raw is! Map) return null;
     final rawKeyId = raw['keyId'];
@@ -153,6 +161,7 @@ class PaiosKeyCombo {
   String toString() => displayLabel;
 }
 
+/// Built-in default key bindings for all `PaiosShortcutAction` entries.
 class PaiosShortcutDefaults {
   PaiosShortcutDefaults._();
 
@@ -191,6 +200,7 @@ class PaiosShortcutDefaults {
       );
 }
 
+/// Singleton bridge routing global keyboard shortcuts to active UI callbacks.
 class PaiosShortcutDispatcher {
   PaiosShortcutDispatcher._();
 
@@ -206,6 +216,7 @@ class PaiosShortcutDispatcher {
   VoidCallback? onFocusComposer;
 }
 
+/// Bounded browser-style forward navigation stack for `Alt+Left` / `Alt+Right`.
 class PaiosNavigationHistory {
   PaiosNavigationHistory._();
 
@@ -217,6 +228,7 @@ class PaiosNavigationHistory {
       <({String label, VoidCallback replay})>[];
   bool _isReplayingForward = false;
 
+  /// Pushes a popped route replay callback onto the forward stack (capped at `maxEntries`).
   void recordPopped(String label, VoidCallback replay) {
     if (_isReplayingForward) return;
     _forwardStack.add((label: label, replay: replay));
@@ -232,6 +244,7 @@ class PaiosNavigationHistory {
 
   bool get canGoForward => _forwardStack.isNotEmpty;
 
+  /// Replays the most recently popped route, suppressing re-entrant stack mutations.
   bool goForward() {
     if (_forwardStack.isEmpty) return false;
     final entry = _forwardStack.removeLast();

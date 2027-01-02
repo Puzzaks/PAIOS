@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import page.puzzak.geminilocal.*
 
+/** Result of a single streaming inference attempt (either completed text or a failure with any partial output). */
 sealed class StreamAttemptResult {
     data class Completed(
         val text: String,
@@ -21,6 +22,7 @@ sealed class StreamAttemptResult {
     data class Failed(val error: Throwable, val partialText: String) : StreamAttemptResult()
 }
 
+/** Parsed split of raw local-GGUF output into thinking trace, user-visible answer text, and open-think state. */
 data class ParsedGgufThinkResult(
     val thought: String,
     val text: String,
@@ -61,11 +63,13 @@ class OverlayGgufStreamBridge(
         )
     }
 
+    /** Strips leaked GGUF chat-template control tokens (e.g. `<|im_end|>`, `<end_of_turn>`) from output text. */
     fun sanitizeLocalGgufOutput(text: String): String {
         if (text.isEmpty() || !text.contains('<')) return text
         return GGUF_LEAKED_CONTROL_TOKENS_REGEX.replace(text, "")
     }
 
+    /** Splits `<think>`/`<thought>`/`<|channel>thought` blocks from visible text, suppressing partial trailing tags mid-stream. */
     fun splitLocalGgufThinkTags(
         raw: String,
         isFinal: Boolean,
@@ -160,6 +164,7 @@ class OverlayGgufStreamBridge(
         return ParsedGgufThinkResult(thought = thought, text = text, isInsideThink = inThink)
     }
 
+    /** Selects the most recent `(role, content)` chat turns within [maxTurns] and [maxChars] for GGUF prompt formatting. */
     fun recentLocalGgufHistoryTurns(
         maxTurns: Int = 10,
         maxChars: Int = 3600
@@ -178,6 +183,7 @@ class OverlayGgufStreamBridge(
         return selected.asReversed()
     }
 
+    /** Formats system, history, and user turns via the loaded GGUF chat template and pre-closes or enters thinking tags. */
     fun buildLocalGgufChatPrompt(
         systemBlock: String,
         historyTurns: List<Pair<String, String>>,
@@ -219,6 +225,7 @@ class OverlayGgufStreamBridge(
         return Pair(formatted, startsInsideThink)
     }
 
+    /** Streams tokens from [PaiosLlamaRuntime] into [bubbleViews] on the main thread, detecting tool calls and TTS chunks. */
     suspend fun executeLocalGgufStreamAttempt(
         systemBlock: String,
         historyTurns: List<Pair<String, String>>,
@@ -385,6 +392,7 @@ class OverlayGgufStreamBridge(
         }
     }
 
+    /** Runs a non-thinking one-shot GGUF generation on secondary sequence `seqId = 1` and returns trimmed output text. */
     suspend fun runLocalGgufOneShot(
         systemPrompt: String,
         userPrompt: String,

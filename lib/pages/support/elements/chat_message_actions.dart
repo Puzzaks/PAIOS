@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 
 import 'chat_markdown_helpers.dart';
 
+/// Builds the action bar beneath an AI message (read aloud, copy, share, Cloud Gemini handoff, and perf stats).
 Widget buildAiMessageActions({
   required BuildContext context,
   required String aiText,
@@ -225,6 +226,7 @@ Widget buildAiMessageActions({
   );
 }
 
+/// Renders a tappable network image thumbnail that opens a pinch-to-zoom lightbox dialog.
 Widget buildRemoteImageThumbnail(
   BuildContext context,
   String imageUrl,

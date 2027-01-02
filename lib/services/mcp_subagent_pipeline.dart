@@ -508,6 +508,7 @@ class McpSubagentPipeline {
     return _correctableErrorPattern.hasMatch(trimmed);
   }
 
+  /// Extracts repaired arguments JSON from the self-healing retry turn, accepting either wrapped or bare objects.
   static Map<String, dynamic>? _parseRepairArgs(
     String rawOutput,
     McpToolDefinition tool,
@@ -565,6 +566,7 @@ class McpSubagentPipeline {
     return props is Map && props.isNotEmpty;
   }
 
+  /// Parses the Stage 1 router's JSON response and validates the chosen tool name against enabled tools.
   static ({String tool, Map<String, dynamic> arguments})? _parseRouterJson(
     String rawOutput, {
     required List<McpToolDefinition> shortlisted,
@@ -646,6 +648,7 @@ class McpSubagentPipeline {
     return '${sanitized.substring(0, maxChars - 1).trimRight()}…';
   }
 
+  /// Fallback when small-model router JSON fails: rescues plain-text tool mentions or trivial single-arg shortlisted tools.
   static ({String tool, Map<String, dynamic> arguments, String strategy})?
       _rescueRouterSelection(
     String rawOutput, {
@@ -740,6 +743,7 @@ class McpSubagentPipeline {
     return _scanFirstJsonMap(trimmed);
   }
 
+  /// Scans `cleaned` for the first balanced JSON object while respecting string escapes.
   static Map<String, dynamic>? _scanFirstJsonMap(String cleaned) {
     try {
       final decoded = jsonDecode(cleaned);
@@ -802,6 +806,7 @@ class McpSubagentPipeline {
     return null;
   }
 
+  /// Splits large tool responses into at most `maxChunks` newline- or space-aligned slices for map-reduce distillation.
   static List<String> _splitIntoChunks(
     String text, {
     required int chunkSizeChars,

@@ -1,3 +1,7 @@
+/// Native (`dart:io`) implementation of the conditional platform bridge providing controller lookup,
+/// local file checks, and adaptive split-pane navigation to settings, logs, and modals.
+library;
+
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -23,6 +27,7 @@ bool localFileExistsSync(String path) {
   }
 }
 
+/// Watches `PaiosChatController` from the widget tree, falling back to `AIEngine`.
 PaiosChatController watchChatController(BuildContext context) {
   try {
     return Provider.of<PaiosChatController>(context, listen: true);
@@ -31,6 +36,7 @@ PaiosChatController watchChatController(BuildContext context) {
   }
 }
 
+/// Reads `PaiosChatController` without listening, falling back to `AIEngine`.
 PaiosChatController readChatController(BuildContext context) {
   try {
     return Provider.of<PaiosChatController>(context, listen: false);
@@ -39,6 +45,7 @@ PaiosChatController readChatController(BuildContext context) {
   }
 }
 
+/// Returns the nearest `PaiosChatController` or `AIEngine` without listening, or `null` if absent.
 PaiosChatController? maybeReadChatController(BuildContext context) {
   try {
     return Provider.of<PaiosChatController>(context, listen: false);
@@ -93,6 +100,7 @@ void openSettingsPage(BuildContext context) {
   );
 }
 
+/// Opens `LlamaModelSettingsPage` directly on compact screens or nested inside `SettingsPage` on wide screens.
 void openLlamaModelSettingsPage(BuildContext context) {
   final bool isSplit =
       M3xWindowSizeClass.fromWidth(MediaQuery.sizeOf(context).width).isSplit;
@@ -140,6 +148,7 @@ Future<void> openNewsPage(BuildContext context) {
   );
 }
 
+/// Opens `LogsPage` directly on compact screens or pre-selected inside `SettingsPage` on wide screens.
 void openLogsPage(BuildContext context) {
   final bool isSplit =
       M3xWindowSizeClass.fromWidth(MediaQuery.sizeOf(context).width).isSplit;

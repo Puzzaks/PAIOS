@@ -48,6 +48,8 @@ String _canonicalToolSignature(
 ) =>
     canonicalToolSignature(tool, app, args);
 
+/// Engine-bound facade over pure continuation, cutoff, and tool-call parsing
+/// utilities in `lib/engine/parsing/`.
 extension AIEngineToolParsing on AIEngine {
   bool _isKnownTool(String name) =>
       toolRegistry.get(name) != null ||
@@ -55,6 +57,8 @@ extension AIEngineToolParsing on AIEngine {
 
   bool _looksLikeInvalidToolJson(String text) => looksLikeInvalidToolJson(text);
 
+  /// Returns `true` if `toolName` declares required or non-empty schema
+  /// parameters in `toolRegistry` or `InternalToolsService`.
   bool _toolRequiresArguments(String toolName) {
     final normalized = toolName.trim();
     if (normalized.isEmpty) return false;
@@ -81,6 +85,7 @@ extension AIEngineToolParsing on AIEngine {
     return false;
   }
 
+  /// Returns the maximum auto-continuation rounds permitted for `text`.
   int effectiveMaxContinuationsFor(String text) =>
       computeEffectiveMaxContinuations(
         text,
@@ -150,6 +155,8 @@ extension AIEngineToolParsing on AIEngine {
   Map<String, dynamic>? _extractNativeSmallModelToolCall(String text) =>
       extractNativeSmallModelToolCall(text, isKnownTool: _isKnownTool);
 
+  /// Extracts a tool call from `text` (JSON, `<ctrl>` syntax, or native
+  /// Qwen/Gemma formats), stripping accidental tool blocks on pure greetings.
   Map<String, dynamic>? _extractToolCall(
     String text, {
     required String userPrompt,
@@ -207,6 +214,8 @@ extension AIEngineToolParsing on AIEngine {
     return val;
   }
 
+  /// Builds a user-facing fallback message when tool execution or final
+  /// synthesis failed, preferring localized dictionary templates.
   String _buildIncompleteToolFallback() {
     if (_lastToolFailed && _lastToolErrorText.isNotEmpty) {
       final appLabel = _lastToolCall?.app?.trim();

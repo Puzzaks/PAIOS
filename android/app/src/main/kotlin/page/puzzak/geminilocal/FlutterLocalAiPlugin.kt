@@ -32,6 +32,12 @@ import page.puzzak.geminilocal.aicore.AiCoreStatusReporter
 import page.puzzak.geminilocal.aicore.AiCoreStreamController
 import page.puzzak.geminilocal.aicore.AiCoreVariantDownloader
 
+/**
+ * Flutter plugin facade for Google AICore / ML Kit GenAI (Gemini Nano) inference, status
+ * reporting, variant downloads, token counting, and overlay-to-app chat/bubble handoff.
+ * Delegates streaming, downloads, status reporting, and Settings intents to `aicore.*` collaborators
+ * while guarding the active [GenerativeModel] client under [clientLock].
+ */
 class FlutterLocalAiPlugin(
     private var activity: Activity? = null
 ) : FlutterPlugin, MethodCallHandler, EventChannel.StreamHandler, ActivityAware, PluginRegistry.ActivityResultListener {
@@ -55,6 +61,7 @@ class FlutterLocalAiPlugin(
         @JvmStatic
         fun hasActivePlugin(): Boolean = pluginInstanceRef?.get() != null
 
+        /** Triggers an opportunistic `warmup()` on the active AICore client if no generation or overlay is busy. */
         @androidx.annotation.Keep
         @JvmStatic
         fun warmupActiveClientIfIdle() {
@@ -63,6 +70,7 @@ class FlutterLocalAiPlugin(
             plugin.triggerWarmupIfIdle(resolved)
         }
 
+        /** Delivers assistant overlay messages to Dart, retaining them in [pendingAssistantChatPayload] until acknowledged. */
         @androidx.annotation.Keep
         @JvmStatic
         fun deliverAssistantChat(messagesJson: String, unarchived: Boolean = true) {
@@ -98,6 +106,7 @@ class FlutterLocalAiPlugin(
             }
         }
 
+        /** Notifies Dart when the host switches into or out of floating bubble mode (queuing if detached). */
         @androidx.annotation.Keep
         @JvmStatic
         fun deliverBubbleMode(isBubble: Boolean, chatId: String?) {
@@ -250,6 +259,7 @@ class FlutterLocalAiPlugin(
         return requestedEnableThinking ?: prefThinking
     }
 
+    /** Swaps [activeResolvedClient] and closes the replaced client only when no generation or download is in flight. */
     private fun replaceActiveClient(newClient: PaiosModelHelper.ResolvedModelClient) {
         val oldModel = synchronized(clientLock) {
             val previous = activeResolvedClient?.model
@@ -264,6 +274,7 @@ class FlutterLocalAiPlugin(
         }
     }
 
+    /** Returns the cached `AVAILABLE` AICore client or resolves and caches a fresh one for `(stage, preference)`. */
     private suspend fun ensureClient(
         stage: String,
         preference: String,
@@ -288,6 +299,7 @@ class FlutterLocalAiPlugin(
         return resolved
     }
 
+    /** Runs `model.warmup()` on [Dispatchers.IO] using a non-blocking `tryLock()` when idle and no overlay is active. */
     private fun triggerWarmupIfIdle(resolved: PaiosModelHelper.ResolvedModelClient) {
         if (resolved.statusCode == FeatureStatus.AVAILABLE &&
             streamController.activeGenerationCount.get() == 0 &&
@@ -784,6 +796,7 @@ class FlutterLocalAiPlugin(
         streamController.onCancel(arguments)
     }
 
+    /** Cancels active streams/downloads, closes the cached AICore client, and clears stored instructions. */
     private fun dispose() {
         streamController.cancelActiveStream(emitTerminalEvent = true)
         variantDownloader.dispose()

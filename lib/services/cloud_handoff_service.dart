@@ -249,6 +249,8 @@ class CloudHandoffService {
     }
   }
 
+  /// Launches Gemini web synchronously before awaiting clipboard copy so
+  /// browsers preserve the user-activation gesture and do not block the popup.
   static Future<String> _handoffViaWeb(String text) async {
     // Initiate launchUrl synchronously before any await so web browsers
     // preserve the user activation gesture and do not popup-block Gemini.

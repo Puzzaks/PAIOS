@@ -60,6 +60,7 @@ class OverlayHeadlessModes(
     // =========================================================================
     // OVERLAY GEOMETRY & LANDSCAPE INSET HELPERS
     // =========================================================================
+    /** Returns the current overlay window width in pixels using [WindowMetrics] on API 30+ with displayMetrics fallback. */
     fun getOverlayWindowWidthPx(): Int {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -71,6 +72,7 @@ class OverlayHeadlessModes(
         return activity.resources.displayMetrics.widthPixels
     }
 
+    /** Returns `(left, right)` system-bar and display-cutout insets in pixels for landscape-safe centering. */
     fun getInitialHorizontalSafeInsetsPx(): Pair<Int, Int> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -84,6 +86,7 @@ class OverlayHeadlessModes(
         return Pair(0, 0)
     }
 
+    /** Computes the overlay card width in pixels, respecting safe insets and capping at 640dp on wide/landscape screens. */
     fun computeOverlayCardWidthPx(
         totalWidthPx: Int,
         leftInsetPx: Int,
@@ -111,6 +114,7 @@ class OverlayHeadlessModes(
     // =========================================================================
     // MODE C: SUPER-MINIMAL SILENT HEADLESS MODE FOR BACKGROUND / TIMED TASKS
     // =========================================================================
+    /** Runs Mode C silent background RPC (1x1 invisible window) after verifying caller authorization. */
     fun setupSilentHeadlessMode(
         methodName: String,
         promptText: String,
@@ -221,6 +225,7 @@ class OverlayHeadlessModes(
     // =========================================================================
     // MODE A: HEADLESS / ONE-SHOT RPC PILL
     // =========================================================================
+    /** Builds and runs the Mode A non-focusable bottom progress pill for one-shot Mesh RPC inference. */
     fun setupHeadlessOneShotPill(
         methodName: String,
         promptText: String,

@@ -1,3 +1,5 @@
+/// Snapshot of native llama.cpp host capabilities, RAM/VRAM/storage telemetry,
+/// NPU kernel readiness, and currently loaded GGUF model metadata.
 class LlamaDeviceInfo {
   final String abi;
   final String socModel;
@@ -149,6 +151,7 @@ class LlamaDeviceInfo {
   }
 }
 
+/// Result of splitting reasoning tags from visible assistant text during or after streaming.
 class ParsedThinkResult {
   final String thought;
   final String text;
@@ -161,8 +164,10 @@ class ParsedThinkResult {
   });
 }
 
+/// Advisory memory-fit classification for loading a GGUF model on the current device.
 enum RamFitLevel { fits, tight, mayOom, unknown }
 
+/// Byte-level breakdown of PAIOS local storage (GGUF models, NPU caches, images, Hive) and RAM.
 class LlamaStorageBreakdown {
   final int ggufModelsBytes;
   final int ggufModelsCount;
@@ -214,6 +219,8 @@ class LlamaStorageBreakdown {
   }
 }
 
+/// Represents an installed local GGUF model (single file or grouped split shards)
+/// with optional paired `mmproj` vision projector metadata.
 class LocalGgufModel {
   final String name;
   final String path;
@@ -268,6 +275,7 @@ class LocalGgufModel {
   }
 }
 
+/// A single GGUF file or split shard waiting in `LlamaLocalService`'s download queue.
 class QueuedGgufDownload {
   final String id;
   final String repoId;
@@ -295,6 +303,7 @@ class QueuedGgufDownload {
   String get shardLabel => isSplitShard ? '$shardIndex/$shardTotal' : '';
 }
 
+/// Built-in curated GGUF model preset offered for one-tap onboarding downloads.
 class CuratedGgufPreset {
   final String id;
   final String name;

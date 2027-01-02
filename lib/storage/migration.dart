@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// One-time migration utility that transfers legacy `SharedPreferences` keys into Hive (`paios_storage`)
+/// while preserving keys still required by native Android components.
 class MigrationService {
   static const String boxName = 'paios_storage';
   static const String migrationFlag = 'migration_completed';
@@ -37,6 +39,9 @@ class MigrationService {
     return true;
   }
 
+  /// Executes and verifies the legacy `SharedPreferences` -> Hive migration if not yet completed.
+  ///
+  /// Retains original `SharedPreferences` entries if verification fails, and never removes preserved native keys.
   static Future<void> initiateMigration() async {
     if (!Hive.isBoxOpen(boxName)) {
       await Hive.initFlutter();

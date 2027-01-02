@@ -9,6 +9,7 @@ import '../../engine.dart';
 import '../../services/toast_service.dart';
 import '../support/elements.dart';
 
+/// Diagnostic log viewer with analytics opt-in, Demo Mode controls, verbose logging toggle, and log export/clear.
 class LogsPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;

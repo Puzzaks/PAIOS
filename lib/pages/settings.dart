@@ -32,6 +32,7 @@ import 'package:geminilocal/pages/settings/storage.dart';
 import 'package:geminilocal/pages/settings/keyboard_shortcuts.dart';
 import 'package:geminilocal/services/keyboard_shortcuts_service.dart';
 
+/// Top-level detail destinations hosted by `SettingsPage`'s adaptive master-detail shell.
 enum SettingsSection {
   model,
   prompts,
@@ -46,6 +47,7 @@ enum SettingsSection {
   docs,
 }
 
+/// Adaptive master-detail Settings hub hosting categorized preferences and nested detail navigation on wide screens.
 class SettingsPage extends StatefulWidget {
   final SettingsSection? initialSection;
   final WidgetBuilder? initialDetailSubpageBuilder;
@@ -62,6 +64,7 @@ class SettingsPage extends StatefulWidget {
   SettingsPageState createState() => SettingsPageState();
 }
 
+/// Tracks nested detail `Navigator` stack depth so `PopScope` pops subpages before leaving `SettingsPage`.
 class _SettingsDetailNavObserver extends NavigatorObserver {
   final VoidCallback onStackChanged;
 
@@ -264,6 +267,7 @@ class SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// Builds the concrete settings page widget for a given `SettingsSection`.
   Widget _buildDetailSection(
     SettingsSection section, {
     required bool embedded,
@@ -298,6 +302,7 @@ class SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// Renders the categorized Settings master list with bento header, quick toggles, and section links.
   Widget _buildMasterPane(
     BuildContext context,
     AIEngine engine, {
@@ -760,6 +765,7 @@ class SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// Wraps the active split-pane detail section in an isolated `Navigator` so sub-pages stay inside the detail pane.
   Widget _buildNestedDetailNavigator(SettingsSection section) {
     final WidgetBuilder? initialSubpageBuilder =
         (_pendingInitialSubpageBuilder != null &&
@@ -929,6 +935,7 @@ class SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// Displays a bottom sheet listing all installed Dart/Flutter dependencies and their pub.dev links.
   void _showModulesDialog(BuildContext context, AIEngine engine) {
     final deps = M3x.dependencies;
     final entries = deps.entries.toList()

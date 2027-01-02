@@ -11,7 +11,11 @@ String _buildInitialChatTitle(String message, {int maxChars = 48}) {
 }
 
 
+/// Local AI HTTP/SSE server lifecycle, pairing management, theme/config
+/// broadcasting, and server-driven turn execution for `AIEngine`.
 extension AIEngineLocalServer on AIEngine {
+  /// Records the latest on-device user touch/activity timestamp for ambient
+  /// dashboard idle detection.
   void recordPhoneUserInteraction() {
     _lastPhoneInteractionAt = DateTime.now();
   }
@@ -43,6 +47,8 @@ extension AIEngineLocalServer on AIEngine {
   List<PairedWebSession> get localServerPairedSessions =>
       _localAiServer.pairedSessions;
 
+  /// Suspends until the app returns to the foreground (or `timeout` expires),
+  /// returning `true` if foregrounded in time.
   Future<bool> waitForForeground({
     Duration timeout = const Duration(seconds: 60),
   }) async {
@@ -59,6 +65,8 @@ extension AIEngineLocalServer on AIEngine {
     }
   }
 
+  /// Updates app background state, waking any `waitForForeground` waiters on
+  /// resume and broadcasting a lifecycle event to connected web clients.
   void setAppInBackground(bool value) {
     if (_isAppInBackground == value) return;
     _isAppInBackground = value;
@@ -79,6 +87,8 @@ extension AIEngineLocalServer on AIEngine {
     }
   }
 
+  /// Broadcasts a `config_changed` SSE event to connected Local AI Server
+  /// clients when the server is running.
   void notifyRemoteConfigChanged([String reason = 'config']) {
     if (!_localAiServer.isRunning) return;
     _localAiServer.broadcastEvent('config_changed', <String, dynamic>{
@@ -95,6 +105,8 @@ extension AIEngineLocalServer on AIEngine {
   }
 
 
+  /// Captures the active Material `ColorScheme` as hex strings and broadcasts
+  /// a theme update to connected web clients if any color changed.
   void updateThemeSnapshot(md.ColorScheme scheme) {
     final nextSnapshot = <String, dynamic>{
       'brightness': scheme.brightness == md.Brightness.dark ? 'dark' : 'light',
@@ -158,6 +170,8 @@ extension AIEngineLocalServer on AIEngine {
     return null;
   }
 
+  /// Hydrates Local AI Server settings and paired sessions from Hive and
+  /// starts the server if enabled (skipped in Flutter test hosts).
   Future<void> _initLocalServerFromHive() async {
     final savedPort = _readLocalServerSetting<int>('local_server_port') ??
         PaiosLocalAiServer.defaultPort;
@@ -223,18 +237,21 @@ extension AIEngineLocalServer on AIEngine {
     _notify();
   }
 
+  /// Persists whether the ambient dashboard opens automatically when idle.
   Future<void> setLocalServerAutoDashboard(bool value) async {
     _localServerAutoDashboard = value;
     _persistLocalServerSetting('local_server_auto_dashboard', value);
     _notify();
   }
 
+  /// Persists whether API/web requests to the Local AI Server require auth.
   Future<void> setLocalServerRequireAuth(bool value) async {
     _localAiServer.requireAuth = value;
     _persistLocalServerSetting('local_server_require_auth', value);
     _notify();
   }
 
+  /// Rotates and persists the Local AI Server bearer API token.
   Future<String> regenerateLocalServerToken() async {
     final nextToken = _localAiServer.regenerateApiToken();
     _persistLocalServerSetting('local_server_api_token', nextToken);
@@ -242,12 +259,14 @@ extension AIEngineLocalServer on AIEngine {
     return nextToken;
   }
 
+  /// Persists whether the embedded Web UI is served by the Local AI Server.
   Future<void> setLocalServerWebUiEnabled(bool value) async {
     _localAiServer.webUiEnabled = value;
     _persistLocalServerSetting('local_server_web_ui_enabled', value);
     _notify();
   }
 
+  /// Starts or stops the Local AI Server, syncing keep-alive state and Hive.
   Future<void> setLocalServerEnabled(bool enabled) async {
     _localServerEnabled = enabled;
     _persistLocalServerSetting('local_server_enabled', enabled);
@@ -263,6 +282,7 @@ extension AIEngineLocalServer on AIEngine {
     _notify();
   }
 
+  /// Toggles LAN binding for the Local AI Server and restarts it if active.
   Future<void> setLocalServerAllowLan(bool allowLan) async {
     _persistLocalServerSetting('local_server_allow_lan', allowLan);
     await _localAiServer.refreshLanUrls();
@@ -275,6 +295,8 @@ extension AIEngineLocalServer on AIEngine {
     _notify();
   }
 
+  /// Updates the Local AI Server listen port (defaulting on out-of-range
+  /// values) and restarts the server if active.
   Future<void> setLocalServerPort(int port) async {
     final normalizedPort = (port >= 0 && port <= 65535)
         ? port
@@ -289,11 +311,13 @@ extension AIEngineLocalServer on AIEngine {
     _notify();
   }
 
+  /// Refreshes detected LAN interface URLs exposed by the Local AI Server.
   Future<void> refreshLocalServerUrls() async {
     await _localAiServer.refreshLanUrls();
     _notify();
   }
 
+  /// Approves a pending Web UI pairing request and persists the paired session.
   PairedWebSession? approvePairingRequest(String requestId) {
     final session = _localAiServer.approvePairingRequest(requestId);
     if (session != null) {
@@ -306,6 +330,7 @@ extension AIEngineLocalServer on AIEngine {
     return session;
   }
 
+  /// Denies and removes a pending Web UI pairing request.
   bool denyPairingRequest(String requestId) {
     final denied = _localAiServer.denyPairingRequest(requestId);
     if (denied) {
@@ -314,6 +339,7 @@ extension AIEngineLocalServer on AIEngine {
     return denied;
   }
 
+  /// Revokes a single paired Web UI session and persists the updated list.
   bool revokePairedSession(String sessionId) {
     final revoked = _localAiServer.revokePairedSession(sessionId);
     if (revoked) {
@@ -326,6 +352,7 @@ extension AIEngineLocalServer on AIEngine {
     return revoked;
   }
 
+  /// Revokes all paired Web UI sessions and returns the count revoked.
   int revokeAllPairedSessions() {
     final count = _localAiServer.revokeAllPairedSessions();
     if (count > 0) {

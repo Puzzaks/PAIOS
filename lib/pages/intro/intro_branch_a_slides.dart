@@ -1,5 +1,6 @@
 part of '../intro.dart';
 
+/// Branch A onboarding slides for AICore-supported devices (assistant setup, model download, prompt, mesh, server).
 extension _IntroBranchASlides on IntroPageState {
   IconData _iconForMeshProposal(String? iconName) {
     switch (iconName) {
@@ -42,6 +43,7 @@ extension _IntroBranchASlides on IntroPageState {
     return pkgOrApp;
   }
 
+  /// Estimates smoothed download speed from the last 2–3 `modelDownloadLog` samples.
   String _calcSpeed(List log, AIEngine engine) {
     if (log.length > 1) {
       int lastSize = int.tryParse(log[log.length - 1]["value"].toString()) ?? 0;
@@ -120,6 +122,7 @@ extension _IntroBranchASlides on IntroPageState {
 
   // ── BRANCH A: SUPPORTED / READY / DOWNLOADING ─────────────────────────────
 
+  /// Assembles the full Branch A slide sequence for devices with AICore support.
   List<Widget> _buildBranchASlides(
     BuildContext context,
     AIEngine engine,
@@ -202,6 +205,7 @@ extension _IntroBranchASlides on IntroPageState {
     );
   }
 
+  /// Slide A-4: Displays Gemini Nano readiness, download progress, metered-network warning, or GGUF fallback.
   Widget _buildGeminiNanoModelSlide(
     BuildContext context,
     AIEngine engine,
@@ -538,6 +542,7 @@ extension _IntroBranchASlides on IntroPageState {
     );
   }
 
+  /// Slide A-6: Showcases available Agentic Mesh partner apps and any currently detected external tools.
   Widget _buildAgenticMeshSlide(
     BuildContext context,
     AIEngine engine,

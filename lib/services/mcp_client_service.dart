@@ -177,6 +177,8 @@ class McpClientService {
     );
   }
 
+  /// Refreshes an OAuth access token with per-server single-flight deduplication
+  /// so concurrent RPC calls share one refresh request.
   Future<McpServerConfig> _refreshOAuthToken(McpServerConfig server) async {
     final lockKey = server.id.isNotEmpty ? server.id : server.url;
     final existing = _inflightRefreshes[lockKey];
@@ -220,6 +222,8 @@ class McpClientService {
     }
   }
 
+  /// Sends an HTTP request following up to 5 redirects while refusing HTTPS->HTTP
+  /// downgrades and stripping auth headers on cross-host redirects.
   Future<http.Response> _sendWithRedirects({
     required String method,
     required Uri uri,
@@ -433,6 +437,7 @@ class McpClientService {
     }
   }
 
+  /// Runs the MCP `initialize` handshake and best-effort `notifications/initialized`.
   Future<({McpInitializeResult init, McpServerConfig server})>
       _initializeInternal(McpServerConfig server) async {
     final payload = <String, dynamic>{
@@ -845,6 +850,7 @@ class McpClientService {
     return null;
   }
 
+  /// Matches a `@handle` mention against a server's ID, slugified name, or tool alias.
   static bool _matchesServerHandle(
     McpServerConfig server,
     String handleLower,
@@ -873,6 +879,7 @@ class McpClientService {
     return false;
   }
 
+  /// Scores a tool's relevance against `queryTokens` across name, title, schema, and description.
   static ({double score, Set<String> matchedTokens}) _scoreTool(
     McpToolDefinition tool,
     List<String> queryTokens,

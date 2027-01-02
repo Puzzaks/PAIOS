@@ -133,6 +133,8 @@ String scrubTrailingPartialMarkdown(String text) {
   return scrubbed.isEmpty ? text : scrubbed;
 }
 
+/// Validates that a suffix-prefix overlap of `len` aligns on a word/punctuation
+/// boundary (or completes a `>= 3`-char mid-word cutoff).
 bool _isValidSuffixPrefixOverlap(
   String existing,
   String incoming,
@@ -159,6 +161,8 @@ bool _isValidSuffixPrefixOverlap(
   return isMidWordCompletion;
 }
 
+/// Finds the longest valid overlap (up to `maxLookback` chars) between the
+/// suffix of `existing` and the prefix of `incoming`.
 int _findSuffixPrefixOverlap(
   String existing,
   String incoming, {
@@ -178,6 +182,8 @@ int _findSuffixPrefixOverlap(
   return 0;
 }
 
+/// Trims a trailing clause (or verbatim duplicate list item) that repeats an
+/// earlier clause in `text` verbatim, leaving open code fences untouched.
 ({String text, bool detected}) _trimRepeatedTrailingClause(
   String text, {
   int minClauseChars = 40,

@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../engine.dart';
 import '../support/elements.dart';
 
+/// Android AICore / Gemini Nano configuration page for release stage, model preference, downloads, and developer links.
 class AiCoreModelSettingsPage extends StatelessWidget {
   final bool embedded;
 
@@ -129,6 +130,7 @@ class AiCoreModelSettingsPage extends StatelessWidget {
     return '${dl.releaseStage}-${dl.preference}';
   }
 
+  /// Renders an inline progress card for an AICore model variant downloading in the background.
   Widget _buildBackgroundDownloadCardSection(
     BuildContext context,
     AIEngine engine,
@@ -212,6 +214,7 @@ class AiCoreModelSettingsPage extends StatelessWidget {
     );
   }
 
+  /// Prompts for confirmation before starting an AICore model download on a metered or roaming network.
   Future<bool> _confirmMeteredDownloadIfNeeded(
     BuildContext context,
     AIEngine engine,

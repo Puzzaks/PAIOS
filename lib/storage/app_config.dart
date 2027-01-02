@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 export 'package:geminilocal/services/shizuku_service.dart';
 
+/// Central persisted application configuration backed by Hive (`paios_storage`) with
+/// selective mirroring to `SharedPreferences` for native Android components and Remote Config defaults.
 class AppConfig {
   static const int defaultTokens = 512;
   static const String backendRemoteApi = 'remote_api';
@@ -238,6 +240,7 @@ class AppConfig {
     notifyEngine();
   }
 
+  /// Persists all general chat, prompt, UI, and backend settings, detaching from Remote Config defaults.
   Future<void> saveSettings(
     String instructionsText, {
     String? promptContent,
@@ -414,6 +417,7 @@ class AppConfig {
     } catch (_) {}
   }
 
+  /// Applies fetched Firebase Remote Config values, preserving user-overridden fields when `userUpdated` is true.
   void _applyRemoteConfigValues(
     FirebaseRemoteConfig remoteConfig, {
     required bool userUpdated,
@@ -444,6 +448,7 @@ class AppConfig {
     }
   }
 
+  /// Hydrates all configuration fields from Hive, optionally starts Remote Config sync, and mirrors to prefs.
   Future<void> initFromHive() async {
     final Box<dynamic>? box =
         Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
@@ -636,6 +641,7 @@ class AppConfig {
     );
   }
 
+  /// Configures Firebase Remote Config defaults and fetches updates either in the background or synchronously.
   Future<bool> _initAndFetchRemoteConfig({
     required bool userUpdated,
     required bool backgroundFetch,

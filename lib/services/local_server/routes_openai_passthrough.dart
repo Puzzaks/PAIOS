@@ -1,6 +1,10 @@
 part of '../local_ai_server.dart';
 
+/// Direct OpenAI-compatible passthrough handler (bypassing PAIOS chat history/tools)
+/// with reasoning-tag splitting and client-supplied tool-call extraction.
 extension _RoutesOpenAiPassthrough on PaiosLocalAiServer {
+  /// Executes a stateless OpenAI chat turn directly against the target backend,
+  /// returning or streaming `reasoning_content`, `content`, or extracted `tool_calls`.
   Future<void> _handleOpenAiPassthrough({
     required HttpRequest request,
     required Map<String, dynamic> body,

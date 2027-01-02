@@ -14,6 +14,7 @@ import org.json.JSONObject
 import page.puzzak.geminilocal.PaiosLlamaBridge
 import page.puzzak.geminilocal.PaiosLlamaRuntime
 
+/** Recursively converts a [JSONObject] into a Kotlin `Map` suitable for Flutter method channel replies. */
 internal fun jsonObjectToMap(json: JSONObject): Map<String, Any?> {
     val map = LinkedHashMap<String, Any?>()
     val keys = json.keys()
@@ -31,6 +32,11 @@ private fun jsonValueToKotlin(value: Any?): Any? = when (value) {
     else -> value
 }
 
+/**
+ * Manages local GGUF model/kernel storage, cache cleanup, disk usage breakdowns, and serialized
+ * llama.cpp KV/recurrent session state files (LRU-pruned to [MAX_SESSION_STATE_FILES]).
+ * Filesystem work runs on [pluginScope]; JNI session state calls serialize on [PaiosLlamaRuntime.nativeExecutor].
+ */
 class LlamaStorageAndSessions(
     private val appContext: Context,
     private val modelsDir: File,
@@ -63,6 +69,7 @@ class LlamaStorageAndSessions(
 
     // ── Local Model & Kernel File Management ──────────────────────────────────
 
+    /** Lists all `.gguf` files in [modelsDir] sorted by name with path and byte size. */
     fun handleListLocalModels(result: MethodChannel.Result) {
         pluginScope.launch {
             val models = try {
@@ -91,6 +98,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Deletes a GGUF file inside [modelsDir], first cancelling and unloading it if currently loaded in native memory. */
     fun handleDeleteLocalModel(path: String, result: MethodChannel.Result) {
         pluginScope.launch {
             try {
@@ -135,6 +143,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Removes Tensor G6 NPU kernels and their compiled pack cache directories. */
     fun handleDeleteNpuKernels(result: MethodChannel.Result) {
         pluginScope.launch {
             try {
@@ -156,6 +165,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Removes Tensor G4 NPU kernels and their cache directory. */
     fun handleRemoveG4NpuKernels(result: MethodChannel.Result) {
         pluginScope.launch {
             try {
@@ -179,6 +189,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Computes byte totals across GGUF models, NPU kernels/caches, chat images, Hive DBs, and device storage/RAM. */
     fun handleGetStorageBreakdown(result: MethodChannel.Result) {
         pluginScope.launch {
             try {
@@ -259,6 +270,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Clears compiled G6 and G4 NPU weight pack caches and returns the total bytes freed. */
     fun handleClearNpuPackCache(result: MethodChannel.Result) {
         pluginScope.launch {
             try {
@@ -291,6 +303,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Clears temporary API images, partial `.part` downloads, and session state caches, returning total bytes freed. */
     fun handleClearTempMediaCache(result: MethodChannel.Result) {
         pluginScope.launch {
             try {
@@ -373,6 +386,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Serializes the active llama.cpp KV/recurrent state to disk on [PaiosLlamaRuntime.nativeExecutor] and prunes old states. */
     fun handleSaveSessionState(sessionId: String, result: MethodChannel.Result) {
         if (!PaiosLlamaBridge.isLibraryLoaded) {
             result.success(
@@ -408,6 +422,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Restores a previously saved `.state` file into the active llama.cpp context on [PaiosLlamaRuntime.nativeExecutor]. */
     fun handleLoadSessionState(sessionId: String, result: MethodChannel.Result) {
         if (!PaiosLlamaBridge.isLibraryLoaded) {
             result.success(
@@ -444,6 +459,7 @@ class LlamaStorageAndSessions(
         }
     }
 
+    /** Deletes all cached `.state` files in [stateCacheDir] and returns the total bytes freed. */
     fun handleClearSessionStateCache(result: MethodChannel.Result) {
         pluginScope.launch {
             try {

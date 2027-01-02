@@ -195,6 +195,7 @@ class RemoteOpenAiService extends ChangeNotifier {
     ),
   ];
 
+  /// Looks up a built-in provider preset by `id`, returning `null` if not found.
   static RemoteApiPreset? presetById(String id) {
     for (final preset in builtInPresets) {
       if (preset.id == id) return preset;
@@ -269,6 +270,7 @@ class RemoteOpenAiService extends ChangeNotifier {
     return Uri.tryParse('$base$cleanSuffix');
   }
 
+  /// Extracts a human-readable error message from OpenAI/Gemini error JSON while redacting `apiKey`.
   String _extractHttpErrorMessage(int statusCode, String body, String apiKey) {
     String detail = '';
     try {
@@ -414,6 +416,7 @@ class RemoteOpenAiService extends ChangeNotifier {
     return 'image/jpeg';
   }
 
+  /// Encodes `imagePath` as a base64 `image_url` part and attaches it to the last `user` message.
   Future<List<Map<String, dynamic>>> _attachImageIfNeeded(
     List<Map<String, dynamic>> messages,
     String? imagePath,

@@ -558,6 +558,7 @@ class McpOAuthService {
     }
   }
 
+  /// Posts a form-encoded OAuth 2.0 token request and parses JSON or legacy query-string replies.
   static Future<McpOAuthTokenResult> _postTokenRequest({
     required String tokenEndpoint,
     required String authorizationEndpoint,
@@ -674,6 +675,7 @@ class McpOAuthService {
     );
   }
 
+  /// Performs RFC 7591 Dynamic Client Registration for a public PKCE client (`token_endpoint_auth_method: none`).
   static Future<({String clientId, String? clientSecret})?>
       _registerDynamicClient({
     required String registrationEndpoint,
@@ -721,6 +723,7 @@ class McpOAuthService {
     }
   }
 
+  /// Probes the MCP endpoint with unauthenticated POST then GET to elicit a `401 WWW-Authenticate` header.
   static Future<http.Response?> _probeMcpEndpoint(
     Uri uri,
     http.Client client,
@@ -798,6 +801,7 @@ class McpOAuthService {
     return null;
   }
 
+  /// Extracts `resource_metadata` and `scope` parameters from a `WWW-Authenticate` challenge header.
   static ({String? resourceMetadata, String? scope}) _parseWwwAuthenticate(
     String header,
   ) {
@@ -875,6 +879,7 @@ class McpOAuthService {
       .replaceAll('"', '&quot;')
       .replaceAll("'", '&#39;');
 
+  /// Builds the loopback callback HTML page that auto-redirects back to `paios://oauth/done`.
   static String _buildCallbackHtml({
     required bool success,
     required String title,

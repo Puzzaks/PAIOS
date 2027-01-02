@@ -1,5 +1,6 @@
 part of '../local_server.dart';
 
+/// Builds the Bearer-token requirement toggle and, when enabled, the token management card.
 List<Widget> _buildServerAuthControlItems(
   BuildContext context,
   AIEngine engine,
@@ -31,6 +32,7 @@ List<Widget> _buildServerAuthControlItems(
   ];
 }
 
+/// Displays the Local AI Server Bearer token with masked reveal, clipboard copy, and regeneration controls.
 class _ServerAuthTokenCard extends StatefulWidget {
   final AIEngine engine;
 

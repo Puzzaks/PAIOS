@@ -58,6 +58,7 @@ IconData _iconForClientLabel(String label) {
   }
 }
 
+/// Settings page for controlling the built-in OpenAI-compatible Local AI Server, LAN/USB mode, auth token, and Web UI pairing.
 class LocalServerSettingsPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
@@ -84,6 +85,7 @@ class _LocalServerSettingsPageState extends State<LocalServerSettingsPage> {
     } catch (_) {}
   }
 
+  /// Prompts the user to enter a valid TCP port (1024–65535) and restarts the server if changed.
   Future<void> _showPortDialog(BuildContext context, AIEngine engine) async {
     final dict = engine.dict;
     final controller =

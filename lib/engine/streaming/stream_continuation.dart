@@ -1,9 +1,10 @@
 part of '../../engine.dart';
 
+/// Silent auto-continuation and tool-free fallback orchestration for `AIEngine`.
 extension AIEngineStreamContinuation on AIEngine {
   /// Re-initialises the session specifically for silent continuation.
-  /// Uses [generateContinuation] which embeds the original question + partial text
-  /// as a system directive — no user turn, so the model continues without addressing anyone.
+  /// Uses `promptEngine.generateContinuation` to embed the original question +
+  /// partial text as a system directive so the model continues without a user turn.
   Future<void> _initForContinuation(
     String partialText, {
     bool isSynthesis = false,

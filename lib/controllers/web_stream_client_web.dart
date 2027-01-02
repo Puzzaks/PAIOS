@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
+/// Handle to an active streaming HTTP response with UTF-8 text chunks and abort control.
 class StreamHttpResponse {
   final int statusCode;
   final Stream<String> textStream;
@@ -14,6 +15,8 @@ class StreamHttpResponse {
   });
 }
 
+/// Opens a streaming HTTP request via the browser `fetch` API and
+/// `ReadableStream` + `TextDecoder`, wired to an `AbortController`.
 Future<StreamHttpResponse> openStreamingRequest({
   required String method,
   required String url,

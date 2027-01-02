@@ -1,5 +1,7 @@
 part of '../engine.dart';
 
+/// Immutable descriptor for an AICore Gemini Nano release-stage and preference
+/// variant (e.g. `stable` / `full`) along with its availability status.
 class PaiosModelVariant {
   final String releaseStage;
   final String preference;
@@ -66,6 +68,7 @@ class PaiosModelVariant {
     );
   }
 
+  /// Serializes this variant into a JSON-compatible map for UI/API transport.
   Map<String, dynamic> toMap() => {
         'releaseStage': releaseStage,
         'preference': preference,
@@ -81,6 +84,8 @@ class PaiosModelVariant {
         'isDownloading': isDownloading,
       };
 
+  /// Parses a native or wire map into a normalized `PaiosModelVariant`,
+  /// reconciling missing status strings or numeric status codes.
   factory PaiosModelVariant.fromMap(Map<dynamic, dynamic> map) {
     final stage = AppConfig.normalizeReleaseStage(map['releaseStage']);
     final pref = AppConfig.normalizePreference(map['preference']);
@@ -129,6 +134,8 @@ class PaiosModelVariant {
   }
 }
 
+/// Immutable download progress snapshot for a single AICore model variant,
+/// keyed by `releaseStage:preference`.
 class PaiosVariantDownloadState {
   final String releaseStage;
   final String preference;

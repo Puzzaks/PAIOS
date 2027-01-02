@@ -10,6 +10,7 @@ typedef DartParallelDownloadProgressCallback = void Function(
   double instantBytesPerSec,
 );
 
+/// Thrown when an active `DartParallelDownloader` transfer is cancelled.
 class DownloadCancelledException implements Exception {
   final String message;
 
@@ -19,6 +20,7 @@ class DownloadCancelledException implements Exception {
   String toString() => message;
 }
 
+/// Final summary returned when `DartParallelDownloader.download` completes.
 class DartParallelDownloadResult {
   final String path;
   final int receivedBytes;
@@ -35,6 +37,7 @@ class DartParallelDownloadResult {
   });
 }
 
+/// Non-IO stub for `DartParallelDownloader`; `download` always throws `UnsupportedError`.
 class DartParallelDownloader {
   final int connections;
   final int minParallelBytes;
@@ -56,11 +59,13 @@ class DartParallelDownloader {
 
   bool get isCancelled => _cancelled;
 
+  /// Returns `true` only for `huggingface.co` and its subdomains.
   static bool shouldSendAuthHeader(Uri uri) {
     final host = uri.host.toLowerCase();
     return host == 'huggingface.co' || host.endsWith('.huggingface.co');
   }
 
+  /// Always throws `UnsupportedError` on web / non-IO platforms.
   Future<DartParallelDownloadResult> download({
     required String url,
     required String finalPath,
@@ -74,6 +79,7 @@ class DartParallelDownloader {
     );
   }
 
+  /// Marks this stub downloader as cancelled.
   void cancel({bool deletePartial = false}) {
     _cancelled = true;
   }

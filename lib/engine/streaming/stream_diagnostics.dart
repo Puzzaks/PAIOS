@@ -19,6 +19,8 @@ bool _isCancellationError(dynamic error) {
   return str.contains('cancel');
 }
 
+/// Stream error classification, finish-reason normalization, and eval trace
+/// failure reporting for `AIEngine`.
 extension AIEngineStreamDiagnostics on AIEngine {
   /// Sets the error state
   void analyzeError(String action, dynamic e) {
@@ -54,6 +56,8 @@ extension AIEngineStreamDiagnostics on AIEngine {
         : "system_default";
   }
 
+  /// Maps raw backend finish reasons (`"0"`, `"1"`, `"-100"`, etc.) to
+  /// canonical analytics labels (`stop`, `max_tokens`, `other`).
   String _mapFinishReason(String? rawReason) {
     switch (rawReason) {
       case "0":
@@ -71,6 +75,9 @@ extension AIEngineStreamDiagnostics on AIEngine {
     }
   }
 
+  /// Classifies a backend error string into a coarse analytics error bucket
+  /// (`timeout`, `busy`, `context_overflow`, `compute_error`, `npu_unavailable`,
+  /// `cancelled`, or `unknown`).
   String _classifyError(dynamic error) {
     if (error == null) return "none";
     final str = error.toString().toLowerCase();
@@ -110,6 +117,7 @@ extension AIEngineStreamDiagnostics on AIEngine {
     return "unknown";
   }
 
+  /// Extracts the first numeric error/status code from `error`, or `0` if none.
   int _extractErrorCode(dynamic error) {
     if (error == null) return 0;
     final str = error.toString();
@@ -127,6 +135,8 @@ extension AIEngineStreamDiagnostics on AIEngine {
     return 0;
   }
 
+  /// Finalizes any active `PaiosTurnTraceCollector` with `errorMessage` and
+  /// detaches it from the engine.
   void _completeActiveTraceWithError(
     String errorMessage, {
     String? rawText,

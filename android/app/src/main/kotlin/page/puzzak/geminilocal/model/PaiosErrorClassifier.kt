@@ -3,8 +3,9 @@ package page.puzzak.geminilocal.model
 import com.google.mlkit.genai.common.GenAiException
 
 /**
- * AICore / MLKit GenAI exception classification, retry delay extraction,
- * context-overflow detection, and policy-check detection.
+ * Stateless classifier for AICore / ML Kit GenAI exceptions: detects transient busy errors,
+ * extracts server-advised retry delays, identifies context-overflow conditions, and flags policy
+ * check rejections across causal chains.
  */
 object PaiosErrorClassifier {
     private val BUSY_ERROR_CODE_REGEX = Regex(
@@ -16,6 +17,7 @@ object PaiosErrorClassifier {
         RegexOption.IGNORE_CASE
     )
 
+    /** Walks the cause chain and returns true if the failure is a transient AICore `BUSY` (code 9) error. */
     fun isBusyException(e: Throwable): Boolean {
         var current: Throwable? = e
         while (current != null) {
@@ -40,6 +42,7 @@ object PaiosErrorClassifier {
         return false
     }
 
+    /** Extracts a positive retry delay in milliseconds from any [GenAiException] in the cause chain. */
     fun extractRetryDelayMs(e: Throwable): Long? {
         var current: Throwable? = e
         while (current != null) {
@@ -55,6 +58,7 @@ object PaiosErrorClassifier {
         return null
     }
 
+    /** Summarizes GenAI/AICore error codes, retry delay, and context-overflow detection into a diagnostic map. */
     fun extractGenAiErrorDetails(e: Throwable): Map<String, Any?> {
         var genAiEx: GenAiException? = null
         var isContextOverflow = false
@@ -87,6 +91,7 @@ object PaiosErrorClassifier {
         )
     }
 
+    /** Returns true if the exception chain indicates a safety/policy-check rejection (`REQUEST_PROCESSING_ERROR`). */
     fun isPolicyCheckException(e: Throwable): Boolean {
         var current: Throwable? = e
         while (current != null) {

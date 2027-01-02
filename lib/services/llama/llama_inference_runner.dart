@@ -1,5 +1,7 @@
 part of '../llama_local_service.dart';
 
+/// Chat templating, streaming token/prefill decoding, and seq-1 internal
+/// inference execution for `LlamaLocalService`.
 extension _LlamaInferenceRunner on LlamaLocalService {
   void _resetPrefillProgress() {
     if (_prefillProcessed != 0 || _prefillTotal != 0) {
@@ -26,6 +28,7 @@ extension _LlamaInferenceRunner on LlamaLocalService {
     }
   }
 
+  /// Formats chat turns using the loaded model's native template, falling back to ChatML.
   Future<String> _formatChatImpl(
     List<Map<String, String>> messages, {
     bool enableThinking = false,
@@ -67,6 +70,7 @@ extension _LlamaInferenceRunner on LlamaLocalService {
     return llama_think.fallbackFormatChat(messages);
   }
 
+  /// Adapts Windows `LlamaFfiBridge.generateStream` maps into the unified Android EventChannel schema.
   Stream<Map<String, dynamic>> _windowsGenerateRawEvents({
     required String prompt,
     required int maxTokens,
@@ -148,6 +152,7 @@ extension _LlamaInferenceRunner on LlamaLocalService {
     }
   }
 
+  /// Streams normalized `AiEvent` updates with prefill progress, TTFT/TPS stats, and think-tag splitting.
   Stream<AiEvent> _generateTextEventsImpl({
     required String prompt,
     int maxTokens = 1024,
@@ -327,6 +332,8 @@ extension _LlamaInferenceRunner on LlamaLocalService {
     }
   }
 
+  /// Runs a short helper prompt on KV sequence `1` with pre-closed empty think blocks
+  /// so reasoning models return concise answers without polluting the main chat sequence.
   Future<String> _generateInternalInferenceImpl({
     required String instructions,
     required String prompt,

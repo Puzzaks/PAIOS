@@ -12,6 +12,8 @@ const int _maxSessionStateFiles = 3;
 
 // ── Public Windows FFI Bridge Singleton ────────────────────────────────────────
 
+/// Windows desktop FFI bridge to `paios_llama.dll` backed by a dedicated worker
+/// isolate so native model loads and token generation never block the UI isolate.
 class LlamaFfiBridge {
   LlamaFfiBridge._();
 
@@ -88,6 +90,7 @@ class LlamaFfiBridge {
     }
   }
 
+  /// Lazily spawns the dedicated FFI worker isolate and caches its `SendPort`.
   Future<SendPort> _ensureWorker() async {
     if (_workerSendPort != null) return _workerSendPort!;
     if (_workerStarting != null) return _workerStarting!;
@@ -113,6 +116,7 @@ class LlamaFfiBridge {
     }
   }
 
+  /// Sends a request/response command to the FFI worker isolate and syncs DLL load state.
   Future<Map<String, dynamic>> _callWorker(
     String cmd, [
     Map<String, dynamic> args = const <String, dynamic>{},
@@ -170,6 +174,7 @@ class LlamaFfiBridge {
     }
   }
 
+  /// Resolves (and creates if needed) the Windows `models/gguf` storage directory.
   Future<String> getModelsDirectory() async {
     if (_cachedModelsDir != null && _cachedModelsDir!.isNotEmpty) {
       final dir = Directory(_cachedModelsDir!);
@@ -206,6 +211,7 @@ class LlamaFfiBridge {
     return dir.path;
   }
 
+  /// Collects Windows host RAM, disk, VRAM, CPU, and loaded GGUF model metadata.
   Future<Map<String, dynamic>> getDeviceInfo() async {
     _probeDllPresenceIfNeeded();
     final modelsDir = await getModelsDirectory();
@@ -274,6 +280,7 @@ class LlamaFfiBridge {
     }
   }
 
+  /// Initializes the native llama.cpp backend in the worker isolate and probes Vulkan/VRAM.
   Future<Map<String, dynamic>> initBackend({bool enableG6Npu = false}) async {
     if (!isSupportedPlatform) {
       return <String, dynamic>{
@@ -299,6 +306,7 @@ class LlamaFfiBridge {
     return res;
   }
 
+  /// Loads a GGUF model (and optional `mmprojPath` vision projector) in the worker isolate.
   Future<Map<String, dynamic>> loadModel({
     required String modelPath,
     int nCtx = 4096,
@@ -368,6 +376,7 @@ class LlamaFfiBridge {
     return res;
   }
 
+  /// Cancels active generation, unloads the native model, and refreshes free VRAM stats.
   Future<void> unloadModel() async {
     if (!isSupportedPlatform) return;
     cancelGeneration();
@@ -395,6 +404,7 @@ class LlamaFfiBridge {
     _gpuActive = false;
   }
 
+  /// Formats chat `roles` and `contents` using the loaded model's native chat template.
   Future<String> formatChat({
     required List<String> roles,
     required List<String> contents,
@@ -414,6 +424,8 @@ class LlamaFfiBridge {
     return '';
   }
 
+  /// Streams token, prefill, and completion events from the worker isolate;
+  /// cancelling the stream immediately invokes `paios_cancel()` on the main isolate.
   Stream<Map<String, dynamic>> generateStream({
     required String prompt,
     int maxTokens = 1024,
@@ -508,6 +520,7 @@ class LlamaFfiBridge {
     return cleaned.isEmpty ? 'default' : cleaned;
   }
 
+  /// Keeps only the `_maxSessionStateFiles` most recently modified KV-cache `.bin` files.
   Future<void> _pruneSessionStateCache(Directory dir) async {
     try {
       final files = <File>[];
@@ -533,6 +546,7 @@ class LlamaFfiBridge {
     } catch (_) {}
   }
 
+  /// Persists the active KV-cache sequence state for `chatId` to disk and prunes old snapshots.
   Future<bool> saveSessionState(String chatId, {int seqId = 0}) async {
     if (!isSupportedPlatform || chatId.trim().isEmpty) return false;
     final dirPath = await _getStateCacheDirectory();
@@ -549,6 +563,7 @@ class LlamaFfiBridge {
     return ok;
   }
 
+  /// Restores a previously saved KV-cache `.bin` snapshot for `chatId` if present.
   Future<bool> loadSessionState(String chatId, {int seqId = 0}) async {
     if (!isSupportedPlatform || chatId.trim().isEmpty) return false;
     final dirPath = await _getStateCacheDirectory();
@@ -563,6 +578,7 @@ class LlamaFfiBridge {
     return res['ok'] == true;
   }
 
+  /// Scans `getModelsDirectory()` for `.gguf` files sorted alphabetically by filename.
   Future<List<Map<String, dynamic>>> listLocalModels() async {
     final modelsDirPath = await getModelsDirectory();
     final dir = Directory(modelsDirPath);
@@ -590,6 +606,7 @@ class LlamaFfiBridge {
     return results;
   }
 
+  /// Deletes a local `.gguf` file, unloading it first if it is currently active.
   Future<bool> deleteLocalModel(String path) async {
     if (path.trim().isEmpty) return false;
     try {
@@ -608,6 +625,7 @@ class LlamaFfiBridge {
     }
   }
 
+  /// Aggregates GGUF disk usage alongside Windows RAM and free storage metrics.
   Future<Map<String, dynamic>> getStorageBreakdown() async {
     final modelsDirPath = await getModelsDirectory();
     int ggufBytes = 0;

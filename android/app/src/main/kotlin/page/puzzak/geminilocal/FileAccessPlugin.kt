@@ -20,6 +20,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Flutter plugin bridging Android Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) for
+ * persistent read/write access to the user's custom Markdown prompts folder.
+ * Performs DocumentFile I/O on [pluginScope] (`Dispatchers.IO`) and replies on [Dispatchers.Main].
+ */
 class FileAccessPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultListener {
 
     private lateinit var channel: MethodChannel
@@ -94,6 +99,7 @@ class FileAccessPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityRe
 
     // ── Method dispatch ───────────────────────────────────────────────────────
 
+    /** Routes `page.puzzak.geminilocal/file_access` method calls to SAF directory and file operations. */
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "pickDirectory" -> pickDirectory(result)
@@ -143,6 +149,7 @@ class FileAccessPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityRe
         result.success(getDisplayPath(uri))
     }
 
+    /** Creates or overwrites a UTF-8 Markdown file inside the persisted SAF tree directory. */
     private fun writeFile(filename: String, content: String, result: MethodChannel.Result) {
         val uri = savedTreeUri() ?: return result.error("NO_DIR", "No directory selected", null)
         val ctx = appContext
@@ -178,6 +185,7 @@ class FileAccessPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityRe
         }
     }
 
+    /** Reads a UTF-8 file from the persisted SAF tree directory, returning null if not found. */
     private fun readFile(filename: String, result: MethodChannel.Result) {
         val uri = savedTreeUri() ?: return result.error("NO_DIR", "No directory selected", null)
         val ctx = appContext

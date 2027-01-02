@@ -76,6 +76,7 @@ object PaiosSpeechBridge {
     private val LATIN_SENTENCE_END_CHARS = charArrayOf('.', '!', '?')
     private val CLOSING_WRAPPER_CHARS = charArrayOf('"', '\'', '”', '’', ')', ']', '」', '』', '）', '*', '_')
 
+    /** Callback contract for foreground STT lifecycle, RMS metering, and partial/final transcripts. */
     interface SpeechListener {
         fun onReady() {}
         fun onSpeechStart() {}
@@ -483,6 +484,7 @@ object PaiosSpeechBridge {
         }
     }
 
+    /** Refreshes cached STT locale and installed offline language tags from `page.puzzak.speech.mesh` (30s TTL). */
     private fun refreshSpeechConfigAsync(context: Context) {
         val now = System.currentTimeMillis()
         if (now - lastConfigRefreshMs.get() < CONFIG_CACHE_TTL_MS) return
@@ -523,6 +525,7 @@ object PaiosSpeechBridge {
         }
     }
 
+    /** Resolves the effective BCP-47 STT locale from Speech Services prefs, caller locale, and system default. */
     internal fun resolveEffectiveSttLocale(
         callerLocale: String?,
         speechServicesLocale: String?,
@@ -660,6 +663,7 @@ object PaiosSpeechBridge {
         }
     }
 
+    /** Starts foreground STT on the main looper with automatic `ON_DEVICE -> SYSTEM_DEFAULT -> SYSTEM_SERVICE` fallback. */
     fun startListening(
         context: Context,
         listener: SpeechListener,
@@ -737,6 +741,7 @@ object PaiosSpeechBridge {
         }
     }
 
+    /** Creates and starts a [SpeechRecognizer] for `backends[backendIndex]` with ready-timeout and error fallback chaining. */
     private fun startForegroundRecognizerOnMain(
         recognizerContext: Context,
         appCtx: Context,

@@ -262,6 +262,7 @@ abstract final class InternalToolRegistry {
     ),
   ];
 
+  /// Finds an internal extension module by its case-insensitive `id`.
   static InternalExtensionModule? moduleById(String id) {
     final normalized = id.trim().toLowerCase();
     for (final mod in modules) {
@@ -270,6 +271,7 @@ abstract final class InternalToolRegistry {
     return null;
   }
 
+  /// Resolves the owning internal module for `toolName` (including legacy aliases).
   static InternalExtensionModule? moduleForTool(String toolName) {
     final normalized = toolName.trim().toLowerCase();
     if (normalized == 'duckduckgo_search') {
@@ -304,6 +306,7 @@ abstract final class InternalToolRegistry {
     return defaultEnabledForModule(moduleId);
   }
 
+  /// Returns all tool specifications belonging to modules where `isEnabled` is `true`.
   static List<InternalToolSpec> getEnabledToolSpecs(
     bool Function(String moduleId) isEnabled,
   ) {

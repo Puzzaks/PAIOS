@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'llama_local_service.dart' show LocalGgufModel;
 
+/// Metadata for a Hugging Face GGUF repository returned by the Hub models API.
 class HfModelRepo {
   final String id;
   final String author;
@@ -211,6 +212,8 @@ class HfModelRepo {
   }
 }
 
+/// A downloadable GGUF artifact (single file or grouped multi-shard set) with
+/// optional paired `mmproj` vision projector metadata.
 class HfGgufFile {
   final String filename;
   final String path;
@@ -245,6 +248,7 @@ class HfGgufFile {
   });
 }
 
+/// On-disk completion state for a single or multi-shard GGUF download.
 class SplitShardStatus {
   final int totalShards;
   final int completedShards;
@@ -270,6 +274,7 @@ class SplitShardStatus {
   bool get isNotStarted => completedShards == 0 && !hasPartialFiles;
 }
 
+/// Candidate vision projector (`mmproj`) GGUF file discovered in a repo tree.
 class _MmprojCandidate {
   final String filename;
   final String path;
@@ -284,6 +289,7 @@ class _MmprojCandidate {
   });
 }
 
+/// Individual shard entry before grouping into a split `HfGgufFile`.
 class _SplitShardEntry {
   final String filename;
   final String path;
@@ -302,6 +308,8 @@ class _SplitShardEntry {
   });
 }
 
+/// Queries the Hugging Face Hub API for chat-compatible GGUF repositories,
+/// resolves split shards and `mmproj` projectors, and manages optional HF tokens.
 class HfGgufService {
   static const String _tokenPrefsKey = 'hf_gguf_access_token';
   static const Duration _requestTimeout = Duration(seconds: 20);
@@ -393,6 +401,8 @@ class HfGgufService {
     'clip',
   ];
 
+  /// Returns `false` for non-chat models (ASR, TTS, embeddings, diffusion, LoRA)
+  /// based on pipeline tag, GGUF architecture, and repo ID heuristics.
   static bool isChatCompatible(HfModelRepo repo) {
     final pipeline = repo.pipelineTag?.trim().toLowerCase();
     if (pipeline != null && pipeline.isNotEmpty) {
@@ -415,6 +425,7 @@ class HfGgufService {
     return true;
   }
 
+  /// Checks whether `repo.paramCount` falls within the selected UI size bucket.
   static bool matchesParamFilter(HfModelRepo repo, String filter) {
     final normalized = filter.trim().toUpperCase();
     if (normalized.isEmpty || normalized == 'ALL') return true;
@@ -449,6 +460,7 @@ class HfGgufService {
     caseSensitive: false,
   );
 
+  /// Extracts the trailing filename from either POSIX or Windows paths.
   static String basenameOf(String path) {
     final normalized = path.replaceAll('\\', '/');
     return normalized.split('/').last.trim();
@@ -649,6 +661,7 @@ class HfGgufService {
 
   const HfGgufService({http.Client? client}) : _client = client;
 
+  /// Loads the saved Hugging Face access token from `SharedPreferences`.
   Future<String?> loadToken() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString(_tokenPrefsKey)?.trim();
@@ -656,6 +669,7 @@ class HfGgufService {
     return token;
   }
 
+  /// Persists a trimmed Hugging Face token (or removes it when blank).
   Future<void> saveToken(String token) async {
     final prefs = await SharedPreferences.getInstance();
     final trimmed = token.trim();
@@ -666,6 +680,7 @@ class HfGgufService {
     await prefs.setString(_tokenPrefsKey, trimmed);
   }
 
+  /// Removes any saved Hugging Face access token from `SharedPreferences`.
   Future<void> clearToken() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_tokenPrefsKey);
@@ -689,6 +704,7 @@ class HfGgufService {
     return 0;
   }
 
+  /// Extracts the GGUF quantization tag (e.g. `Q4_K_M`, `IQ4_XS`) from `filename`.
   static String extractQuantization(String filename) {
     final base = filename.toLowerCase().endsWith('.gguf')
         ? filename.substring(0, filename.length - 5)
@@ -701,6 +717,8 @@ class HfGgufService {
     return 'GGUF';
   }
 
+  /// Searches the Hugging Face Hub for GGUF repos, filtering out gated (unless
+  /// `includeGated`), non-chat, and out-of-range parameter count models.
   Future<List<HfModelRepo>> searchModels({
     required String query,
     String sort = 'downloads',
@@ -775,6 +793,8 @@ class HfGgufService {
     }
   }
 
+  /// Lists GGUF files in `repoId`, grouping multi-shard files and attaching the
+  /// highest-priority `mmproj` vision projector when present.
   Future<List<HfGgufFile>> listGgufFiles(
     String repoId, {
     String quantFilter = 'ALL',

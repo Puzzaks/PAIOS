@@ -52,6 +52,7 @@ class PaiosLocalAiServer {
   static String parseClientLabel(String userAgent) =>
       ServerHttpHelpers.parseClientLabel(userAgent);
 
+  /// Parses model JSON output into OpenAI `tool_calls` entries filtered to `allowedNames`.
   static List<Map<String, dynamic>> extractOpenAiToolCalls(
     String text,
     Set<String> allowedNames,
@@ -190,6 +191,7 @@ class PaiosLocalAiServer {
     engine.notify();
   }
 
+  /// Tracks up to `_maxRecentClients` recent callers keyed by IP and client label.
   LocalServerClientInfo _recordClientRequest(HttpRequest request) {
     final ip = request.connectionInfo?.remoteAddress.address.trim() ?? '127.0.0.1';
     final ua = request.headers.value(HttpHeaders.userAgentHeader)?.trim() ?? '';
@@ -249,6 +251,7 @@ class PaiosLocalAiServer {
     return List<String>.unmodifiable(result);
   }
 
+  /// Enumerates non-loopback IPv4 LAN addresses for displaying reachable server URLs.
   Future<void> refreshLanUrls() async {
     final ips = <String>[];
     try {
@@ -267,6 +270,7 @@ class PaiosLocalAiServer {
     _cachedLanIps = ips;
   }
 
+  /// Binds the HTTP server on loopback or `0.0.0.0` (when `allowLan` is enabled).
   Future<bool> start({int? portOverride, bool? allowLanOverride}) async {
     if (portOverride != null) {
       _configuredPort = portOverride;
@@ -303,6 +307,7 @@ class PaiosLocalAiServer {
     }
   }
 
+  /// Shuts down the HTTP server, closes active SSE streams, and cleans temp API images.
   Future<void> stop() async {
     final srv = _server;
     _server = null;
@@ -328,9 +333,11 @@ class PaiosLocalAiServer {
   Future<void> _handleEvents(HttpRequest request) =>
       _sseHub.handleEvents(request, applyCorsHeaders: _applyCorsHeaders);
 
+  /// Pushes a named SSE event payload to all connected `/paios/v1/events` subscribers.
   void broadcastEvent(String event, Map<String, dynamic> data) =>
       _sseHub.broadcastEvent(event, data);
 
+  /// Emits a wake-waiting SSE notification when a client awaits foreground resumption.
   void notifyWakeWaiting({required String clientLabel}) =>
       _sseHub.notifyWakeWaiting(clientLabel: clientLabel);
 
@@ -360,6 +367,7 @@ class PaiosLocalAiServer {
     await response.close();
   }
 
+  /// Reads and decodes a JSON object request body, enforcing `maxRequestBodyBytes`.
   Future<Map<String, dynamic>> _readJsonBody(HttpRequest request) async {
     if (request.contentLength > maxRequestBodyBytes) {
       throw const PayloadTooLargeException(maxRequestBodyBytes);
@@ -411,6 +419,7 @@ class PaiosLocalAiServer {
     return completer.future;
   }
 
+  /// Top-level HTTP router applying CORS, bearer/session auth, and endpoint dispatch.
   Future<void> _handleHttpRequest(HttpRequest request) async {
     _applyCorsHeaders(request);
     if (request.method.toUpperCase() == 'OPTIONS') {

@@ -1,6 +1,9 @@
 part of '../llama_local_service.dart';
 
+/// Android Tensor G4 and G6 NPU kernel pack download, cleanup, and pack-cache
+/// management for `LlamaLocalService`.
 extension _LlamaNpuKernels on LlamaLocalService {
+  /// Clears compiled NPU weight-pack cache files via the Android MethodChannel.
   Future<int> _clearNpuPackCacheImpl() async {
     if (!LlamaLocalService._isAndroidPlatform) return 0;
     try {
@@ -21,6 +24,7 @@ extension _LlamaNpuKernels on LlamaLocalService {
     }
   }
 
+  /// Downloads Tensor G6 EdgeTPU kernel files from Hugging Face into `kernelsDir`.
   Future<bool> _downloadG6NpuKernelsImpl() async {
     if (_isDownloading) return false;
     if (_deviceInfo == null || _deviceInfo!.kernelsDir.isEmpty) {
@@ -195,6 +199,7 @@ extension _LlamaNpuKernels on LlamaLocalService {
     }
   }
 
+  /// Deletes installed Tensor G6 NPU kernel files via the Android MethodChannel.
   Future<bool> _deleteG6NpuKernelsImpl() async {
     if (!LlamaLocalService._isAndroidPlatform) return false;
     try {
@@ -213,6 +218,8 @@ extension _LlamaNpuKernels on LlamaLocalService {
     }
   }
 
+  /// Downloads Tensor G4 NPU kernel files from Hugging Face, writing `manifest.txt`
+  /// last as an atomic installation completion marker.
   Future<bool> _downloadG4NpuKernelsImpl() async {
     if (_isDownloading) return false;
     if (_deviceInfo == null || (_deviceInfo!.g4KernelsDir ?? '').isEmpty) {
@@ -401,6 +408,7 @@ extension _LlamaNpuKernels on LlamaLocalService {
     }
   }
 
+  /// Removes installed Tensor G4 NPU kernel files via the Android MethodChannel.
   Future<bool> _removeG4NpuKernelsImpl() async {
     if (!LlamaLocalService._isAndroidPlatform) return false;
     try {

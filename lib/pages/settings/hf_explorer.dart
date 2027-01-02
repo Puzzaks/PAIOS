@@ -10,6 +10,7 @@ import 'hf_explorer/hf_download_banners.dart';
 import 'hf_explorer/hf_repo_card.dart';
 import 'hf_explorer/hf_token_dialog.dart';
 
+/// Hugging Face GGUF repository browser with quant/size/RAM filtering, token auth, and split-shard download tracking.
 class HfExplorerPage extends StatefulWidget {
   final String? initialQuery;
   final bool embedded;
@@ -101,6 +102,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     }
   }
 
+  /// Reconciles finished download queues against local split-shard files to surface recoverable failed downloads.
   void _reconcileTrackedDownloads(LlamaLocalService llama) {
     if (_trackedDownloads.isEmpty) return;
     bool changed = false;
@@ -151,6 +153,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     await _runSearch();
   }
 
+  /// Queries Hugging Face for GGUF repositories using current search, sort, parameter-size, and token filters.
   Future<void> _runSearch() async {
     if (!mounted) return;
     setState(() {
@@ -199,6 +202,7 @@ class _HfExplorerPageState extends State<HfExplorerPage> {
     await _loadFilesForRepo(repo.id);
   }
 
+  /// Lists GGUF files inside `repoId` filtered by the active quantization selection.
   Future<void> _loadFilesForRepo(String repoId) async {
     setState(() {
       _expandedRepoId = repoId;

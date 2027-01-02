@@ -65,6 +65,8 @@ class FrameJankMonitor {
     setEnabled(false);
   }
 
+  /// Processes scheduler frame timings, updates rolling window counters, and
+  /// rate-limits jank log emissions via `_logCooldown`.
   void _onTimings(List<FrameTiming> timings) {
     if (!_enabled || isBackgrounded()) return;
 

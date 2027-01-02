@@ -1,5 +1,6 @@
 part of '../model_llama.dart';
 
+/// Android Shizuku integration section for background RAM reclamation and Doze whitelisting.
 extension _LlamaShizukuSection on _LlamaModelSettingsPageState {
   Future<void> _refreshShizukuStatus() async {
     if (!_isAndroid) return;
@@ -33,6 +34,7 @@ extension _LlamaShizukuSection on _LlamaModelSettingsPageState {
     }
   }
 
+  /// Triggers Shizuku background RAM reclamation, refreshes llama.cpp memory metrics, and toasts freed bytes.
   Future<void> _reclaimBackgroundRam(
     BuildContext context,
     AIEngine engine,
@@ -111,6 +113,7 @@ extension _LlamaShizukuSection on _LlamaModelSettingsPageState {
     }
   }
 
+  /// Builds the Shizuku status card and privileged RAM-reclaim / Doze-whitelist action controls.
   List<Widget> _buildShizukuSection(
     BuildContext context,
     AIEngine engine,

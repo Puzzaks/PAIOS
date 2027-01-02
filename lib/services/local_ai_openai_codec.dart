@@ -14,6 +14,7 @@ String _extractMessageText(dynamic rawContent) {
   return rawContent?.toString() ?? '';
 }
 
+/// Extracts base64 `data:image/*` URIs from OpenAI multimodal `content` parts.
 List<String> _extractImageDataUrisFromContent(dynamic content) {
   if (content is! List) return const <String>[];
   final uris = <String>[];
@@ -37,6 +38,7 @@ List<String> _extractImageDataUrisFromContent(dynamic content) {
   return uris;
 }
 
+/// Decodes a base64 image data URI into a temp file under `systemTemp/paios_api_images`.
 Future<String?> _saveDataUriToTempFile(String dataUri) async {
   final match = RegExp(
     r'^data:image/([a-zA-Z0-9.+-]+);base64,(.*)$',
@@ -84,6 +86,7 @@ Future<void> _deleteTempFile(String? path) async {
   } catch (_) {}
 }
 
+/// Normalizes OpenAI `tools` entries into `{name, description, parameters}` maps.
 List<Map<String, dynamic>> _parseOpenAiTools(dynamic rawTools) {
   if (rawTools is! List) return const <Map<String, dynamic>>[];
   final parsed = <Map<String, dynamic>>[];
@@ -103,6 +106,7 @@ List<Map<String, dynamic>> _parseOpenAiTools(dynamic rawTools) {
   return parsed;
 }
 
+/// Renders parsed OpenAI tool schemas into a compact JSON-call system prompt block.
 String _buildOpenAiToolInstructions(List<Map<String, dynamic>> tools) {
   if (tools.isEmpty) return '';
   final buf = StringBuffer()
@@ -121,6 +125,7 @@ String _buildOpenAiToolInstructions(List<Map<String, dynamic>> tools) {
   return buf.toString();
 }
 
+/// Repairs minor trailing/missing bracket imbalances (up to 2 levels) in model JSON output.
 String _balanceJsonBrackets(String input) {
   final s = input.trim();
   if (s.isEmpty) return s;
@@ -171,6 +176,7 @@ String _balanceJsonBrackets(String input) {
   return s;
 }
 
+/// Parses model JSON output into OpenAI `tool_calls` entries filtered to `allowedNames`.
 List<Map<String, dynamic>> _extractOpenAiToolCalls(
   String text,
   Set<String> allowedNames,

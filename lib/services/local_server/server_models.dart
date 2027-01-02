@@ -112,6 +112,7 @@ abstract final class ServerHttpHelpers {
   static const String backgroundBlockedMessage =
       'PAIOS is in the background on your phone. Reopen PAIOS in the foreground to run Gemini Nano.';
 
+  /// Maps backend-specific finish codes (AICore numeric codes, llama.cpp strings) to OpenAI values.
   static String normalizeOpenAiFinishReason(String? raw) {
     final trimmed = raw?.trim().toLowerCase() ?? '';
     switch (trimmed) {
@@ -132,6 +133,7 @@ abstract final class ServerHttpHelpers {
     }
   }
 
+  /// Returns `true` when `error` indicates Android AICore ErrorCode 30 (background blocked).
   static bool isBackgroundBlockedError(String? error) {
     if (error == null || error.isEmpty) return false;
     final lower = error.toLowerCase();
@@ -139,6 +141,7 @@ abstract final class ServerHttpHelpers {
         lower.contains('background usage is blocked');
   }
 
+  /// Maps transient/unavailable generation errors to HTTP 503 and all others to HTTP 500.
   static int httpStatusForGenerationError(String error) {
     final lower = error.toLowerCase();
     if (isBackgroundBlockedError(error) ||
@@ -217,6 +220,7 @@ abstract final class ServerHttpHelpers {
     return 'HTTP Client';
   }
 
+  /// Truncates `text` at the earliest matching stop sequence and reports whether one triggered.
   static ({String text, bool stopped}) applyStopSequences(
     String text,
     List<String> stopSeqs,
@@ -238,6 +242,7 @@ abstract final class ServerHttpHelpers {
     return (text: text.substring(0, earliestIndex), stopped: true);
   }
 
+  /// Resolves the HTTP `Content-Type` header for a bundled Web UI static asset path.
   static String contentTypeForPath(String assetPath) {
     final lower = assetPath.toLowerCase();
     if (lower.endsWith('.html')) return 'text/html; charset=utf-8';

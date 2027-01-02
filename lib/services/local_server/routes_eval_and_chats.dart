@@ -1,6 +1,10 @@
 part of '../local_ai_server.dart';
 
+/// Evaluation trace (`/paios/v1/eval`), chat history/image API, and bundled Web UI
+/// static asset routes for `PaiosLocalAiServer`.
 extension _RoutesEvalAndChats on PaiosLocalAiServer {
+  /// Handles `POST /paios/v1/eval` in either JSON trace or live SSE event-stream mode,
+  /// cancelling generation if the SSE client disconnects mid-turn.
   Future<void> _handleEval(
     HttpRequest request, {
     required String endpoint,
@@ -168,6 +172,7 @@ extension _RoutesEvalAndChats on PaiosLocalAiServer {
     };
   }
 
+  /// Handles `GET /paios/v1/chats`, returning pinned-first, newest-first chat metadata.
   Future<void> _handleChatsList(HttpRequest request) async {
     final list = <Map<String, dynamic>>[];
     for (final entry in engine.chatData.chats.entries) {
@@ -214,6 +219,7 @@ extension _RoutesEvalAndChats on PaiosLocalAiServer {
     return <dynamic>[];
   }
 
+  /// Handles `GET /paios/v1/chats/<id>`, attaching `/image/<idx>` URLs for existing files.
   Future<void> _handleChatDetail(HttpRequest request, String chatId) async {
     final raw = engine.chatData.chats[chatId];
     if (raw is! Map) {
@@ -259,6 +265,7 @@ extension _RoutesEvalAndChats on PaiosLocalAiServer {
     );
   }
 
+  /// Handles `GET /paios/v1/chats/<id>/image/<idx>`, streaming the attached image file.
   Future<void> _handleChatImage(
     HttpRequest request,
     String chatId,
@@ -321,6 +328,7 @@ extension _RoutesEvalAndChats on PaiosLocalAiServer {
     await response.close();
   }
 
+  /// Serves bundled `assets/web_ui/` files while rejecting `..` path-traversal attempts.
   Future<bool> _handleStaticWebUi(
     HttpRequest request,
     String normalizedPath,

@@ -6,6 +6,9 @@ import 'package:geminilocal/storage/news_repository.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'package:url_launcher/url_launcher.dart';
 
+/// Displays localized PAIOS news and announcements with unread tracking and pull-to-refresh.
+///
+/// Supports both standalone navigation and embedded split-pane presentation inside `ChatsPage`.
 class NewsPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onClose;
@@ -96,6 +99,7 @@ class _NewsPageState extends State<NewsPage> {
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
+  /// Renders a single news card with read/unread styling, category/date metadata, and optional external CTA.
   Widget _buildNewsCard(
     BuildContext context,
     NewsItem item,

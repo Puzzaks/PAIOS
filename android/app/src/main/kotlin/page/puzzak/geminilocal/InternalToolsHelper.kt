@@ -39,6 +39,7 @@ object InternalToolsHelper {
     const val MODULE_WEATHER = "paios.weather"
     const val TOOL_INSPECT_SCREEN = "inspect_screen"
 
+    /** Schema definition for a single built-in PAIOS tool exposed to the assistant overlay. */
     data class InternalToolSpec(
         val name: String,
         val moduleId: String,
@@ -47,6 +48,7 @@ object InternalToolsHelper {
         val requiresInternet: Boolean,
     )
 
+    /** Metadata and tool registry for a toggleable built-in PAIOS extension module. */
     data class InternalModuleSpec(
         val id: String,
         val title: String,
@@ -211,6 +213,7 @@ object InternalToolsHelper {
         return normalizeDocumentationQueryString(rawQuery)
     }
 
+    /** Normalizes alias argument keys (`query`/`topic`/`location`/`question`) for built-in tool execution. */
     internal fun normalizeToolArgs(
         toolName: String,
         rawArgs: Map<String, Any?>,
@@ -691,6 +694,7 @@ object InternalToolsHelper {
 
     private data class ScoredChunk(val order: Int, val score: Int, val text: String)
 
+    /** Scores and selects the most relevant Wikipedia paragraphs for [question] within [maxChars] in document order. */
     fun rankWikipediaSections(
         fullText: String,
         question: String,

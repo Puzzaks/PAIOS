@@ -77,6 +77,11 @@ bool get _isAndroidPlatform {
 }
 const Duration _streamUiTickInterval = Duration(milliseconds: 40);
 
+/// Central native state & inference coordinator for PAIOS.
+///
+/// Orchestrates AICore, local GGUF (`llama.cpp`), and Remote OpenAI-compatible
+/// backends alongside chat persistence, tool/MCP execution, voice I/O, and
+/// streaming continuation across `part` files in `lib/engine/`.
 class AIEngine extends md.ChangeNotifier
     implements PaiosChatController, PaiosStreamTickProvider {
   @override
@@ -94,6 +99,8 @@ class AIEngine extends md.ChangeNotifier
   @override
   bool get showPerformanceStats => config.showPerformanceStats;
   bool get verboseDebugLogging => config.verboseDebugLogging;
+  /// Persists verbose debug logging and toggles both logcat verbosity and
+  /// the UI frame-jank monitor.
   Future<void> setVerboseDebugLogging(bool enabled) async {
     await config.setVerboseDebugLogging(enabled);
     logger.verboseToLogcat = enabled;
@@ -498,6 +505,8 @@ class AIEngine extends md.ChangeNotifier
   int _lastLlamaPrefillProcessed = 0;
   int _lastLlamaPrefillTotal = 0;
 
+  /// Handles `LlamaLocalService` updates, routing pure prefill-progress ticks
+  /// to `streamTick` during active generation to avoid full widget rebuilds.
   void _onLlamaServiceUpdated() {
     if (_disposed) return;
     final bool loaded = llamaService.isModelLoaded;
@@ -550,6 +559,8 @@ class AIEngine extends md.ChangeNotifier
     notifyListeners();
   }
 
+  /// Fetches remote config, prompts, resources, and translations from the
+  /// configured GitHub base URL; returns `true` if any source updated.
   Future<bool> syncOnlineResourcesNow() async {
     final bool configSynced = await config.fetchRemoteConfigNow();
     final String rawBase = config.rawGithubUrl('');
@@ -634,6 +645,8 @@ class AIEngine extends md.ChangeNotifier
   bool get isBubbleMode => _isBubbleMode;
   String? _pendingBubbleChatId;
 
+  /// Updates Android Bubble mode state and switches to `chatId` once idle
+  /// (deferring the switch if a generation turn is currently active).
   Future<void> handleBubbleModeChanged({
     required bool isBubble,
     String? chatId,
@@ -662,6 +675,8 @@ class AIEngine extends md.ChangeNotifier
     notifyListeners();
   }
 
+  /// Registers the Android `MethodChannel` handler for incoming assistant
+  /// overlay chats and Bubble mode transitions.
   void _registerLocalAiMethodCallHandler() {
     if (!_isAndroidPlatform) return;
     _localAiChannel.setMethodCallHandler((call) async {
@@ -680,6 +695,8 @@ class AIEngine extends md.ChangeNotifier
     });
   }
 
+  /// Triggers deferred navigation to an imported assistant overlay chat once
+  /// the engine has booted and a navigation callback is attached.
   void flushPendingAssistantChatNavigation() {
     if (_pendingOpenAssistantChat && appStarted && onOpenAssistantChat != null) {
       _pendingOpenAssistantChat = false;
@@ -708,6 +725,7 @@ class AIEngine extends md.ChangeNotifier
   }
 
   Future<void> endFirstLaunch() => config.endFirstLaunch();
+  /// Persists system instructions and active persona metadata to `AppConfig`.
   Future<void> saveSettings() {
     final activeId = config.defaultPromptId;
     final content = promptData.getPromptContent(activeId);
@@ -719,6 +737,8 @@ class AIEngine extends md.ChangeNotifier
     );
   }
 
+  /// Mirrors the active persona and archive preference into `SharedPreferences`
+  /// so the native Android assistant overlay reads the same defaults.
   Future<void> syncActivePersonaToNative() async {
     try {
       final activeId = config.defaultPromptId;
@@ -744,6 +764,8 @@ class AIEngine extends md.ChangeNotifier
     return _handleIncomingAssistantChat(payload);
   }
 
+  /// Imports an assistant overlay conversation payload into `ChatRepository`,
+  /// queueing it until Hive initialization completes if received during boot.
   Future<void> _handleIncomingAssistantChat(Map<String, dynamic> payload) async {
     if (!_chatDataInitialized && !appStarted) {
       _pendingIncomingAssistantChats.add(Map<String, dynamic>.from(payload));
@@ -799,6 +821,8 @@ class AIEngine extends md.ChangeNotifier
     }
   }
 
+  /// Drains assistant overlay chats buffered in `SharedPreferences` while
+  /// the Flutter engine was inactive and clears the pending key.
   Future<bool> _checkPendingAssistantChatsFromPrefs() async {
     if (_disposed || !Hive.isBoxOpen('paios_storage')) return false;
     bool importedAny = false;
@@ -862,6 +886,8 @@ class AIEngine extends md.ChangeNotifier
     }());
   }
 
+  /// Re-probes AICore model status on app resume and triggers `checkEngine`
+  /// if a previously unavailable model is now ready or downloadable.
   Future<void> _refreshAiCoreOnResume() async {
     if (_disposed || _isRefreshingAiCoreOnResume) return;
     _isRefreshingAiCoreOnResume = true;
@@ -892,6 +918,8 @@ class AIEngine extends md.ChangeNotifier
     }
   }
 
+  /// Opens the platform image picker and stages the selected bytes for the
+  /// next multimodal turn when the active backend supports vision.
   Future<void> pickImageAttachment() async {
     if (!isActiveBackendVisionAvailable) return;
     try {
@@ -910,6 +938,8 @@ class AIEngine extends md.ChangeNotifier
     }
   }
 
+  /// Reads an image from the desktop clipboard and stages it for the next
+  /// multimodal turn; returns `true` if an image was attached.
   Future<bool> pasteClipboardImageAttachment() async {
     if (!isActiveBackendVisionAvailable) return false;
     try {
@@ -926,12 +956,14 @@ class AIEngine extends md.ChangeNotifier
     return false;
   }
 
+  /// Clears any staged image attachment awaiting submission.
   void clearImageAttachment() {
     pendingImageBytes = null;
     pendingImageName = null;
     notifyListeners();
   }
 
+  /// Smoothly scrolls the chat list to the latest message if attached.
   scrollChatlog(Duration speed) {
     if (!scroller.hasClients) return;
     scroller.animateTo(
@@ -1073,6 +1105,8 @@ class AIEngine extends md.ChangeNotifier
     } catch (_) {}
   }
 
+  /// Boots storage, repositories, active backend probing, tool registries,
+  /// and background sync tasks with per-step timeouts so startup never hangs.
   Future<void> start() async {
     _registerLocalAiMethodCallHandler();
     PackageInfo? cachedPackageInfo;

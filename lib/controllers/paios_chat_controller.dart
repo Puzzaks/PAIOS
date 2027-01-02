@@ -5,6 +5,7 @@ import 'package:geminilocal/services/inference_backend.dart';
 
 export 'package:geminilocal/services/inference_backend.dart';
 
+/// No-op `ValueListenable<int>` returned for controllers without stream ticks.
 class _StaticZeroListenable implements ValueListenable<int> {
   const _StaticZeroListenable();
 

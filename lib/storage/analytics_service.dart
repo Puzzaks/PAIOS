@@ -5,6 +5,9 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
+/// Privacy-first diagnostic log buffer and opt-in Firebase Analytics / Crashlytics coordinator.
+///
+/// Enforces local-only logging by default and blocks PII or high-cardinality payloads from remote dispatch.
 class AnalyticsService {
   static const int maxLogEntries = 500;
 
@@ -67,6 +70,7 @@ class AnalyticsService {
     return cleaned.length > 64 ? cleaned.substring(0, 64) : cleaned;
   }
 
+  /// Enables Firebase Analytics/Crashlytics collection and wires global Flutter/platform error handlers.
   Future<void> _enableFirebaseCollection() async {
     try {
       if (Firebase.apps.isNotEmpty) {
@@ -121,6 +125,7 @@ class AnalyticsService {
     }
   }
 
+  /// Disables Firebase collection and restores the previous Flutter/platform error handlers.
   Future<void> _disableFirebaseCollection() async {
     analyticsDone = false;
     if (_errorHandlersWired) {
@@ -151,6 +156,7 @@ class AnalyticsService {
     } catch (_) {}
   }
 
+  /// Opts into Firebase analytics/crash reporting and optionally persists consent to Hive.
   Future<void> startAnalytics({bool persistPreference = true}) async {
     if (persistPreference) {
       try {
@@ -167,6 +173,7 @@ class AnalyticsService {
     unawaited(log("application", "info", "Enabling analytics"));
   }
 
+  /// Opts out of Firebase analytics/crash reporting and optionally persists consent to Hive.
   Future<void> stopAnalytics({bool persistPreference = true}) async {
     if (persistPreference) {
       try {
@@ -306,6 +313,7 @@ class AnalyticsService {
     }
   }
 
+  /// Logs an AI generation summary locally and dispatches a structured GA4 telemetry event when opted in.
   Future<void> logAiGeneration({
     required bool success,
     required int latencyMs,
@@ -360,6 +368,7 @@ class AnalyticsService {
     }
   }
 
+  /// Loads persisted analytics consent from Hive and synchronizes Firebase collection accordingly.
   Future<void> initFromHive() async {
     if (!Hive.isBoxOpen('paios_storage')) {
       analyticsEnabled = false;

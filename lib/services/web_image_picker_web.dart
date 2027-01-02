@@ -4,6 +4,8 @@ import 'dart:js_interop_unsafe';
 
 import 'web_image_picker.dart';
 
+/// Attaches `window` paste and drag/drop listeners via `dart:js_interop` to capture
+/// pasted or dropped image files as `Uint8List` payloads without intercepting text pastes.
 WebImageDropHandle registerWebImageDropAndPasteImpl({
   required void Function(PickedWebImage image) onImage,
   void Function(bool isDragging)? onDragStateChanged,

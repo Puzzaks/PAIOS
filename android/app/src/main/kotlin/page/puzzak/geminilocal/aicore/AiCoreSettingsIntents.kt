@@ -8,6 +8,11 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 
+/**
+ * Builds and launches Android Settings and Play Store intents for Google AICore and the default
+ * digital assistant selector. Stateless and safe to call from any thread with an application or
+ * activity [Context] (all intents set `FLAG_ACTIVITY_NEW_TASK`).
+ */
 internal object AiCoreSettingsIntents {
     private const val TAG = "FlutterLocalAi"
     const val AICORE_PACKAGE = "com.google.android.aicore"
@@ -29,6 +34,7 @@ internal object AiCoreSettingsIntents {
             Intent(ACTION_LEGACY_AICORE_SETTINGS).resolveActivity(context.packageManager) != null
     }
 
+    /** Launches the Google Play Store listing for `com.google.android.aicore`. */
     fun openPlayStore(context: Context?) {
         val ctx = context ?: throw Exception("Context not initialized")
 
@@ -44,6 +50,7 @@ internal object AiCoreSettingsIntents {
         }
     }
 
+    /** Opens the Google Play testing opt-in page for AICore beta builds. */
     fun openAICoreBetaProgram(context: Context?) {
         val ctx = context ?: throw Exception("Context not initialized")
 
@@ -65,6 +72,7 @@ internal object AiCoreSettingsIntents {
         }
     }
 
+    /** Opens Developer Options focused on the AICore tile, falling back to AICore App Details. */
     fun openAICoreDevSettings(context: Context?) {
         val ctx = context ?: throw Exception("Context not initialized")
 
@@ -96,6 +104,7 @@ internal object AiCoreSettingsIntents {
         }
     }
 
+    /** Returns true if this app is currently selected as the system `voice_interaction_service`. */
     fun isDefaultAssistant(context: Context): Boolean {
         return try {
             val setting = Settings.Secure.getString(context.contentResolver, "voice_interaction_service")
@@ -105,6 +114,7 @@ internal object AiCoreSettingsIntents {
         }
     }
 
+    /** Opens the system Voice Input / Default Assistant settings screen with a Default Apps fallback. */
     fun openAssistantSettings(context: Context) {
         try {
             val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {

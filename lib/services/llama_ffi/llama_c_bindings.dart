@@ -196,6 +196,7 @@ class PaiosLlamaBindings {
     );
   }
 
+  /// Decodes a C-allocated UTF-8 string and unconditionally releases it via `paios_free_string`.
   String consumeString(Pointer<Uint8> ptr) {
     if (ptr.address == 0) return '';
     try {

@@ -15,6 +15,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import page.puzzak.geminilocal.PaiosLlamaRuntime
 
+/**
+ * Handles Android Storage Access Framework (`ACTION_OPEN_DOCUMENT`) picking and copying of local
+ * GGUF model files into [modelsDir], validating the 4-byte GGUF magic header before atomic rename.
+ */
 class LlamaSafImporter(
     private val appContext: Context,
     private val modelsDir: File,
@@ -28,6 +32,7 @@ class LlamaSafImporter(
 
     private var pendingPickResult: MethodChannel.Result? = null
 
+    /** Launches the system document picker for selecting a local `.gguf` file. */
     fun handlePickGgufFile(result: MethodChannel.Result) {
         val act = activityProvider() ?: return result.error("NO_ACTIVITY", "No activity attached", null)
         if (pendingPickResult != null) {
@@ -42,6 +47,7 @@ class LlamaSafImporter(
         act.startActivityForResult(intent, REQUEST_PICK_GGUF)
     }
 
+    /** Processes the SAF picker result and kicks off asynchronous import when a URI is returned. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQUEST_PICK_GGUF) return false
         val result = pendingPickResult ?: return true
@@ -57,6 +63,7 @@ class LlamaSafImporter(
         return true
     }
 
+    /** Streams [uri] into a temporary file, verifies its GGUF magic header, and atomically moves it into [modelsDir]. */
     private fun importGgufFromUri(uri: Uri, result: MethodChannel.Result) {
         val ctx = appContext
         pluginScope.launch {
@@ -133,6 +140,7 @@ class LlamaSafImporter(
         }
     }
 
+    /** Queries [OpenableColumns.DISPLAY_NAME] for [uri], falling back to its last path segment or a timestamped name. */
     private fun resolveDisplayName(context: Context, uri: Uri): String {
         runCatching {
             context.contentResolver.query(

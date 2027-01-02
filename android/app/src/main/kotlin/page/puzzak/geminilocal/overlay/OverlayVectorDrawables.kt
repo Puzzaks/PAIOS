@@ -11,6 +11,7 @@ import android.graphics.drawable.Drawable
 // =========================================================================
 // CUSTOM MATERIAL 3 VECTOR ICON DRAWABLES (ZERO EMOJIS)
 // =========================================================================
+/** Icon glyphs rendered programmatically by [M3VectorDrawable] for the native overlay UI. */
 enum class M3IconType {
     SPARKLE,
     CLOSE,
@@ -23,6 +24,10 @@ enum class M3IconType {
     SPEAKER
 }
 
+/**
+ * Programmatic Canvas-drawn Material 3 vector icon [Drawable] used by the native Android overlay
+ * so icons scale cleanly across densities without XML drawable bloat or emoji fallbacks.
+ */
 class M3VectorDrawable(
     private val type: M3IconType,
     private val tintColor: Int,

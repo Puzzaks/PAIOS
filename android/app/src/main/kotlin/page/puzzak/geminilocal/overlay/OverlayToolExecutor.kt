@@ -188,6 +188,7 @@ class OverlayToolExecutor(
         }
     }
 
+    /** Discovers installed Mesh `ContentProvider`s via intent filter and `.mesh` authority scan, returning `package -> authority`. */
     fun discoverMeshProviders(): LinkedHashMap<String, String> {
         val providers = LinkedHashMap<String, String>()
         val pm = activity.packageManager
@@ -273,6 +274,7 @@ class OverlayToolExecutor(
         }
     }
 
+    /** Queries enabled external Mesh providers concurrently on [Dispatchers.IO] and formats their tool schemas within budget. */
     private suspend fun fetchExternalMeshToolEntries(): List<String> = withContext(Dispatchers.IO) {
         val providers = discoverMeshProviders()
         val aliasMap = HashMap<String, String>()
@@ -367,6 +369,7 @@ class OverlayToolExecutor(
         collected
     }
 
+    /** Compacts a JSON Schema `properties` object into a short `{arg: type}` signature capped at 160 chars. */
     private fun formatCompactToolParams(paramsObj: JSONObject?): String {
         val props = paramsObj?.optJSONObject("properties") ?: return "{}"
         if (props.length() == 0) return "{}"
@@ -403,6 +406,7 @@ class OverlayToolExecutor(
         return "{${parts.joinToString(", ")}}"
     }
 
+    /** Assembles the `[AVAILABLE TOOLS]` prompt section combining built-in and enabled external Mesh tool schemas. */
     suspend fun getMeshToolSchemaPrompt(
         includeInspectScreen: Boolean = assistContextStore.hasActivePendingScreenContext()
     ): String {
@@ -448,6 +452,7 @@ class OverlayToolExecutor(
         }
     }
 
+    /** Resolves a short app alias or package name to its canonical Android package ID using cached and discovered providers. */
     fun canonicalAppId(app: String): String {
         val trimmed = app.trim()
         val lower = trimmed.lowercase(Locale.ROOT)
@@ -502,6 +507,7 @@ class OverlayToolExecutor(
         return trimmed
     }
 
+    /** Executes `inspect_screen` using the captured screenshot, AssistStructure text, and Mesh telemetry, recycling transient bitmaps. */
     private suspend fun executeInspectScreenTool(arguments: JSONObject): String {
         val snapshot = withContext(Dispatchers.Main) {
             assistContextStore.captureScreenInspectSnapshot()
@@ -596,6 +602,7 @@ class OverlayToolExecutor(
         }.toString()
     }
 
+    /** Dispatches a tool call to `inspect_screen`, built-in [InternalToolsHelper], or an external Mesh `ContentProvider`. */
     private suspend fun executeMeshToolCall(tool: String, app: String, arguments: JSONObject): String {
         val rawApp = if (app.isNotBlank()) app else "paios"
         val canonApp = canonicalAppId(rawApp)
@@ -717,6 +724,7 @@ class OverlayToolExecutor(
         }.toString()
     }
 
+    /** Runs the selected tool on [Dispatchers.IO] and streams a natural-language synthesis reply into a new AI bubble. */
     fun launchToolSynthesis(
         userPrompt: String,
         toolBubble: TextView,

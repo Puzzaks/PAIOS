@@ -1,6 +1,10 @@
 part of '../../engine.dart';
 
+/// Agentic tool execution, follow-up deduplication, and natural-language
+/// synthesis streaming for `AIEngine`.
 extension AIEngineStreamToolSynthesis on AIEngine {
+  /// Sanitizes and persists a completed tool-synthesis response to the
+  /// originating chat, updating performance metrics, voice TTS, and eval traces.
   Future<void> _commitSynthesisMessage(
     String message, {
     required String logNote,
@@ -85,6 +89,8 @@ extension AIEngineStreamToolSynthesis on AIEngine {
     } catch (_) {}
   }
 
+  /// Handles a tool call emitted during synthesis, either chaining a follow-up
+  /// call (up to 6 non-duplicate turns) or forcing tool-free prose synthesis.
   Future<void> _handleSynthesisToolCall(
     Map<String, dynamic> nextToolMap,
     String effectivePrompt,

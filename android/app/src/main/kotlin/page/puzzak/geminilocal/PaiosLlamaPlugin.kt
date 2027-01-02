@@ -28,6 +28,12 @@ import page.puzzak.geminilocal.llama.LlamaSafImporter
 import page.puzzak.geminilocal.llama.LlamaStorageAndSessions
 import page.puzzak.geminilocal.llama.jsonObjectToMap
 
+/**
+ * Flutter plugin facade for local GGUF inference (`llama.cpp`), parallel model downloads, SAF
+ * imports, NPU/Vulkan telemetry, session state caching, and native stderr log streaming.
+ * Delegates storage, downloads, SAF, and telemetry to `llama.*` collaborators and serializes all
+ * JNI lifecycle/generation calls through [PaiosLlamaRuntime].
+ */
 class PaiosLlamaPlugin :
     FlutterPlugin,
     MethodChannel.MethodCallHandler,
@@ -519,6 +525,7 @@ class PaiosLlamaPlugin :
 
     // ── Native Operations ─────────────────────────────────────────────────────
 
+    /** Initializes the native llama.cpp backend (CPU/Vulkan/NPU) on [PaiosLlamaRuntime.nativeExecutor]. */
     private fun handleInitBackend(useNpu: Boolean, result: MethodChannel.Result) {
         if (!PaiosLlamaBridge.isLibraryLoaded) {
             result.success(
@@ -549,6 +556,7 @@ class PaiosLlamaPlugin :
         }
     }
 
+    /** Cancels active generation, runs GC, loads the GGUF model (and optional `mmproj`), and logs RAM deltas. */
     private fun handleLoadModel(
         modelPath: String,
         nCtx: Int,
@@ -621,6 +629,7 @@ class PaiosLlamaPlugin :
         }
     }
 
+    /** Cancels active generation, unloads the active GGUF model on `nativeExecutor`, and logs memory recovery. */
     private fun handleUnloadModel(result: MethodChannel.Result) {
         PaiosLlamaRuntime.cancelGeneration()
         PaiosLlamaRuntime.nativeExecutor.execute {
@@ -644,6 +653,7 @@ class PaiosLlamaPlugin :
         }
     }
 
+    /** Applies the loaded GGUF model's native chat template to parallel `roles` and `contents` arrays. */
     private fun handleFormatChat(
         roles: List<String>,
         contents: List<String>,

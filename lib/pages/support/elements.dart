@@ -1,3 +1,7 @@
+/// Barrel library preserving backwards-compatible PAIOS UI primitives (`Cards`, `CardContents`,
+/// `Category`, `text`/`TextPart`, `ThoughtProcessBubble`, `ToolCallBubble`, and chat helpers).
+library;
+
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';

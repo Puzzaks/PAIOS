@@ -5,6 +5,7 @@ import '../../../engine.dart';
 import '../../../services/hf_gguf_service.dart';
 import '../../../services/llama_local_service.dart';
 
+/// Color-coded pill indicating whether a GGUF file fits comfortably, tightly, or risks OOM in device RAM.
 class HfRamFitBadge extends StatelessWidget {
   final AIEngine engine;
   final RamFitLevel fit;
@@ -78,6 +79,7 @@ class HfRamFitBadge extends StatelessWidget {
   }
 }
 
+/// Expandable-repo file row showing quantization, size, RAM fit, split-shard completion, and download/load controls.
 class HfFileRow extends StatelessWidget {
   final AIEngine engine;
   final LlamaLocalService llama;

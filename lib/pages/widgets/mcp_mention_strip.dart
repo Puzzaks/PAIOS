@@ -28,6 +28,7 @@ class McpMentionStrip extends StatelessWidget {
         .replaceAll(RegExp(r'^-+|-+$'), '');
   }
 
+  /// Replaces the active `@query` token at the cursor with the selected MCP server handle.
   void _insertMcpMention({
     required int mentionStart,
     required int cursor,

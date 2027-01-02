@@ -3,6 +3,11 @@ package page.puzzak.geminilocal
 import android.util.Log
 import androidx.annotation.Keep
 
+/**
+ * Low-level JNI bridge to `libpaios_llama.so` (llama.cpp + Tensor NPU/Vulkan backends).
+ * All `native*` entrypoints are NOT thread-safe and MUST be serialized on
+ * [PaiosLlamaRuntime.nativeExecutor] (except [nativeCancel], which sets an atomic stop flag).
+ */
 @Keep
 object PaiosLlamaBridge {
     private const val TAG = "PaiosLlamaBridge"
@@ -31,6 +36,7 @@ object PaiosLlamaBridge {
         }
     }
 
+    /** Native-to-Kotlin streaming token callback invoked from the JNI generation thread. */
     @Keep
     interface StreamCallback {
         fun onPrefillProgress(processed: Int, total: Int) {}

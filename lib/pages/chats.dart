@@ -13,6 +13,9 @@ import 'package:geminilocal/storage/news_repository.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveMasterDetail;
 import 'support/elements.dart';
 
+/// Root adaptive master-detail hub hosting the chat list sidebar alongside active chat, settings, or news panes.
+///
+/// Keeps `_chatDetailSessionKey` stable when a new `"0"` chat persists on first message to avoid re-animating `ChatPage`.
 class ChatsPage extends StatefulWidget {
   const ChatsPage({super.key});
   @override
@@ -98,6 +101,7 @@ class ChatsPageState extends State<ChatsPage> {
     }
   }
 
+  /// Selects and opens an existing saved chat by `chatId` when the engine is not busy in another chat.
   Future<void> _openChatById(String chatId) async {
     if (!mounted) return;
     final engine = maybeReadChatController(context);
@@ -144,6 +148,7 @@ class ChatsPageState extends State<ChatsPage> {
     return val;
   }
 
+  /// Computes the compact label displayed in the top model-selector chip for the active backend/demo state.
   String _modelVersionChipLabel(PaiosChatController engine) {
     if (_isDemoBadgeActive(engine)) {
       return 'Demo • Nano Sim';
@@ -251,6 +256,7 @@ class ChatsPageState extends State<ChatsPage> {
     );
   }
 
+  /// Opens the remote-controller bottom sheet for switching models and thinking mode over the local web UI.
   Future<void> _openRemoteModelSelectorModal(
     BuildContext context,
     RemotePaiosController remote,
@@ -525,6 +531,7 @@ class ChatsPageState extends State<ChatsPage> {
     return 0;
   }
 
+  /// Returns true when the native app should promote Local GGUF setup (e.g. AICore unavailable or Demo Mode).
   bool _shouldShowLocalGgufSetupBanner(PaiosChatController engine) {
     if (!supportsNativeSettingsPages) return false;
     final state = engine.backendState;
@@ -695,6 +702,7 @@ class ChatsPageState extends State<ChatsPage> {
     );
   }
 
+  /// Renders the split-pane welcome/empty state when no chat, settings view, or news feed is open.
   Widget _buildEmptyDetailPane(
     BuildContext context,
     PaiosChatController engine,
@@ -827,6 +835,7 @@ class ChatsPageState extends State<ChatsPage> {
     );
   }
 
+  /// Builds the master chat list scaffold with pinned, active, and collapsible archived sections.
   Widget _buildMasterPane(
     BuildContext context,
     PaiosChatController engine, {

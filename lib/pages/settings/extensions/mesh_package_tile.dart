@@ -1,6 +1,8 @@
 part of '../extensions.dart';
 
+/// Tile builders for trusted and unverified external Agentic Mesh Android packages.
 extension _ExtensionsMeshPackageTile on _ExtensionsSettingsPageState {
+  /// Renders a warning-badged card for a discovered third-party Mesh app awaiting explicit trust approval.
   Widget _buildUntrustedMeshPackageTile(
     BuildContext context,
     AIEngine engine,
@@ -135,6 +137,7 @@ extension _ExtensionsMeshPackageTile on _ExtensionsSettingsPageState {
     );
   }
 
+  /// Renders an approved Agentic Mesh package row with tool count and enable/disable switch.
   Widget _buildTrustedMeshPackageTile(
     BuildContext context,
     AIEngine engine,

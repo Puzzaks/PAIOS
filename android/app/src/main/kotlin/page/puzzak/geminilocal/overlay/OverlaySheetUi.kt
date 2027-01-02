@@ -104,6 +104,7 @@ class OverlaySheetUi(
         outputScrollView?.post { outputScrollView?.fullScroll(View.FOCUS_DOWN) }
     }
 
+    /** Updates the prompt [EditText] without triggering user text-mode cancellation of voice input. */
     fun setPromptInputProgrammatically(text: String) {
         val edit = promptInput ?: return
         speechController.isProgrammaticInputUpdate = true
@@ -115,6 +116,7 @@ class OverlaySheetUi(
         }
     }
 
+    /** Hides the IME soft keyboard and moves focus off [promptInput] onto the sheet card. */
     fun hideSoftKeyboard() {
         val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         val token = promptInput?.windowToken ?: sheetCardView?.windowToken ?: activity.window?.decorView?.windowToken
@@ -131,6 +133,7 @@ class OverlaySheetUi(
         cameraButtonView?.visibility = if (showVision) View.VISIBLE else View.GONE
     }
 
+    /** Toggles the send button icon and accessibility label between Send and Stop states. */
     fun updateSendButtonUi(isGenerating: Boolean) {
         val btn = sendButtonView ?: return
         val palette = state.palette
@@ -155,6 +158,7 @@ class OverlaySheetUi(
         }
     }
 
+    /** Refreshes the caller/context badge with active Vision and/or Context indicators. */
     fun updateContextBadgeUI() {
         val isSelfCaller = state.rawCallerPackage.equals(activity.packageName, ignoreCase = true)
         val isLocalGguf = themeAndPrefs.isLocalGgufBackendActive()
@@ -178,6 +182,7 @@ class OverlaySheetUi(
         callerBadgeView?.text = label
     }
 
+    /** Builds the Mode B interactive bottom-sheet view hierarchy, drag/expand gestures, input bar, and startup warmup. */
     @Suppress("DEPRECATION", "ClickableViewAccessibility")
     fun setupInteractiveBubbleSheet(
         initialPrompt: String,
@@ -1012,6 +1017,7 @@ class OverlaySheetUi(
         scrollToBottom()
     }
 
+    /** Measures non-scroll chrome and current message content to compute the natural compact sheet height. */
     private fun calculateCompactTargetHeight(): Int {
         val card = sheetCardView ?: return dp(220)
         val parent = card.parent as? ViewGroup
@@ -1066,6 +1072,7 @@ class OverlaySheetUi(
         return (fixedViewsH + finalScrollH).coerceIn(dp(180), maxCompactH)
     }
 
+    /** Smoothly animates the sheet card height between compact and expanded states. */
     private fun animateSheetHeight(view: View, fromH: Int, toH: Int, onEnd: (() -> Unit)? = null) {
         activeSheetAnimator?.cancel()
         val anim = ValueAnimator.ofInt(fromH, toH).apply {
@@ -1089,6 +1096,7 @@ class OverlaySheetUi(
         anim.start()
     }
 
+    /** Hands the current overlay conversation messages off to [MainActivity] and dismisses the sheet without archiving. */
     fun openInFullApp() {
         state.skipPendingArchiveOnDismiss = true
         val launchIntent = Intent(activity, MainActivity::class.java).apply {
@@ -1108,6 +1116,7 @@ class OverlaySheetUi(
         dismissSheetAnimated()
     }
 
+    /** Tears down overlay speech, plays the slide-down exit animation, and invokes [onCloseInteractiveSession]. */
     fun dismissSheetAnimated() {
         if (state.isDismissing) return
         state.isDismissing = true
@@ -1128,6 +1137,7 @@ class OverlaySheetUi(
         }
     }
 
+    /** Attaches a user-selected image to the pending turn, folding any prior visual summary into chat history. */
     fun attachUserBitmap(bitmap: Bitmap) {
         if (state.attachedBitmaps.size >= state.maxImagesAllowed) {
             (sheetCardView ?: activity.window?.decorView)?.performHapticFeedback(HapticFeedbackConstants.REJECT)
@@ -1153,6 +1163,7 @@ class OverlaySheetUi(
         renderAttachedImagesPreview()
     }
 
+    /** Rebuilds the horizontal strip of pending image thumbnails with per-item remove badges. */
     fun renderAttachedImagesPreview() {
         val container = imagePreviewContainer ?: return
         val itemsRow = imagePreviewItemsRow ?: return

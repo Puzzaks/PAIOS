@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+/// Normalized STT and TTS lifecycle event types emitted by the native Android speech plugin.
 enum SpeechBridgeEventType {
   listeningStarted,
   partialResult,
@@ -15,6 +16,7 @@ enum SpeechBridgeEventType {
   unknown,
 }
 
+/// Typed event payload parsed from the `page.puzzak.paios/speech_events` EventChannel.
 class SpeechBridgeEvent {
   final SpeechBridgeEventType type;
   final String? text;
@@ -51,6 +53,7 @@ class SpeechBridgeEvent {
     );
   }
 
+  /// Maps snake_case, camelCase, and Android SpeechRecognizer event aliases into `SpeechBridgeEventType`.
   static SpeechBridgeEventType _parseEventType(String raw) {
     switch (raw.toLowerCase()) {
       case 'listeningstarted':
@@ -205,6 +208,7 @@ class SpeechBridgeService {
     return (sentences: sentences, remainder: remainder);
   }
 
+  /// Checks whether the companion Android speech service is installed and reachable.
   Future<bool> isSpeechAvailable() async {
     try {
       final result = await _methodChannel
@@ -222,6 +226,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Returns `true` if microphone permission is currently granted.
   Future<bool> hasMicPermission() async {
     try {
       final result = await _methodChannel
@@ -239,6 +244,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Prompts the user for Android `RECORD_AUDIO` permission (up to 30s timeout).
   Future<bool> requestMicPermission() async {
     try {
       final result = await _methodChannel
@@ -256,6 +262,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Starts native speech-to-text recognition with an optional BCP-47 `locale`.
   Future<bool> startListening({String? locale}) async {
     try {
       final dynamic result = await _methodChannel.invokeMethod<dynamic>(
@@ -275,6 +282,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Gracefully stops active listening and requests final transcription delivery.
   Future<void> stopListening() async {
     try {
       await _methodChannel.invokeMethod<void>('stopListening');
@@ -287,6 +295,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Aborts active listening without waiting for a final transcription result.
   Future<void> cancelListening() async {
     try {
       await _methodChannel.invokeMethod<void>('cancelListening');
@@ -299,6 +308,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Speaks `text` via native TTS using `'flush'` (interrupt) or `'add'` (enqueue) mode.
   Future<bool> speakText(
     String text, {
     String queueMode = 'flush',
@@ -331,6 +341,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Immediately stops any in-progress TTS playback.
   Future<void> stopSpeaking() async {
     try {
       await _methodChannel.invokeMethod<void>('stopSpeaking');
@@ -343,6 +354,7 @@ class SpeechBridgeService {
     }
   }
 
+  /// Opens the companion Android speech app's settings screen.
   Future<bool> openSpeechSettings() async {
     try {
       final dynamic result =

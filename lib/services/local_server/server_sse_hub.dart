@@ -18,6 +18,7 @@ class ServerSseHub {
     }
   }
 
+  /// Starts a shared 25s SSE heartbeat timer while at least one subscriber is connected.
   void _ensureKeepaliveTimer() {
     if (_keepaliveTimer != null || _subscribers.isEmpty) return;
     _keepaliveTimer = Timer.periodic(const Duration(seconds: 25), (_) {

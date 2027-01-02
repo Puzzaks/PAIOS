@@ -8,6 +8,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
+/**
+ * Shizuku-hosted AIDL [IPaiosShizukuService.Stub] running in a separate privileged process.
+ * Strictly restricts execution to four hardcoded allowlisted shell commands (`reclaim_ram`,
+ * `doze_whitelist`, `meminfo`, `logcat`) with 10s timeout and 16 KB output cap.
+ */
 @Keep
 class PaiosShizukuUserService : IPaiosShizukuService.Stub {
 
@@ -48,6 +53,7 @@ class PaiosShizukuUserService : IPaiosShizukuService.Stub {
         return executeCommand(command)
     }
 
+    /** Executes an allowlisted [command] with merged stdout/stderr, 16 KB truncation, and 10s timeout. */
     private fun executeCommand(command: List<String>): String {
         return try {
             val process = ProcessBuilder(command)

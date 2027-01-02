@@ -1,5 +1,7 @@
 part of '../llama_local_service.dart';
 
+/// Download queue, EMA speed/ETA tracking, and native/Dart parallel transfer
+/// orchestration for `LlamaLocalService`.
 extension _LlamaDownloadManager on LlamaLocalService {
   Duration? _downloadEtaImpl() {
     if (_emaBytesPerSec > 1024 && _downloadTotalBytes > _downloadReceivedBytes) {
@@ -13,6 +15,7 @@ extension _LlamaDownloadManager on LlamaLocalService {
     return null;
   }
 
+  /// Formats `downloadEta` as a compact human-readable duration (`1h 12m`, `4m 20s`, `15s`).
   String _downloadEtaLabelImpl() {
     final eta = downloadEta;
     if (eta == null) return '';
@@ -58,6 +61,7 @@ extension _LlamaDownloadManager on LlamaLocalService {
     }
   }
 
+  /// Returns `true` if `id` or `filename` is already active or waiting in `_downloadQueue`.
   bool _isDuplicateDownload(String id, String filename) {
     final lowerName = llama_catalog.ggufBasename(filename).toLowerCase();
     if (_isDownloading) {
@@ -90,6 +94,7 @@ extension _LlamaDownloadManager on LlamaLocalService {
     _safeNotifyListeners();
   }
 
+  /// Dequeues and starts the next pending GGUF download when the service is idle.
   void _pumpDownloadQueue() {
     if (_disposed || _isDownloading || _downloadQueue.isEmpty) return;
     final next = _downloadQueue.removeAt(0);
@@ -106,6 +111,8 @@ extension _LlamaDownloadManager on LlamaLocalService {
     );
   }
 
+  /// Expands single/multi-shard GGUF and optional `mmproj` specs into queue items,
+  /// deduplicates them, and starts the first item immediately if idle.
   Future<String?> _enqueueDownloadImpl({
     required String repoId,
     required String filename,
@@ -271,6 +278,7 @@ extension _LlamaDownloadManager on LlamaLocalService {
     );
   }
 
+  /// Queues or immediately starts a custom single-file GGUF URL download.
   Future<String?> _downloadCustomGgufImpl({
     required String id,
     required String name,
@@ -320,6 +328,8 @@ extension _LlamaDownloadManager on LlamaLocalService {
     );
   }
 
+  /// Executes one GGUF download with free-storage guard (256 MB margin), Android
+  /// native parallel fallback to 8x `DartParallelDownloader`, and GGUF magic validation.
   Future<String?> _runSingleGgufDownload({
     required String id,
     required String name,
@@ -522,6 +532,8 @@ extension _LlamaDownloadManager on LlamaLocalService {
     }
   }
 
+  /// Attempts Android's native parallel downloader via MethodChannel/EventChannel,
+  /// returning `handled: false` on `MissingPluginException` so Dart fallback runs.
   Future<({bool handled, String? path})> _tryNativeParallelDownload({
     required String id,
     required String name,
@@ -692,6 +704,7 @@ extension _LlamaDownloadManager on LlamaLocalService {
     }
   }
 
+  /// Cancels any active native or Dart GGUF transfer and resets progress state.
   void _cancelDownloadImpl({bool deletePartial = false}) {
     _downloadCancelled = true;
     if (_usingNativeDownloader) {

@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../../engine.dart';
 
+/// Outcome action chosen by the user in the Hugging Face access-token dialog.
 enum HfTokenDialogAction { save, clear }
 
+/// Result returned by `showHfTokenDialog` carrying the chosen action and trimmed token.
 class HfTokenDialogResult {
   final HfTokenDialogAction action;
   final String token;
@@ -14,6 +16,7 @@ class HfTokenDialogResult {
   });
 }
 
+/// Shows a modal dialog for entering, updating, or clearing the Hugging Face access token.
 Future<HfTokenDialogResult?> showHfTokenDialog(
   BuildContext context,
   AIEngine engine, {

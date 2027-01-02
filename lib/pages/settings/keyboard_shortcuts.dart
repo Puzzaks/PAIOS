@@ -8,6 +8,7 @@ import '../../engine.dart';
 import '../../services/keyboard_shortcuts_service.dart';
 import '../support/elements.dart';
 
+/// Settings page for customizing desktop keyboard shortcuts and Escape-key behavior during generation.
 class KeyboardShortcutsSettingsPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
@@ -71,6 +72,7 @@ class _KeyboardShortcutsSettingsPageState
     return null;
   }
 
+  /// Opens the interactive key-capture dialog while temporarily suspending global shortcut dispatch.
   Future<void> _openRemapDialog(
     BuildContext context,
     AIEngine engine,

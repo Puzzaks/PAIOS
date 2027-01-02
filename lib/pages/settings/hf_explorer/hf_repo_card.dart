@@ -5,6 +5,7 @@ import '../../../services/hf_gguf_service.dart';
 import '../../../services/llama_local_service.dart';
 import 'hf_file_row.dart';
 
+/// Expandable Hugging Face model repository card showing metadata, popularity stats, and filtered GGUF files.
 class HfRepoCard extends StatelessWidget {
   final AIEngine engine;
   final LlamaLocalService llama;

@@ -22,7 +22,9 @@ const List<String> _knownSupportedDevices = [
   "Xiaomi 15",
 ];
 
+/// Branch B onboarding slides for devices without AICore, offering Local GGUF, Demo Mode, and diagnostics.
 extension _IntroBranchBSlides on IntroPageState {
+  /// Formats a clipboard-ready diagnostic summary of device hardware, AICore state, and recent log events.
   String _generateDiagnosticReport(AIEngine engine) {
     final now = DateTime.now().toUtc().toIso8601String();
     final appVersionText = M3x.versionDisplay.isNotEmpty
@@ -48,6 +50,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
 
   // ── BRANCH B: AICORE NOT DETECTED / UNSUPPORTED ───────────────────────────
 
+  /// Assembles the Branch B slide sequence (compatibility catalog, telemetry consent, troubleshooting).
   List<Widget> _buildBranchBSlides(
     BuildContext context,
     AIEngine engine,
@@ -67,6 +70,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     ];
   }
 
+  /// Slide B-1: Promotes Local GGUF & Demo Mode alongside device hardware info and a searchable supported-device list.
   Widget _buildCompatibilityCatalogSlide(
     BuildContext context,
     AIEngine engine,
@@ -255,6 +259,7 @@ ${engine.modelDownloadLog.take(8).map((l) => '  - ${l['status']}=${l['info']}=${
     );
   }
 
+  /// Slide B-3: Provides troubleshooting steps, diagnostic copy, docs/GitHub links, and AICore re-check actions.
   Widget _buildTroubleshootingSlide(
     BuildContext context,
     AIEngine engine,

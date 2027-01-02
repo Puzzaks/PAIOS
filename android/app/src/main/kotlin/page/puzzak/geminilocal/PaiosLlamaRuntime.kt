@@ -148,6 +148,7 @@ object PaiosLlamaRuntime {
     @Volatile
     var nativeLogSink: ((level: String, message: String) -> Unit)? = null
 
+    /** Appends a clipped log line to the 64-entry diagnostics ring buffer and forwards it to [nativeLogSink]. */
     fun emitNativeLog(level: String, message: String) {
         val clean = message.trim()
         if (clean.isEmpty()) return
@@ -172,6 +173,7 @@ object PaiosLlamaRuntime {
         }
     }
 
+    /** Replays buffered native diagnostic log entries to a newly attached Flutter log listener. */
     fun replayNativeLogs(sink: (level: String, message: String) -> Unit) {
         val snapshot = synchronized(nativeLogLock) {
             recentNativeLogs.toList()
@@ -196,6 +198,7 @@ object PaiosLlamaRuntime {
         }
     }
 
+    /** Redirects POSIX `stderr` (fd 2) through a pipe once per process so native C++ logs reach Logcat and Flutter. */
     fun installNativeStderrPipe() {
         if (!nativeStderrPipeInstalled.compareAndSet(false, true)) return
         runCatching {
@@ -265,6 +268,7 @@ object PaiosLlamaRuntime {
 
     // ── Keep-Alive WakeLock & Foreground Service ──────────────────────────────
 
+    /** Ref-counted partial WakeLock + foreground service guard keeping GGUF loads and inference alive off-screen. */
     fun acquireInferenceKeepAlive(context: Context, label: String) {
         val appCtx = context.applicationContext
         synchronized(inferenceKeepAliveLock) {
@@ -284,6 +288,7 @@ object PaiosLlamaRuntime {
         }
     }
 
+    /** Decrements the inference keep-alive ref count (or forces release) and stops WakeLock/service when zero. */
     fun releaseInferenceKeepAlive(context: Context, force: Boolean = false) {
         val appCtx = context.applicationContext
         synchronized(inferenceKeepAliveLock) {
@@ -417,6 +422,7 @@ object PaiosLlamaRuntime {
         }.getOrDefault(0L)
     }
 
+    /** Sets `G4NPU_MIN_FREE_MB` and `G4NPU_EXPERTS` env vars before Tensor G4 loads to prevent OOM kills. */
     fun configureG4MemoryGuardEnv(appCtx: Context, npuMode: Int, modelPath: String? = null) {
         if (npuMode != 2) return
         runCatching {
@@ -468,9 +474,11 @@ object PaiosLlamaRuntime {
 
     // ── Native Lifecycle Helpers (call on nativeExecutor) ─────────────────────
 
+    /** Initializes the native backend synchronously (must run on [nativeExecutor]) and caches backend/VRAM flags. */
     fun initBackendSync(context: Context, enableG6Npu: Boolean): JSONObject =
         initBackendSync(context, resolveNpuMode(context, enableG6Npu))
 
+    /** Initializes the native backend synchronously (must run on [nativeExecutor]) and caches backend/VRAM flags. */
     fun initBackendSync(
         context: Context,
         npuMode: Int = 0,
@@ -525,6 +533,7 @@ object PaiosLlamaRuntime {
         mmprojPath = mmprojPath
     )
 
+    /** Loads a GGUF model (and optional vision projector) synchronously on [nativeExecutor] under keep-alive protection. */
     fun loadModelSync(
         context: Context,
         modelPath: String,
@@ -616,6 +625,7 @@ object PaiosLlamaRuntime {
         }
     }
 
+    /** Unloads the active native model synchronously (must run on [nativeExecutor]) and clears cached state. */
     fun unloadModelSync() {
         if (PaiosLlamaBridge.isLibraryLoaded) {
             PaiosLlamaBridge.nativeUnloadModel()
@@ -637,6 +647,7 @@ object PaiosLlamaRuntime {
         gpuActive = false
     }
 
+    /** Signals the native generation loop to abort via an atomic flag; safe to call from any thread. */
     fun cancelGeneration() {
         if (PaiosLlamaBridge.isLibraryLoaded) {
             PaiosLlamaBridge.nativeCancel()

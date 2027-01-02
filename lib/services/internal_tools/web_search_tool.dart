@@ -379,6 +379,8 @@ class WebSearchTool {
     }
   }
 
+  /// Queries a SearXNG instance's JSON API, compacts answers/results to <= 950 chars,
+  /// and flags `markFailed` on 403/429/5xx or non-JSON bot-challenge responses.
   Future<({Map<String, dynamic>? result, bool markFailed})>
       _querySearxngInstance(String baseUrl, String trimmedQuery) async {
     try {

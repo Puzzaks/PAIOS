@@ -11,6 +11,7 @@ JSObject? _getLocalStorage() {
   }
 }
 
+/// Reads the persisted PAIOS web session token from browser `localStorage`.
 String? readStoredWebToken() {
   try {
     final storage = _getLocalStorage();
@@ -26,6 +27,7 @@ String? readStoredWebToken() {
   }
 }
 
+/// Persists `token` in browser `localStorage` (or clears it when blank).
 void saveStoredWebToken(String token) {
   final trimmed = token.trim();
   if (trimmed.isEmpty) {
@@ -42,6 +44,7 @@ void saveStoredWebToken(String token) {
   } catch (_) {}
 }
 
+/// Removes the persisted PAIOS web session token from browser `localStorage`.
 void clearStoredWebToken() {
   try {
     final storage = _getLocalStorage();

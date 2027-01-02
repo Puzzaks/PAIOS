@@ -13,6 +13,11 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.lang.ref.WeakReference
 
+/**
+ * Process-wide singleton owner of the shared [FlutterEngine] (`paios_shared_engine`) used by both
+ * [MainActivity] and [PaiosBubbleActivity]. Registers engine-scoped plugins and channels so speech
+ * events and bubble-to-main transitions survive Activity recreation.
+ */
 object PaiosFlutterEngineHolder {
     const val ENGINE_ID = "paios_shared_engine"
 
@@ -47,12 +52,14 @@ object PaiosFlutterEngineHolder {
         }
     }
 
+    /** Posts a speech recognition event to the engine-scoped `speech_events` sink on the main looper. */
     fun emitSpeechEvent(payload: Map<String, Any?>) {
         mainHandler.post {
             speechEventSink?.success(payload)
         }
     }
 
+    /** Returns the cached [FlutterEngine] or creates, configures, and starts the Dart entrypoint once. */
     @Synchronized
     fun getOrCreateEngine(context: Context): FlutterEngine {
         FlutterEngineCache.getInstance().get(ENGINE_ID)?.let { return it }

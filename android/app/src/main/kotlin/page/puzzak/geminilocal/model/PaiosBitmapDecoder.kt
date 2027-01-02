@@ -11,11 +11,13 @@ import page.puzzak.geminilocal.PaiosModelHelper
 typealias CropRect = PaiosModelHelper.CropRect
 
 /**
- * Safe bitmap decoding, EXIF orientation normalization, downsampling, and inset crop math.
+ * Stateless bitmap decoding, EXIF orientation normalization, downsampling, and inset crop math.
+ * Safe to call from any background thread; intermediate bitmaps are recycled when scaled or rotated.
  */
 object PaiosBitmapDecoder {
     const val MAX_SAFE_IMAGE_DIMENSION = 2048
 
+    /** Computes the largest power-of-two `inSampleSize` keeping the longest dimension at or above [maxDim]. */
     fun computeSampleSize(outWidth: Int, outHeight: Int, maxDim: Int): Int {
         if (outWidth <= 0 || outHeight <= 0 || maxDim <= 0) return 1
         var sampleSize = 1
@@ -34,6 +36,7 @@ object PaiosBitmapDecoder {
         }
     }
 
+    /** Applies EXIF rotation/flip transforms and recycles the source [bitmap] if a new instance is created. */
     private fun applyExifOrientation(bitmap: Bitmap?, orientation: Int): Bitmap? {
         if (bitmap == null) return null
         val matrix = Matrix()
@@ -60,6 +63,7 @@ object PaiosBitmapDecoder {
         return rotated
     }
 
+    /** Scales [raw] down to [effectiveMaxDim] (if exceeded), applies EXIF orientation, and recycles intermediates. */
     private fun finalizeSampledBitmap(
         raw: Bitmap?,
         effectiveMaxDim: Int,
@@ -81,6 +85,7 @@ object PaiosBitmapDecoder {
         return applyExifOrientation(scaled, exifOrientation)
     }
 
+    /** Decodes and downsamples a bitmap from a reopenable stream supplier with EXIF orientation applied. */
     fun decodeSampledBitmapFromStream(
         openStream: () -> InputStream?,
         maxDim: Int = 768,
@@ -111,6 +116,7 @@ object PaiosBitmapDecoder {
         return finalizeSampledBitmap(raw, effectiveMaxDim, orientation)
     }
 
+    /** Decodes and downsamples a bitmap from raw image [bytes] with EXIF orientation applied. */
     fun decodeSampledBitmapFromBytes(
         bytes: ByteArray,
         maxDim: Int = 768,
@@ -138,6 +144,7 @@ object PaiosBitmapDecoder {
         return finalizeSampledBitmap(raw, effectiveMaxDim, orientation)
     }
 
+    /** Decodes and downsamples a bitmap from a file [path] with EXIF orientation applied. */
     fun decodeSampledBitmapFromFile(
         path: String,
         maxDim: Int = 768,
@@ -163,6 +170,7 @@ object PaiosBitmapDecoder {
         return finalizeSampledBitmap(raw, effectiveMaxDim, orientation)
     }
 
+    /** Maps display-space system bar insets into bitmap pixel coordinates, returning null if nothing to crop or too small. */
     fun computeInsetCropRect(
         bitmapWidth: Int,
         bitmapHeight: Int,

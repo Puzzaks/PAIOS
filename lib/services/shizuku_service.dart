@@ -138,6 +138,7 @@ class ShizukuService {
     }
   }
 
+  /// Queries Shizuku installation, binder liveness, and permission grant status.
   Future<ShizukuStatus> getStatus() async {
     if (!_isSupportedPlatform) {
       return const ShizukuStatus.unavailable();
@@ -154,6 +155,7 @@ class ShizukuService {
     }
   }
 
+  /// Prompts the user to grant Shizuku binder permission to PAIOS on Android.
   Future<bool> requestPermission() async {
     if (!_isSupportedPlatform) {
       return false;
@@ -187,13 +189,17 @@ class ShizukuService {
     }
   }
 
+  /// Runs the Shizuku action to trim/reclaim background app RAM before loading large GGUFs.
   Future<ShizukuActionResult> reclaimBackgroundRam() =>
       _runAction('reclaim_ram');
 
+  /// Adds PAIOS to Android's Doze battery-optimization whitelist via Shizuku.
   Future<ShizukuActionResult> whitelistFromDoze() =>
       _runAction('doze_whitelist');
 
+  /// Reads `/proc/meminfo` diagnostics via Shizuku.
   Future<ShizukuActionResult> readMeminfo() => _runAction('meminfo');
 
+  /// Captures recent Android logcat lines via Shizuku for diagnostics.
   Future<ShizukuActionResult> readLogcat() => _runAction('logcat');
 }

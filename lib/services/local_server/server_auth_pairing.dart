@@ -11,6 +11,7 @@ class ServerAuthPairingStore {
   static const int maxPendingPairingRequests = 20;
   static const Duration pairingRequestTtl = Duration(seconds: 120);
 
+  /// Generates `byteCount` cryptographically random bytes encoded as lowercase hex.
   static String generateRandomHex(int byteCount) {
     final rng = Random.secure();
     final buf = StringBuffer();
@@ -20,6 +21,7 @@ class ServerAuthPairingStore {
     return buf.toString();
   }
 
+  /// Generates a zero-padded 6-digit numeric pairing code using `Random.secure`.
   static String generateSixDigitCode() {
     final rng = Random.secure();
     return rng.nextInt(1000000).toString().padLeft(6, '0');
@@ -28,6 +30,7 @@ class ServerAuthPairingStore {
   /// Generates a cryptographically secure 32-byte (64-char hex) bearer token.
   static String generateApiToken() => generateRandomHex(32);
 
+  /// Compares two UTF-8 strings in constant time to prevent token timing side-channels.
   static bool constantTimeEquals(String a, String b) {
     final aBytes = utf8.encode(a);
     final bBytes = utf8.encode(b);
@@ -82,6 +85,7 @@ class ServerAuthPairingStore {
 
   int get pairedSessionCount => _pairedSessions.length;
 
+  /// Marks overdue pending pairing requests as expired and prunes old completed entries.
   void expireStalePairingRequests() {
     final now = DateTime.now();
     for (final req in _pendingPairingRequests.values) {
@@ -266,6 +270,7 @@ class ServerAuthPairingStore {
     _pairingExpiryTimers.clear();
   }
 
+  /// Returns `true` only for loopback, same-host, or active LAN IP origins.
   bool isAllowedCorsOrigin(
     HttpRequest request,
     String origin, {
@@ -309,6 +314,7 @@ class ServerAuthPairingStore {
     return false;
   }
 
+  /// Applies strict `Access-Control-*` headers when the request `Origin` is allowed.
   void applyCorsHeaders(
     HttpRequest request, {
     required int activePort,
@@ -337,6 +343,7 @@ class ServerAuthPairingStore {
     );
   }
 
+  /// Returns `true` for API routes that require bearer/session authentication.
   bool requiresAuth(String method, String normalizedPath) {
     if (!_requireAuth) return false;
     if (method == 'OPTIONS') return false;
@@ -358,6 +365,7 @@ class ServerAuthPairingStore {
     return false;
   }
 
+  /// Validates `provided` against the master API token and paired sessions in constant time.
   bool validateToken(String provided) {
     if (provided.isEmpty) return false;
     if (constantTimeEquals(provided, _apiToken)) {
@@ -373,6 +381,7 @@ class ServerAuthPairingStore {
     return false;
   }
 
+  /// Authorizes a request via `Authorization: Bearer`, `?token=`, or `paios_token` cookie.
   bool isAuthorized(HttpRequest request) {
     if (!_requireAuth) return true;
     final authHeader =

@@ -1,5 +1,6 @@
 part of 'extensions.dart';
 
+/// Bottom sheet for configuring, testing, and saving a custom SearXNG instance URL for web search.
 class _SearxngInstancePickerSheet extends StatefulWidget {
   const _SearxngInstancePickerSheet();
 
@@ -36,6 +37,7 @@ class _SearxngInstancePickerSheetState
     });
   }
 
+  /// Probes the entered SearXNG URL and records latency, result count, or connection error.
   Future<void> _testCustomUrl(AIEngine engine) async {
     final url = _customUrlController.text.trim();
     if (url.isEmpty) return;
@@ -65,6 +67,7 @@ class _SearxngInstancePickerSheetState
     }
   }
 
+  /// Persists the custom SearXNG URL and enables the built-in search tool module.
   Future<void> _saveCustomUrl(AIEngine engine) async {
     final url = _customUrlController.text.trim();
     if (url.isEmpty) return;

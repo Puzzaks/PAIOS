@@ -12,6 +12,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import page.puzzak.geminilocal.PaiosModelHelper
 
+/**
+ * Aggregates AICore package metadata, network connectivity flags, and Gemini Nano variant
+ * availability into serializable maps for Flutter method channels. Blocking probes run on
+ * [Dispatchers.IO]; pure map-building helpers are thread-safe.
+ */
 internal class AiCoreStatusReporter(
     private val contextProvider: () -> Context?
 ) {
@@ -19,6 +24,7 @@ internal class AiCoreStatusReporter(
         private const val TAG = "FlutterLocalAi"
     }
 
+    /** Reads active network transport, metered, and roaming flags for download gating. */
     fun getNetworkStatusMap(): Map<String, Any> {
         return try {
             val ctx = contextProvider()
@@ -54,6 +60,7 @@ internal class AiCoreStatusReporter(
         }
     }
 
+    /** Builds the Flutter-facing AICore status payload from a resolved client and optional variant probe matrix. */
     fun buildModelStatusMap(
         resolved: PaiosModelHelper.ResolvedModelClient,
         comboStatuses: PaiosModelHelper.ComboStatuses? = null,
@@ -156,6 +163,7 @@ internal class AiCoreStatusReporter(
         return map
     }
 
+    /** Probes all stage/preference variant combinations on [Dispatchers.IO] and merges them into the status map. */
     suspend fun buildFullModelStatusMap(
         resolved: PaiosModelHelper.ResolvedModelClient,
         extraFields: Map<String, Any?> = emptyMap(),
@@ -179,6 +187,7 @@ internal class AiCoreStatusReporter(
         buildModelStatusMap(resolved, combos, extraFields)
     }
 
+    /** Refreshes the requested AICore client and returns its full status map, falling back to an unavailable payload on error. */
     suspend fun getModelInfo(
         stage: String,
         preference: String,

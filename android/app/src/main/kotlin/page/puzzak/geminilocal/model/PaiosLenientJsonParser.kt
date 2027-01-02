@@ -4,12 +4,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Lenient JSON repair/recovery, brace matching, sanitization,
- * recursive-descent parsing, and Map-to-JSONObject serialization helpers.
+ * Stateless lenient JSON repair, brace matching, sanitization, recursive-descent parsing, and
+ * `Map`-to-[JSONObject] serialization for recovering malformed or truncated LLM tool-call JSON.
  */
 object PaiosLenientJsonParser {
     private val EMPTY_OBJECT_FALLBACK_KEYS = setOf("args", "arguments", "parameters", "params")
 
+    /** Attempts to close unclosed quotes, dangling colons/commas, and open braces/brackets in a truncated JSON object. */
     fun closeTruncatedJsonObject(raw: String): String? {
         if (!raw.startsWith("{")) return null
         val stack = ArrayList<Char>()
@@ -99,6 +100,7 @@ object PaiosLenientJsonParser {
     fun parseObjectRoot(input: String): Map<String, Any?>? =
         runCatching { SimpleJsonParser(input).parseObjectRoot() }.getOrNull()
 
+    /** Parses a JSON-like object string, progressively retrying with unquoted-key and single-quote sanitization. */
     fun parseJsonLikeObject(candidate: String): Map<String, Any?>? {
         val attempts = listOf(
             candidate,
@@ -112,6 +114,7 @@ object PaiosLenientJsonParser {
         return null
     }
 
+    /** Finds the index of the closing `}` matching the `{` at [start], ignoring braces inside quoted strings. */
     fun findMatchingBrace(source: String, start: Int): Int {
         var depth = 0
         var quote: Char? = null
@@ -142,6 +145,7 @@ object PaiosLenientJsonParser {
         return -1
     }
 
+    /** Normalizes LLM-produced JSON-like text (unquoted keys, raw newlines, missing values, trailing commas, dangling keys). */
     fun sanitizeJsonLikeString(raw: String, convertSingleQuotes: Boolean = false): String {
         val normalizedEscapes = raw.replace("\\_", "_")
         val quotedKeys = quoteUnquotedObjectKeys(normalizedEscapes)
@@ -151,6 +155,7 @@ object PaiosLenientJsonParser {
         return stripDanglingObjectKeys(withoutTrailingCommas)
     }
 
+    /** Wraps bare identifier object keys (e.g. `{tool: "x"}`) in double quotes without touching string literals. */
     private fun quoteUnquotedObjectKeys(raw: String): String {
         val out = StringBuilder(raw.length + 16)
         val containerStack = ArrayList<Char>()
@@ -234,6 +239,7 @@ object PaiosLenientJsonParser {
         return out.toString()
     }
 
+    /** Escapes literal newlines/tabs inside strings and optionally converts single-quoted strings to double quotes. */
     private fun escapeControlCharsAndQuotes(raw: String, convertSingleQuotes: Boolean): String {
         val out = StringBuilder(raw.length)
         var quote: Char? = null
@@ -305,6 +311,7 @@ object PaiosLenientJsonParser {
         return out.toString()
     }
 
+    /** Inserts `{}` (for args keys) or `null` when a colon is immediately followed by `,`, `}`, or `]`. */
     private fun repairMissingPropertyValues(input: String): String {
         val out = StringBuilder(input.length)
         var quote: Char? = null
@@ -360,6 +367,7 @@ object PaiosLenientJsonParser {
         return out.toString()
     }
 
+    /** Removes commas that immediately precede a closing `}` or `]` outside string literals. */
     private fun stripTrailingCommasOutsideStrings(input: String): String {
         val out = StringBuilder(input.length)
         var quote: Char? = null
@@ -397,6 +405,7 @@ object PaiosLenientJsonParser {
         return out.toString()
     }
 
+    /** Drops trailing key-only entries (e.g. `{"tool":"x", "args"}`) that lack a colon and value before `}`. */
     private fun stripDanglingObjectKeys(input: String): String {
         val out = StringBuilder(input.length)
         val containerStack = ArrayList<Char>()
@@ -528,6 +537,7 @@ object PaiosLenientJsonParser {
         else -> value
     }
 
+    /** Recursively converts a Kotlin `Map<String, Any?>` (with nested maps/lists) into an Android [JSONObject]. */
     fun mapToJsonObject(map: Map<String, Any?>): JSONObject {
         val obj = JSONObject()
         for ((k, v) in map) {
@@ -536,6 +546,7 @@ object PaiosLenientJsonParser {
         return obj
     }
 
+    /** Minimal strict RFC-8259 recursive-descent JSON parser returning Kotlin `Map`/`List` primitives without `org.json` quirks. */
     private class SimpleJsonParser(private val input: String) {
         private var pos = 0
 

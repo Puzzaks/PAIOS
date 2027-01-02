@@ -23,6 +23,7 @@ const Set<String> _clipboardImageExtensions = <String>{
   '.gif',
 };
 
+/// Win32 `MEMORYSTATUSEX` struct layout for `GlobalMemoryStatusEx`.
 final class _MemoryStatusEx extends Struct {
   @Uint32()
   external int dwLength;
@@ -52,6 +53,7 @@ final class _MemoryStatusEx extends Struct {
   external int ullAvailExtendedVirtual;
 }
 
+/// Win32 `OPENFILENAMEW` struct layout for `comdlg32.dll` `GetOpenFileNameW`.
 final class _OpenFileNameW extends Struct {
   @Uint32()
   external int lStructSize;
@@ -157,6 +159,7 @@ class Win32Heap {
         )>('GetDiskFreeSpaceExW');
   }
 
+  /// Allocates zero-initialized memory on the Windows process heap; caller must call `free`.
   static Pointer<Void> allocZeroed(int byteCount) {
     _ensureLoaded();
     final heap = _getProcessHeap!();
@@ -168,6 +171,7 @@ class Win32Heap {
     return ptr;
   }
 
+  /// Releases a pointer allocated by `allocZeroed`, `toNativeUtf8`, or `toNativeUtf16`.
   static void free(Pointer<NativeType> ptr) {
     if (ptr.address == 0) return;
     _ensureLoaded();
@@ -175,6 +179,7 @@ class Win32Heap {
     _heapFree!(heap, 0, ptr.cast<Void>());
   }
 
+  /// Marshals a Dart string to a null-terminated UTF-8 buffer on the process heap.
   static Pointer<Uint8> toNativeUtf8(String value) {
     final encoded = utf8.encode(value);
     final ptr = allocZeroed(encoded.length + 1).cast<Uint8>();
@@ -184,6 +189,7 @@ class Win32Heap {
     return ptr;
   }
 
+  /// Decodes a null-terminated native UTF-8 pointer without freeing it.
   static String fromNativeUtf8(Pointer<Uint8> ptr) {
     if (ptr.address == 0) return '';
     int length = 0;
@@ -194,6 +200,7 @@ class Win32Heap {
     return utf8.decode(ptr.asTypedList(length), allowMalformed: true);
   }
 
+  /// Marshals a Dart string to a null-terminated UTF-16LE buffer on the process heap.
   static Pointer<Uint16> toNativeUtf16(String value) {
     final units = value.codeUnits;
     final ptr = allocZeroed((units.length + 1) * 2).cast<Uint16>();
@@ -203,6 +210,7 @@ class Win32Heap {
     return ptr;
   }
 
+  /// Decodes a null-terminated native UTF-16LE pointer without freeing it.
   static String fromNativeUtf16(Pointer<Uint16> ptr) {
     if (ptr.address == 0) return '';
     int length = 0;
@@ -213,6 +221,7 @@ class Win32Heap {
     return String.fromCharCodes(ptr.asTypedList(length));
   }
 
+  /// Queries physical RAM, pagefile availability, and low-memory threshold via `GlobalMemoryStatusEx`.
   static ({int totalRamBytes, int availRamBytes, int swapFreeBytes, bool lowMemory})
       queryMemoryStatus() {
     try {
@@ -253,6 +262,7 @@ class Win32Heap {
     }
   }
 
+  /// Queries caller-available and total volume bytes for `directoryPath` via `GetDiskFreeSpaceExW`.
   static ({int freeBytes, int totalBytes}) queryDiskSpace(String directoryPath) {
     try {
       _ensureLoaded();

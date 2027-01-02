@@ -1,5 +1,6 @@
 part of '../local_ai_server.dart';
 
+/// OpenAI `/v1/chat/completions` and session-chat preparation routes for `PaiosLocalAiServer`.
 extension _RoutesOpenAiChat on PaiosLocalAiServer {
   /// Prepares or selects the session chat in `engine.chatData.chats`, optionally
   /// resetting it and seeding prior conversation history turns.
@@ -97,6 +98,8 @@ extension _RoutesOpenAiChat on PaiosLocalAiServer {
     }
   }
 
+  /// Handles `POST /v1/chat/completions` (JSON or SSE), routing to OpenAI passthrough
+  /// or PAIOS agent mode with foreground-wait handling for AICore background limits.
   Future<void> _handleChatCompletions(
     HttpRequest request, {
     required String endpoint,

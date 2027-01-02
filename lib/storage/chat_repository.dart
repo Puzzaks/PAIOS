@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
+/// Persists active chat context, saved conversation threads, and per-chat image attachments in Hive.
+///
+/// Guards against overwriting non-empty persisted chats if initial Hive hydration failed.
 class ChatRepository {
   final VoidCallback notifyEngine;
   final Future<String> Function(String) requestTitle;
@@ -33,6 +36,7 @@ class ChatRepository {
     return false;
   }
 
+  /// Persists `chats` to Hive unless hydration failed over existing non-empty persisted data.
   Future<bool> _persistChatsMap() async {
     if (!Hive.isBoxOpen('paios_storage')) return false;
     final box = Hive.box('paios_storage');
@@ -156,6 +160,7 @@ class ChatRepository {
     }
   }
 
+  /// Hydrates `context`, `contextSize`, and `chats` from Hive while tracking `chatsLoadedSuccessfully`.
   Future<void> initFromHive() async {
     chatsLoadedSuccessfully = false;
     if (!Hive.isBoxOpen('paios_storage')) return;
@@ -213,6 +218,7 @@ class ChatRepository {
     );
   }
 
+  /// Appends a completed User + Gemini turn pair to `context` and persists the active chat.
   Future<void> addToContext(
     String responseText, {
     String? userImagePath,
@@ -337,6 +343,7 @@ class ChatRepository {
     notifyEngine();
   }
 
+  /// Permanently deletes `chatID` and purges all of its stored image attachments.
   Future<void> deleteChat(String chatID) async {
     if (chats.containsKey(chatID) && !(chatID == "0")) {
       await _purgeChatImages(chatID);
@@ -347,11 +354,13 @@ class ChatRepository {
     }
   }
 
+  /// Persists the current in-memory `chats` map to Hive and notifies listeners.
   Future<void> saveChats() async {
     await _persistChatsMap();
     notifyEngine();
   }
 
+  /// Snapshots and saves `conversation` under `chatID`, generating a title and migrating draft `"0"` overrides for new chats.
   Future<void> saveChat(List conversation, {String chatID = "0"}) async {
     if (chatID == "testing") return;
 
@@ -448,6 +457,7 @@ class ChatRepository {
         defaultAssistantAuthor: defaultAssistantAuthor,
       );
 
+  /// Marks `chatID` as archived unless it is pinned (pinned chats must be unpinned first).
   Future<void> archiveChat(String chatID) async {
     if (!chats.containsKey(chatID)) return;
     if (chats[chatID]?["pinned"] == true) {
@@ -461,6 +471,7 @@ class ChatRepository {
     await logEvent("application", "info", "Archived chat $chatID");
   }
 
+  /// Restores an archived chat to the active list and bumps its `updated` timestamp to the top.
   Future<void> unarchiveChat(String chatID) async {
     if (!chats.containsKey(chatID)) return;
     chats[chatID]?["isArchived"] = false;
@@ -471,6 +482,7 @@ class ChatRepository {
     await logEvent("application", "info", "Unarchived chat $chatID");
   }
 
+  /// Imports a conversation (e.g. from the Android assistant overlay) into `chats` and optionally generates a title in the background.
   Future<String> importAssistantChat(
     List conversation, {
     bool isArchived = true,
@@ -631,6 +643,7 @@ class ChatRepository {
     return updated;
   }
 
+  /// Clears the active `context`, removes the active chat entry, and purges its image files.
   Future<void> clearContext() async {
     await _purgeChatImages(currentChat, context);
     context.clear();

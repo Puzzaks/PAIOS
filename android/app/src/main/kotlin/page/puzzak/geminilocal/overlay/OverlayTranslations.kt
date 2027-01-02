@@ -113,6 +113,7 @@ class OverlayTranslations(private val context: Context) {
             return fallbackEn
         }
 
+        /** Warms the static English and active-locale translation dictionaries on a background thread. */
         fun preloadTranslationsAsync(context: Context) {
             val supportedLang = resolveSupportedLang(context)
             if (cachedEnDict != null && cachedActiveDict != null && cachedLangCode == supportedLang) return
@@ -181,6 +182,7 @@ class OverlayTranslations(private val context: Context) {
         cachedActiveDict = activeDict
     }
 
+    /** Looks up a localized string for [key], falling back to English and finally [key] itself. */
     fun tr(key: String): String {
         val localized = activeDict.optString(key, "")
         if (localized.isNotEmpty()) return localized
@@ -192,6 +194,7 @@ class OverlayTranslations(private val context: Context) {
         return if (resolved != key && resolved.isNotBlank()) resolved else fallback
     }
 
+    /** Formats a raw calling package or assist label into a concise display name for the overlay badge. */
     fun formatShortCaller(rawCaller: String): String {
         val defaultAssist = tr("assistant_context_default")
         val cleaned = rawCaller

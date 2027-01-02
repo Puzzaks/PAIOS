@@ -21,6 +21,8 @@ part 'llama/llama_download_manager.dart';
 part 'llama/llama_inference_runner.dart';
 part 'llama/llama_npu_kernels.dart';
 
+/// Cross-platform GGUF inference and download manager coordinating Android
+/// MethodChannel / EventChannel calls and the Windows `LlamaFfiBridge`.
 class LlamaLocalService extends ChangeNotifier {
   static const MethodChannel _methodChannel =
       MethodChannel('page.puzzak.paios/llama');
@@ -36,6 +38,7 @@ class LlamaLocalService extends ChangeNotifier {
 
   static final RegExp splitShardRegex = llama_catalog.splitGgufShardRegex;
 
+  /// Groups split GGUF shards and pairs companion `mmproj` vision projectors.
   static List<LocalGgufModel> groupLocalModels(
     List<LocalGgufModel> rawModels,
   ) =>
@@ -131,6 +134,7 @@ class LlamaLocalService extends ChangeNotifier {
   int get prefillProcessed => _prefillProcessed;
   int get prefillTotal => _prefillTotal;
 
+  /// Estimates total runtime RAM required for `modelBytes`, KV cache, and backend overhead.
   static int estimateRamFootprintBytes(
     int modelBytes, {
     int nCtx = 4096,
@@ -148,6 +152,7 @@ class LlamaLocalService extends ChangeNotifier {
         modelName: modelName,
       );
 
+  /// Evaluates whether a GGUF model fits comfortably within the current device's RAM budget.
   RamFitLevel evaluateRamFit(
     int modelBytes, {
     int nCtx = 4096,
@@ -168,6 +173,7 @@ class LlamaLocalService extends ChangeNotifier {
         modelName: modelName,
       );
 
+  /// Queries storage usage across GGUF models, NPU caches, chat images, and system memory.
   Future<LlamaStorageBreakdown?> getStorageBreakdown() async {
     if (!_supportsLocalLlama) return null;
     try {
@@ -203,8 +209,10 @@ class LlamaLocalService extends ChangeNotifier {
     return int.tryParse(res?.toString() ?? '') ?? 0;
   }
 
+  /// Clears compiled NPU weight-pack cache files on Android and returns bytes freed.
   Future<int> clearNpuPackCache() => _clearNpuPackCacheImpl();
 
+  /// Clears temporary chat/vision media cache files on Android and returns bytes freed.
   Future<int> clearTempMediaCache() async {
     if (!_isAndroidPlatform) return 0;
     try {
@@ -254,6 +262,7 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Initializes the native llama.cpp backend and refreshes cached `deviceInfo`.
   Future<bool> initBackend({bool enableG6Npu = false}) async {
     if (!_supportsLocalLlama) return false;
     try {
@@ -291,6 +300,7 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Subscribes once to Android's native llama.cpp log EventChannel and forwards to `onLog`.
   void _ensureNativeLogStreamAttached() {
     if (_disposed || _nativeLogSub != null || kIsWeb || !Platform.isAndroid) {
       return;
@@ -324,6 +334,7 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Refreshes device capabilities, lazily probes native backends once, and rescans local GGUFs.
   Future<void> refreshStatus() async {
     if (!_supportsLocalLlama) return;
     _ensureNativeLogStreamAttached();
@@ -410,6 +421,7 @@ class LlamaLocalService extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  /// Loads a GGUF model at `path` (auto-attaching its paired `mmproj` when present).
   Future<bool> loadModel(
     String path, {
     int nCtx = 4096,
@@ -536,6 +548,7 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Unloads the active GGUF model from memory and refreshes device status.
   Future<void> unloadModel() async {
     if (!_supportsLocalLlama) return;
     try {
@@ -556,8 +569,10 @@ class LlamaLocalService extends ChangeNotifier {
     await refreshStatus();
   }
 
+  /// Requests immediate cancellation of any in-flight GGUF token generation.
   Future<void> cancelGeneration() => _cancelGenerationImpl();
 
+  /// Toggles Android foreground-service keep-alive for the local AI server.
   Future<void> setServerKeepAlive(bool enabled) async {
     if (!_isAndroidPlatform) return;
     try {
@@ -574,12 +589,14 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Formats a chat message list using the active GGUF model's chat template.
   Future<String> formatChat(
     List<Map<String, String>> messages, {
     bool enableThinking = false,
   }) =>
       _formatChatImpl(messages, enableThinking: enableThinking);
 
+  /// Saves the active KV-cache session state for `chatId` to speed up future turns.
   Future<bool> saveSessionState(String chatId) async {
     if (!_supportsLocalLlama || !isModelLoaded || chatId.trim().isEmpty) {
       return false;
@@ -603,6 +620,7 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Restores a previously saved KV-cache session state for `chatId`.
   Future<bool> loadSessionState(String chatId) async {
     if (!_supportsLocalLlama || !isModelLoaded || chatId.trim().isEmpty) {
       return false;
@@ -626,9 +644,11 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Strips leaked chat-template wrapper and control tokens from raw model output.
   static String sanitizeModelOutput(String text) =>
       llama_think.sanitizeModelOutput(text);
 
+  /// Separates `<think>` / `<thought>` / Gemma 4 channel reasoning from visible answer text.
   static ParsedThinkResult splitThinkTags(
     String raw, {
     required bool isFinal,
@@ -640,6 +660,7 @@ class LlamaLocalService extends ChangeNotifier {
         startsInsideThink: startsInsideThink,
       );
 
+  /// Streams `AiEvent` updates (prefill, thought, text chunks, done/error) for `prompt`.
   Stream<AiEvent> generateTextEvents({
     required String prompt,
     int maxTokens = 1024,
@@ -665,6 +686,7 @@ class LlamaLocalService extends ChangeNotifier {
         startsInsideThink: startsInsideThink,
       );
 
+  /// Runs a non-streaming internal helper prompt (e.g. title or reader summary) on seq 1.
   Future<String> generateInternalInference({
     required String instructions,
     required String prompt,
@@ -678,10 +700,13 @@ class LlamaLocalService extends ChangeNotifier {
         temperature: temperature,
       );
 
+  /// Removes a pending item from the download queue by `id`.
   void cancelQueuedDownload(String id) => _cancelQueuedDownloadImpl(id);
 
+  /// Empties all pending (not yet active) items from the download queue.
   void clearDownloadQueue() => _clearDownloadQueueImpl();
 
+  /// Enqueues a single or multi-shard GGUF download (plus optional `mmproj`), starting it if idle.
   Future<String?> enqueueDownload({
     required String repoId,
     required String filename,
@@ -709,6 +734,7 @@ class LlamaLocalService extends ChangeNotifier {
         mmprojSizeBytes: mmprojSizeBytes,
       );
 
+  /// Convenience alias for `enqueueDownload` targeting a Hugging Face repository.
   Future<String?> downloadFromHuggingFace({
     required String repoId,
     required String filename,
@@ -734,6 +760,7 @@ class LlamaLocalService extends ChangeNotifier {
         mmprojSizeBytes: mmprojSizeBytes,
       );
 
+  /// Downloads a curated GGUF preset by delegating to `downloadCustomGguf`.
   Future<String?> downloadPreset(CuratedGgufPreset preset) =>
       downloadCustomGguf(
         id: preset.id,
@@ -743,6 +770,7 @@ class LlamaLocalService extends ChangeNotifier {
         expectedBytes: preset.approxBytes,
       );
 
+  /// Downloads an arbitrary GGUF URL into the local models directory with resume support.
   Future<String?> downloadCustomGguf({
     required String id,
     required String name,
@@ -760,9 +788,11 @@ class LlamaLocalService extends ChangeNotifier {
         hfToken: hfToken,
       );
 
+  /// Cancels the active download and optionally removes partial `.part` files.
   void cancelDownload({bool deletePartial = false}) =>
       _cancelDownloadImpl(deletePartial: deletePartial);
 
+  /// Opens the platform file picker to import a local `.gguf` file into the models directory.
   Future<String?> importLocalGguf() async {
     if (!_supportsLocalLlama) return null;
     _lastError = null;
@@ -817,6 +847,7 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Deletes a local GGUF model, all sibling split shards, and any unshared companion `mmproj`.
   Future<bool> deleteLocalModel(String path) async {
     if (!_supportsLocalLlama) return false;
     final Set<String> pathsToDelete = <String>{path};
@@ -925,12 +956,16 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
+  /// Downloads Tensor G6 EdgeTPU NPU kernel packs on supported Android devices.
   Future<bool> downloadG6NpuKernels() => _downloadG6NpuKernelsImpl();
 
+  /// Deletes installed Tensor G6 NPU kernel packs on Android.
   Future<bool> deleteG6NpuKernels() => _deleteG6NpuKernelsImpl();
 
+  /// Downloads Tensor G4 NPU kernel packs on supported Android devices.
   Future<bool> downloadG4NpuKernels() => _downloadG4NpuKernelsImpl();
 
+  /// Removes installed Tensor G4 NPU kernel packs on Android.
   Future<bool> removeG4NpuKernels() => _removeG4NpuKernelsImpl();
 
   @override

@@ -132,6 +132,7 @@ String _formatVariantDownloadMetrics(
   ).replaceAll('{remaining}', remainingSize);
 }
 
+/// Renders an inline progress row for an AICore variant currently downloading in the background.
 Widget _buildDownloadingVariantRow(
   BuildContext context,
   AIEngine engine,
@@ -218,6 +219,7 @@ Widget _buildDownloadingVariantRow(
   );
 }
 
+/// Prompts for confirmation before downloading an AICore variant over a metered or roaming network.
 Future<bool> _confirmMeteredDownloadIfNeeded(
   BuildContext context,
   AIEngine engine,

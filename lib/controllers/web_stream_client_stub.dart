@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+/// Handle to an active streaming HTTP response with UTF-8 text chunks and abort control.
 class StreamHttpResponse {
   final int statusCode;
   final Stream<String> textStream;
@@ -15,6 +16,7 @@ class StreamHttpResponse {
   });
 }
 
+/// Opens a streaming HTTP request using `package:http` (VM/IO fallback).
 Future<StreamHttpResponse> openStreamingRequest({
   required String method,
   required String url,

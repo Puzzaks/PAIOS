@@ -10,8 +10,8 @@ import page.puzzak.geminilocal.PaiosModelHelper
 typealias ParsedToolCall = PaiosModelHelper.ParsedToolCall
 
 /**
- * Tool-call extraction, normalization, validation, control-tag stripping,
- * and native FunctionCall JSON conversion helpers.
+ * Stateless extractor and validator for LLM tool calls emitted as JSON objects, fenced JSON
+ * blocks, `<ctrl..>call:...` control tags, or native ML Kit [FunctionCall] payloads.
  */
 object PaiosToolCallExtractor {
     private val MARKDOWN_JSON_BLOCK_REGEX = Regex("""```(?:json)?\s*([\s\S]*?)\s*(?:```|$)""", RegexOption.IGNORE_CASE)
@@ -63,6 +63,7 @@ object PaiosToolCallExtractor {
         }
     }
 
+    /** Converts a native ML Kit [FunctionCall] into the normalized `{"tool": ..., "args": {...}}` JSON format. */
     fun functionCallToJsonObject(functionCall: FunctionCall): JSONObject {
         val argsObj = JSONObject()
         for ((k, v) in functionCall.arguments) {
@@ -74,6 +75,7 @@ object PaiosToolCallExtractor {
         }
     }
 
+    /** Strips `<ctrl..>call:...` tool invocations and stray `<ctrl..>` tags from thought or prose text. */
     fun stripControlToolTags(text: String): String {
         if (text.isEmpty() || !text.contains("<ctrl", ignoreCase = true)) return text
         var cleaned = text.replace(CONTROL_TOOL_STRIP_FULL_REGEX, "")
@@ -82,6 +84,7 @@ object PaiosToolCallExtractor {
         return cleaned.trim()
     }
 
+    /** Returns true if [text] contains an unclosed JSON/control tool-call draft that has not yet parsed completely. */
     fun looksLikeIncompleteToolCall(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
@@ -136,6 +139,7 @@ object PaiosToolCallExtractor {
         return false
     }
 
+    /** Extracts the first valid tool call from markdown JSON blocks, balanced objects, control tags, or optional truncated-JSON repair. */
     fun extractToolCallJson(text: String, allowTruncatedRepair: Boolean = true): ParsedToolCall? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
@@ -157,6 +161,7 @@ object PaiosToolCallExtractor {
         return null
     }
 
+    /** Parses `<ctrl..>call:[app:]tool{...}` invocations, optionally repairing truncated argument objects when required args are present. */
     private fun parseControlToolCalls(source: String, allowTruncatedRepair: Boolean): ParsedToolCall? {
         if (!source.contains("<ctrl", ignoreCase = true)) return null
         for (match in CONTROL_TOOL_CALL_OPEN_REGEX.findAll(source)) {
@@ -199,6 +204,7 @@ object PaiosToolCallExtractor {
         return null
     }
 
+    /** Scans for an unclosed tool-call JSON object and attempts to close and parse it if required arguments are satisfied. */
     fun repairTruncatedToolJson(text: String): ParsedToolCall? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
@@ -251,6 +257,7 @@ object PaiosToolCallExtractor {
         }
     }
 
+    /** Scans [source] for balanced `{...}` objects and returns the first one recognized as a valid tool call. */
     fun scanBalancedToolObjects(source: String): ParsedToolCall? {
         var i = 0
         while (i < source.length) {
@@ -271,6 +278,7 @@ object PaiosToolCallExtractor {
         return null
     }
 
+    /** Parses a single candidate JSON string (with sanitization fallbacks) and returns a normalized tool call if matched. */
     fun tryParseToolObject(candidate: String): ParsedToolCall? {
         val attempts = listOf(
             candidate,
@@ -287,6 +295,7 @@ object PaiosToolCallExtractor {
         return null
     }
 
+    /** Returns true if a parsed JSON object carries recognizable tool-call keys (`action`, `tool`, `method`, or `name` + args). */
     fun isToolCallObject(obj: Map<String, Any?>): Boolean {
         val action = (obj["action"] as? String)?.trim()?.lowercase(Locale.ROOT)
         if (action == "tool_call" || action == "tool\\_call") return true
@@ -313,6 +322,7 @@ object PaiosToolCallExtractor {
         return false
     }
 
+    /** Normalizes alias keys (`tool`/`name`/`method`, `args`/`arguments`/`parameters`/`params`) into a [ParsedToolCall]. */
     private fun normalizeToolCall(rawMap: Map<String, Any?>): ParsedToolCall {
         val normalized = LinkedHashMap(rawMap)
         val resolvedTool = listOf("tool", "name", "method")

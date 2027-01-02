@@ -1,5 +1,7 @@
 part of '../../engine.dart';
 
+/// Backend adapter dispatch, session initialization, active tool filtering,
+/// turn cancellation, and post-turn visual memory capture for `AIEngine`.
 extension AIEngineStreamLifecycle on AIEngine {
   InferenceBackendAdapter get _activeBackendAdapter {
     if (isRemoteApiBackend) {
@@ -15,6 +17,8 @@ extension AIEngineStreamLifecycle on AIEngine {
     return AiCoreBackendAdapter(gemini: gemini);
   }
 
+  /// Dispatches a generation stream through the active `InferenceBackendAdapter`
+  /// (or the hybrid background GGUF fallback when AICore is backgrounded).
   Stream<AiEvent> _dispatchActiveBackendStream({
     required String prompt,
     required GenerationConfig config,
@@ -103,6 +107,8 @@ extension AIEngineStreamLifecycle on AIEngine {
     }
   }
 
+  /// Builds system instructions (including active persona, history budget, and
+  /// enabled tool schemas) and initializes the active backend adapter.
   Future<void> initEngine({
     bool includeTools = true,
     bool hasAttachedImage = false,
@@ -263,6 +269,8 @@ extension AIEngineStreamLifecycle on AIEngine {
     _forcedFinalSynthesis = false;
   }
 
+  /// Collects tools eligible for the current turn's system prompt, filtering
+  /// disabled extensions/MCP servers and placing prioritized/MCP tools first.
   List<M3xTool> _collectActivePromptTools() {
     final active = toolRegistry.tools.where((t) {
       if (t.name == 'query_local_ai' || t.name == 'get_ai_status') {
@@ -313,6 +321,8 @@ extension AIEngineStreamLifecycle on AIEngine {
     return <M3xTool>[...prioritized, ...mcpTools, ...otherTools];
   }
 
+  /// Returns `true` if `toolMap` refers to a known enabled tool in the prompt
+  /// tool list, `toolRegistry`, internal modules, or enabled MCP servers.
   bool _isKnownActiveTool(Map<String, dynamic> toolMap) {
     final rawCall = M3xToolCall.fromJson(toolMap);
     final canonName = _canonicalizeToolName(rawCall.tool).trim();
@@ -463,6 +473,8 @@ extension AIEngineStreamLifecycle on AIEngine {
     _turnChatIdForMemory = null;
   }
 
+  /// Generates a concise 2–4 sentence post-turn summary of an attached image
+  /// via isolated internal inference and caches it on the saved chat message.
   Future<void> _captureVisualMemoryIfNeeded() async {
     Uint8List? bytes = _turnImageBytesForMemory;
     final String? imagePath = _turnImagePathForMemory;

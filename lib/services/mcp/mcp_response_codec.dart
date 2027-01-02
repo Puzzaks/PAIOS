@@ -345,6 +345,8 @@ abstract final class McpResponseCodec {
     return _collapsePlainTextWhitespace(trimmed);
   }
 
+  /// Recursively strips boilerplate keys, collapses >= 3-key locale maps to the preferred
+  /// locale, and normalizes whitespace inside JSON payloads.
   static dynamic _slimJsonValue(
     dynamic value, {
     required String normalizedLocale,
@@ -422,6 +424,7 @@ abstract final class McpResponseCodec {
     return _knownLocaleCodes.contains(primary);
   }
 
+  /// Selects the best value from a locale-keyed map (exact -> primary -> prefix -> `en` -> first).
   static dynamic _pickPreferredLocaleValue(
     Map<String, dynamic> localeMap, {
     required String normalizedLocale,

@@ -41,6 +41,7 @@ class OverlayVisualSummaryArchiver(
         private const val TAG = "MeshOverlayActivity"
     }
 
+    /** Generates a concise factual memory note for an attached image on [Dispatchers.IO] after the turn completes. */
     fun schedulePostTurnVisualSummary(
         bitmap: Bitmap,
         userPrompt: String,
@@ -67,6 +68,7 @@ class OverlayVisualSummaryArchiver(
         }
     }
 
+    /** Delivers exchanged overlay messages to the active Flutter plugin or queues them in SharedPreferences for later import. */
     fun archivePendingSessionMessagesIfNeeded() {
         if (state.sessionMessages.isEmpty() || state.skipPendingArchiveOnDismiss) return
         try {
@@ -95,6 +97,7 @@ class OverlayVisualSummaryArchiver(
         }
     }
 
+    /** Delivers the JSON-RPC result exactly once via `Activity.setResult` and any registered `pendingCallback`. */
     fun sendResult(json: String) {
         synchronized(this) {
             if (!state.callbackFired) {
@@ -115,6 +118,7 @@ class OverlayVisualSummaryArchiver(
         }
     }
 
+    /** Archives messages, tears down speech/inference/assist state, sends the final JSON-RPC result, and finishes the task. */
     fun closeInteractiveSession() {
         speechController.teardownOverlaySpeech()
         PaiosVoiceInteractionSession.dismissActiveSession()
@@ -163,6 +167,7 @@ class OverlayVisualSummaryArchiver(
         activity.finishAndRemoveTask()
     }
 
+    /** Sends a `"closed"` interactive result if the activity is leaving without having fired its callback yet. */
     fun sendClosedInteractiveResultIfPending() {
         if (!state.callbackFired && state.isInteractiveMode) {
             val resultObj = JSONObject().apply {
@@ -179,6 +184,7 @@ class OverlayVisualSummaryArchiver(
         }
     }
 
+    /** Releases speech, animators, coroutines, native generation, cached model clients, and assist bitmaps in `onDestroy`. */
     fun onDestroyCleanup() {
         speechController.teardownOverlaySpeech()
         onCancelSheetAnimator()
@@ -204,6 +210,7 @@ class OverlayVisualSummaryArchiver(
         assistContextStore.cleanupPendingCameraFile()
     }
 
+    /** Delivers a fallback closed/error JSON-RPC response if the activity is destroyed before completing its request. */
     fun sendDestroyedFallbackResultIfPending() {
         if (!state.callbackFired) {
             if (state.isInteractiveMode) {

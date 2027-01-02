@@ -48,6 +48,7 @@ object PaiosModelHelper {
     @Volatile
     var overlayActiveFlag: Boolean = false
 
+    /** Pixel-space crop rectangle computed from display insets. */
     data class CropRect(
         val left: Int,
         val top: Int,
@@ -55,6 +56,7 @@ object PaiosModelHelper {
         val height: Int
     )
 
+    /** Probed feature flags and token limits for an `AVAILABLE` AICore [GenerativeModel]. */
     data class ModelCapabilities(
         val baseModelName: String,
         val availableFeatures: List<Int>,
@@ -67,6 +69,7 @@ object PaiosModelHelper {
         val isFunctionCallingAvailable: Boolean = false
     )
 
+    /** Resolved AICore [GenerativeModel] paired with requested vs active variant metadata and capabilities. */
     data class ResolvedModelClient(
         val model: GenerativeModel,
         val requestedStage: String,
@@ -78,6 +81,7 @@ object PaiosModelHelper {
         val capabilities: ModelCapabilities
     )
 
+    /** Serializable status record for a single `(releaseStage, preference)` Gemini Nano variant. */
     data class ModelVariantInfo(
         val releaseStage: String,
         val preference: String,
@@ -100,6 +104,7 @@ object PaiosModelHelper {
         )
     }
 
+    /** Availability matrix across all four `(stable|preview) x (full|fast)` AICore combinations. */
     data class ComboStatuses(
         val stableFullStatus: Int,
         val stableFastStatus: Int,
@@ -184,17 +189,20 @@ object PaiosModelHelper {
         }
     }
 
+    /** Result of advancing the overlay screen-context TTL counter by one turn. */
     data class ScreenContextTurnState(
         val available: Boolean,
         val nextTurnsRemaining: Int,
         val shouldExpire: Boolean
     )
 
+    /** System/user prompt pair produced for an overlay auto-continuation round. */
     data class ContinuationPrompt(
         val instructions: String?,
         val userPrompt: String
     )
 
+    /** Normalized tool invocation extracted from model output (JSON, control tags, or native FunctionCall). */
     data class ParsedToolCall(
         val tool: String,
         val app: String,

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:geminilocal/parts/translator.dart';
 
+/// Legacy static row builders used inside `Cards.cardGroup` (tap, icon, switch, progress, stepper, etc.).
 class CardContents {
+  /// Standard tappable row with optional trailing widget and split-pane `selected` highlight.
   static Widget tap({
     required String title,
     required String subtitle,
@@ -77,6 +79,7 @@ class CardContents {
     );
   }
 
+  /// Compact tappable row with tighter vertical padding when `subtitle` is empty.
   static Widget halfTap({
     required String title,
     required String subtitle,
@@ -121,6 +124,7 @@ class CardContents {
     );
   }
 
+  /// Tappable row with a leading circular tinted icon badge and optional `selected` highlight.
   static Widget tapIcon({
     required String title,
     required String subtitle,
@@ -210,6 +214,7 @@ class CardContents {
     );
   }
 
+  /// Non-interactive informational row displaying a bold `title` and optional `subtitle`.
   static Widget static({
     required String title,
     required String subtitle,
@@ -248,6 +253,7 @@ class CardContents {
     );
   }
 
+  /// Progress-bar row supporting determinate (`0.0..1.0`) or indeterminate (`null` / `< 0`) state.
   static Widget progress({
     required String title,
     required String subtitle,
@@ -318,6 +324,7 @@ class CardContents {
     );
   }
 
+  /// Split-action row with a primary tap body and a divider-separated trailing icon button.
   static Widget doubleTap({
     required String title,
     required String subtitle,
@@ -415,6 +422,7 @@ class CardContents {
     );
   }
 
+  /// Row supporting separate tap (hint/toast) and long-press (destructive confirm) callbacks.
   static Widget longTap({
     required String title,
     required String subtitle,
@@ -456,6 +464,7 @@ class CardContents {
     );
   }
 
+  /// Toggleable switch row; disables tap interaction and dims text when `switcher` is `null`.
   static Widget turn({
     required String title,
     required String subtitle,
@@ -519,6 +528,7 @@ class CardContents {
     );
   }
 
+  /// Stepper row with decrement (`-`) and increment (`+`) icon buttons and localized tooltips.
   static Widget addretract({
     required String title,
     required String subtitle,

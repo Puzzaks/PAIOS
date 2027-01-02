@@ -27,8 +27,9 @@ typealias ModelVariantInfo = PaiosModelHelper.ModelVariantInfo
 typealias ComboStatuses = PaiosModelHelper.ComboStatuses
 
 /**
- * Variant/model configuration, SharedPreferences accessors, capability probing,
- * and client resolution with Preview -> Stable+Full fallback.
+ * AICore variant configuration, Flutter SharedPreferences readers, capability probing, and
+ * [GenerativeModel] client resolution with automatic Preview/Fast -> Stable+Full fallback.
+ * All AICore status/capability probes execute on [Dispatchers.IO].
  */
 object PaiosModelConfig {
     const val STAGE_STABLE = "stable"
@@ -117,6 +118,7 @@ object PaiosModelConfig {
         return trimmed
     }
 
+    /** Formats a user-facing Gemini Nano display name (e.g. `"Gemini Nano v4"`) from raw model metadata. */
     fun formatNanoAuthor(
         baseModelName: String?,
         isNanoV4: Boolean = false
@@ -134,6 +136,7 @@ object PaiosModelConfig {
         return "Gemini Nano"
     }
 
+    /** Instantiates a new ML Kit [GenerativeModel] client for the normalized release stage and preference. */
     fun buildClient(releaseStage: String, preference: String): GenerativeModel {
         val normStage = normalizeReleaseStage(releaseStage)
         val normPref = normalizePreference(preference)
@@ -156,6 +159,7 @@ object PaiosModelConfig {
         return Generation.getClient(config)
     }
 
+    /** Queries base model name, feature flags, and token limit for an `AVAILABLE` client (returns empty capabilities otherwise). */
     suspend fun probeCapabilities(model: GenerativeModel, statusCode: Int): ModelCapabilities {
         if (statusCode != FeatureStatus.AVAILABLE) {
             return ModelCapabilities(
@@ -257,6 +261,7 @@ object PaiosModelConfig {
     suspend fun probeComboStatus(releaseStage: String, preference: String): Int =
         probeComboDetails(releaseStage, preference).statusCode
 
+    /** Probes all four `(stable|preview) x (full|fast)` AICore combinations concurrently with per-combo timeouts. */
     suspend fun probeAllComboStatuses(
         activeResolved: ResolvedModelClient? = null
     ): ComboStatuses = withContext(Dispatchers.IO) {
@@ -311,6 +316,7 @@ object PaiosModelConfig {
         }
     }
 
+    /** Resolves the requested AICore client, falling back to `stable/full` when a non-default combo is unavailable. */
     suspend fun resolveClient(
         requestedStage: String,
         requestedPreference: String,

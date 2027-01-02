@@ -1,6 +1,8 @@
 part of '../extensions.dart';
 
+/// Confirmation dialogs and detail sheets for trusting, revoking, and inspecting Agentic Mesh apps.
 extension _ExtensionsMeshTrustDialogs on _ExtensionsSettingsPageState {
+  /// Prompts the user to review exposed tool schemas before trusting and enabling a third-party Mesh package.
   Future<void> _confirmTrustMeshPackage(
     BuildContext context,
     AIEngine engine,
@@ -170,6 +172,7 @@ extension _ExtensionsMeshTrustDialogs on _ExtensionsSettingsPageState {
     }
   }
 
+  /// Prompts for confirmation before revoking trust from a previously approved external Mesh package.
   Future<void> _confirmRevokeMeshTrust(
     BuildContext context,
     AIEngine engine,

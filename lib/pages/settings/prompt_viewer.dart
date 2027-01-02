@@ -14,6 +14,7 @@ import '../../services/toast_service.dart';
 import '../support/elements.dart';
 import 'prompt_editor.dart';
 
+/// Read-only Markdown viewer for built-in and user prompts with export, clone/edit, and sandboxed `"testing"` chat launch.
 class PromptViewerPage extends StatefulWidget {
   final String promptId;
   const PromptViewerPage({super.key, required this.promptId});
@@ -34,6 +35,7 @@ class PromptViewerPageState extends State<PromptViewerPage> {
     }
   }
 
+  /// Exports the viewed prompt as a `.md` file via the platform share sheet.
   Future<void> _exportPrompt(AIEngine engine, BuildContext context) async {
     final name = engine.promptData.getPromptDisplayName(widget.promptId, engine.dict);
     final content = engine.promptData.getPromptContent(widget.promptId);

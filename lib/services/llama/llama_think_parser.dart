@@ -27,6 +27,7 @@ final RegExp leakedControlTokensRegex = RegExp(
   caseSensitive: false,
 );
 
+/// Formats chat messages into a ChatML (`<|im_start|>`) prompt when native templating is unavailable.
 String fallbackFormatChat(List<Map<String, String>> messages) {
   final buffer = StringBuffer();
   for (final msg in messages) {
@@ -38,11 +39,14 @@ String fallbackFormatChat(List<Map<String, String>> messages) {
   return buffer.toString();
 }
 
+/// Removes leaked template/control markers (`<|im_end|>`, `<end_of_turn>`, etc.) from output.
 String sanitizeModelOutput(String text) {
   if (text.isEmpty || !text.contains('<')) return text;
   return text.replaceAll(leakedControlTokensRegex, '');
 }
 
+/// Splits reasoning blocks (`<think>`, `<thought>`, Gemma 4 channels, etc.) from
+/// answer text, holding back partial opening/closing tag prefixes while streaming.
 ParsedThinkResult splitThinkTags(
   String raw, {
   required bool isFinal,
@@ -147,6 +151,7 @@ ParsedThinkResult splitThinkTags(
   );
 }
 
+/// Strips all complete or unclosed reasoning tag blocks for single-shot internal prompts.
 String stripResidualThinkTags(String raw) {
   final stripped = raw
       .replaceAll(

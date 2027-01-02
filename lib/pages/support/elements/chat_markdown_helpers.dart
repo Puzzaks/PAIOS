@@ -22,6 +22,7 @@ String senderOf(dynamic entry) {
   return '';
 }
 
+/// Builds the Material 3 `MarkdownStyleSheet` used for AI response bubbles.
 MarkdownStyleSheet buildAiMarkdownStyleSheet(BuildContext context) {
   final theme = Theme.of(context);
   final colorScheme = theme.colorScheme;
@@ -60,6 +61,7 @@ MarkdownStyleSheet buildAiMarkdownStyleSheet(BuildContext context) {
   );
 }
 
+/// Collects the triggering user prompt and up to 4 prior non-tool turns for Cloud Gemini handoff.
 ({String userPrompt, List<Map<String, dynamic>> priorTurns})
     extractTurnContextForHandoff(
   List conversation,
@@ -127,6 +129,7 @@ MarkdownStyleSheet buildAiMarkdownStyleSheet(BuildContext context) {
   );
 }
 
+/// Builds a handoff payload, invokes `CloudHandoffService.handoffToGemini`, and displays user feedback.
 Future<void> triggerGeminiHandoff({
   required BuildContext context,
   required Dictionary? dict,
@@ -151,6 +154,7 @@ Future<void> triggerGeminiHandoff({
   );
 }
 
+/// Formats per-message TTFT, tok/s, and token count telemetry into a compact metadata string.
 String? formatPerfStatsLabel(Map rawLine) {
   final dynamic rawTtft = rawLine['ttftMs'] ?? rawLine['ttft_ms'];
   final dynamic rawTokPerSec =
@@ -216,6 +220,7 @@ final RegExp _leakedHintLineRegex = RegExp(
   caseSensitive: false,
 );
 
+/// Removes leaked model wrapper/control tokens (e.g. `<|im_end|>`, `<channel|>`) from raw output.
 String stripLeakedControlTokens(String raw) {
   if (raw.isEmpty || !raw.contains('<')) return raw;
   return raw.replaceAll(_leakedControlTokenRegex, '');

@@ -1,10 +1,14 @@
 part of '../remote_paios_controller.dart';
 
+/// Persistent Server-Sent Events (`/paios/v1/events`) listener with automatic
+/// 3-second reconnect backoff for `RemotePaiosController`.
 extension _RemoteSseClient on RemotePaiosController {
   // ---------------------------------------------------------------------------
   // Instant SSE Sync (/paios/v1/events)
   // ---------------------------------------------------------------------------
 
+  /// Opens a persistent SSE subscription to `/paios/v1/events`, guarding
+  /// callbacks with `_sseConnectionGen` and scheduling reconnect on disconnect.
   Future<void> _connectSseEvents() async {
     if (_isDisposed) return;
     _sseReconnectTimer?.cancel();
@@ -111,6 +115,8 @@ extension _RemoteSseClient on RemotePaiosController {
     }
   }
 
+  /// Dispatches parsed SSE events (`config_changed`, `wake_waiting`,
+  /// `chat_updated`) to refresh config, status, or active chat history.
   void _handleSseEvent(String eventName, String dataStr) {
     if (_isDisposed) return;
     if (eventName == 'config_changed') {
@@ -154,6 +160,7 @@ extension _RemoteSseClient on RemotePaiosController {
     }
   }
 
+  /// Schedules a single 3-second delayed SSE reconnect attempt while paired.
   void _scheduleSseReconnect() {
     if (_isDisposed || _requiresPairing) return;
     _sseReconnectTimer?.cancel();

@@ -1,5 +1,6 @@
 part of '../model_llama.dart';
 
+/// Installed GGUF model list, curated catalog cards, and RAM-fit badges for `LlamaModelSettingsPage`.
 extension _LlamaModelCatalogSection on _LlamaModelSettingsPageState {
   Widget _buildRamFitBadge(
     BuildContext context,
@@ -66,6 +67,7 @@ extension _LlamaModelCatalogSection on _LlamaModelSettingsPageState {
     );
   }
 
+  /// Builds the Installed Models section showing active downloads, queue, and local GGUF model rows.
   List<Widget> _buildInstalledModelsSection({
     required BuildContext context,
     required AIEngine engine,

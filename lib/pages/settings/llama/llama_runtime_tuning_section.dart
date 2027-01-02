@@ -1,5 +1,6 @@
 part of '../model_llama.dart';
 
+/// Vulkan GPU toggle/offload slider, context length, KV cache, CPU threads, and RAM reserve controls.
 extension _LlamaRuntimeTuningSection on _LlamaModelSettingsPageState {
   String _kvCacheLabel(AIEngine engine, String kvType) {
     switch (kvType) {
@@ -24,6 +25,7 @@ extension _LlamaRuntimeTuningSection on _LlamaModelSettingsPageState {
     return '$reserveMb MB';
   }
 
+  /// Builds the runtime tuning cards for Vulkan offload, context window, KV quantization, threads, and RAM reserve.
   List<Widget> _buildRuntimeTuningControls({
     required BuildContext context,
     required AIEngine engine,

@@ -6,6 +6,11 @@ import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
+/**
+ * Floating Android Conversation Bubble [FlutterActivity] sharing [PaiosFlutterEngineHolder]'s
+ * singleton engine. Notifies Dart of bubble mode and `chat_id` on launch/resume, and recreates
+ * itself if the shared engine was detached by [MainActivity].
+ */
 class PaiosBubbleActivity : FlutterActivity() {
 
     private var detachedFromEngine = false

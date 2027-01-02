@@ -33,6 +33,8 @@ bool _isValidChatTitle(String? rawTitle) {
   return true;
 }
 
+/// Compacts long chat transcripts into a head + tail summary bounded to
+/// `maxChars` so title-generation prompts stay within small-model budgets.
 String _compactTitleInput(String input, {int maxChars = 600}) {
   final trimmed = input.trim();
   if (trimmed.length <= maxChars) return trimmed;
@@ -60,7 +62,11 @@ String _compactTitleInput(String input, {int maxChars = 600}) {
   return '$first\n${tail.reversed.join('\n')}';
 }
 
+/// Chat selection, context persistence, export formatting, and title
+/// generation helpers for `AIEngine`.
 extension AIEngineChats on AIEngine {
+  /// Switches the active chat to `chatId`, decoding its persisted history and
+  /// stopping any active voice I/O; no-ops while a generation turn is busy.
   Future<void> _selectChatImpl(String chatId) async {
     if (_isTurnBusy) {
       return;
@@ -123,6 +129,8 @@ extension AIEngineChats on AIEngine {
     return blocks.join('\n\n');
   }
 
+  /// Aggregates TTFT, total latency, token count, and tokens/sec across all
+  /// continuation passes of the completed turn and resets per-turn counters.
   ({int? ttftMs, int? generationTimeMs, int? tokenCount, double? tokPerSec})
       _consumeTurnPerformanceStats({String? committedText}) {
     final bool usedLlama = isLlamaBackend || _activeTurnUsedLlama;
@@ -232,6 +240,8 @@ extension AIEngineChats on AIEngine {
     );
   }
 
+  /// Appends `messagesToAppend` directly to `targetChatId` in Hive when the
+  /// user switched away from the originating chat mid-generation.
   Future<bool> _commitToOriginatingChatIfSwitched({
     required String targetChatId,
     required List<Map<String, dynamic>> messagesToAppend,
@@ -465,6 +475,7 @@ extension AIEngineChats on AIEngine {
   }
 
 
+  /// Generates a concise 3–5 word title for a conversation `input`.
   Future<String> generateChatTitle(String input) async {
     if (isDemoMode) {
       return PaiosDemoService.deriveTitleFromPrompt(input);
@@ -496,6 +507,7 @@ extension AIEngineChats on AIEngine {
         "Title: ");
   }
 
+  /// Generates a concise 3–5 word title describing a custom system prompt.
   Future<String> generatePromptTitle(String input) async {
     if (isDemoMode) {
       return PaiosDemoService.deriveTitleFromPrompt(input);
@@ -526,6 +538,8 @@ extension AIEngineChats on AIEngine {
         "Title: ");
   }
 
+  /// Runs isolated internal inference to produce a single-line title,
+  /// stripping thinking tags, markdown punctuation, and trailing noise.
   Future<String> generateTitle(String input) async {
     try {
       final raw = await _generateInternalInferenceActive(
@@ -580,6 +594,8 @@ extension AIEngineChats on AIEngine {
   }
 
 
+  /// Resets the engine to a fresh unsaved chat (`"0"`) and clears voice and
+  /// draft state without interrupting an active turn.
   void _startNewChatImpl() {
     unawaited(stopSpeaking());
     if (_isVoiceListening) {
@@ -611,6 +627,7 @@ extension AIEngineChats on AIEngine {
     _notify();
   }
 
+  /// Clears the active chat's message history, voice state, and visual memory.
   Future<void> clearContext() async {
     unawaited(stopSpeaking());
     _lastTurnSubmittedByVoice = false;

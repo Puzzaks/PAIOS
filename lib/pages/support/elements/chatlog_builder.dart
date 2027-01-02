@@ -1,7 +1,9 @@
 part of '../elements.dart';
 
+/// Legacy info-footer and chat-transcript widget builder (aliased as `TextPart`).
 // ignore: camel_case_types
 class text {
+  /// Informational footer block with an info icon, body text, and optional underlined action link.
   static Widget info({
     required String title,
     required String subtitle,
@@ -51,6 +53,7 @@ class text {
     );
   }
 
+  /// Compact variant of `info` with zero bottom padding.
   static Widget infoShort({
     required String title,
     required String subtitle,
@@ -170,6 +173,8 @@ class text {
     return fallback;
   }
 
+  /// Builds the full list of user, assistant, thought-process, and tool-call bubbles for `conversation`
+  /// plus any active streaming `aiChunk` / `aiThoughtChunk` and pending user message without duplicates.
   List<Widget> chatlog({
     required String aiChunk,
     String? aiThoughtChunk,

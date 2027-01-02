@@ -1,6 +1,8 @@
 part of '../model_llama.dart';
 
+/// Tensor G4/G6 NPU acceleration toggle and kernel pack download/removal controls.
 extension _LlamaStorageNpuSection on _LlamaModelSettingsPageState {
+  /// Builds NPU acceleration switch and kernel pack management rows for supported Tensor devices.
   List<Widget> _buildNpuControls({
     required BuildContext context,
     required AIEngine engine,

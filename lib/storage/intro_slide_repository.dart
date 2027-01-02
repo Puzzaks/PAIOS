@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
 
+/// Loads configurable onboarding slides from Hive cache or bundled assets with background SWR refresh.
 class IntroSlideRepository {
   final VoidCallback notifyEngine;
   final Future<void> Function(String, String, String)? logEvent;
@@ -15,6 +16,7 @@ class IntroSlideRepository {
 
   IntroSlideRepository({required this.notifyEngine, this.logEvent});
 
+  /// Hydrates `slides` from Hive cache or bundled JSON, then schedules a release-mode background refresh.
   Future<void> initFromHive(String url) async {
     final Box<dynamic>? box =
         Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
@@ -51,6 +53,7 @@ class IntroSlideRepository {
     }
   }
 
+  /// Fetches updated `intro_slides.json` from `url` and caches the raw payload in Hive.
   Future<void> _refreshSlidesInBackground(String url, Box<dynamic> box) async {
     try {
       if (logEvent != null) {
@@ -95,6 +98,7 @@ class IntroSlideRepository {
     }).toList();
   }
 
+  /// Maps a JSON icon identifier to its corresponding Material `IconData`.
   static IconData getIcon(String? name) {
     switch (name) {
       case 'forum_rounded':

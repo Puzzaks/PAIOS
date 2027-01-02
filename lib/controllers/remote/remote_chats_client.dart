@@ -1,10 +1,14 @@
 part of '../remote_paios_controller.dart';
 
+/// Remote chat list polling, history decoding, and active-chat selection for
+/// `RemotePaiosController`.
 extension _RemoteChatsClient on RemotePaiosController {
   // ---------------------------------------------------------------------------
   // Chat List & Selection
   // ---------------------------------------------------------------------------
 
+  /// Fetches chat summaries from `GET /paios/v1/chats`, preserving any locally
+  /// cached history strings for unchanged chat IDs.
   Future<void> _fetchChatsImpl() async {
     if (_isChatsPollInFlight) return;
     _isChatsPollInFlight = true;
@@ -73,6 +77,8 @@ extension _RemoteChatsClient on RemotePaiosController {
     }
   }
 
+  /// Normalizes a raw host history payload (JSON string or list) into message
+  /// maps, splitting inline `<think>` tags into `thoughtProcess` on model turns.
   List<Map<String, dynamic>> _decodeHistoryList(dynamic rawHistory) {
     dynamic candidate = rawHistory;
     if (rawHistory is String && rawHistory.trim().isNotEmpty) {
@@ -130,6 +136,7 @@ extension _RemoteChatsClient on RemotePaiosController {
     return result;
   }
 
+  /// Switches to `chatId` (cancelling any active stream) and loads its detail.
   Future<void> _selectChatImpl(String chatId) async {
     if (_isGenerating) {
       await cancelGeneration();
@@ -152,6 +159,8 @@ extension _RemoteChatsClient on RemotePaiosController {
     await _loadChatDetail(chatId, scrollToEnd: true);
   }
 
+  /// Coalesces silent refreshes for `chatId` triggered by SSE `chat_updated`
+  /// events so overlapping HTTP requests queue instead of racing.
   Future<void> _refreshActiveChatSilently(String chatId) async {
     if (_isGenerating || _currentChat != chatId) return;
     if (_isSyncingActiveChat) {
@@ -174,6 +183,8 @@ extension _RemoteChatsClient on RemotePaiosController {
     }
   }
 
+  /// Fetches full message history for `chatId` (`GET /paios/v1/chats/:id`) and
+  /// updates `_context` and `_chats` if `chatId` is still selected.
   Future<void> _loadChatDetail(
     String chatId, {
     required bool scrollToEnd,
@@ -247,6 +258,7 @@ extension _RemoteChatsClient on RemotePaiosController {
     } catch (_) {}
   }
 
+  /// Resets remote controller state to a fresh unsaved chat (`'0'`).
   void _startNewChatImpl() {
     if (_isGenerating) {
       unawaited(cancelGeneration());

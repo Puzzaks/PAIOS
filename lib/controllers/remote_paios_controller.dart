@@ -158,6 +158,7 @@ class RemotePaiosController extends ChangeNotifier
 
   String? get apiToken => _apiToken;
 
+  /// Updates the in-memory Bearer token used for host API requests.
   void setApiToken(String? token) {
     final trimmed = token?.trim();
     _apiToken = (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
@@ -244,6 +245,7 @@ class RemotePaiosController extends ChangeNotifier
     }
   }
 
+  /// Toggles light/dark theme mode locally and disables host-brightness overrides.
   void toggleThemeMode() {
     _hasUserToggledTheme = true;
     remoteThemeMode =
@@ -255,20 +257,26 @@ class RemotePaiosController extends ChangeNotifier
   // Delegated Domain Operations
   // ---------------------------------------------------------------------------
 
+  /// Initiates a 6-digit pairing request with the host and polls until approved.
   Future<void> requestPairing({String? deviceName}) =>
       _requestPairingImpl(deviceName: deviceName);
 
+  /// Validates and persists a manually entered host API token.
   Future<void> submitManualToken(String token) =>
       _submitManualTokenImpl(token);
 
+  /// Fetches the list of selectable models exposed by the host `/v1/models` endpoint.
   Future<void> fetchModels() => _fetchModelsImpl();
 
+  /// Updates the host's thinking-mode preference via `/v1/config`.
   Future<void> setRemoteEnableThinking(bool enabled) =>
       _setRemoteEnableThinkingImpl(enabled);
 
+  /// Requests the host to switch its active backend/model to `modelId`.
   Future<void> selectRemoteModel(String modelId, {String? ownedBy}) =>
       _selectRemoteModelImpl(modelId, ownedBy: ownedBy);
 
+  /// Fetches the host's chat summaries and syncs the active chat's history.
   Future<void> fetchChats() => _fetchChatsImpl();
 
   @override

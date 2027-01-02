@@ -9,6 +9,7 @@ import '../../engine.dart';
 import '../../services/remote_openai_service.dart';
 import '../support/elements.dart';
 
+/// Configuration page for Remote OpenAI-compatible (BYOK) provider profiles, presets, and model selection.
 class RemoteApiModelSettingsPage extends StatefulWidget {
   final bool embedded;
 
@@ -38,6 +39,7 @@ class _RemoteApiModelSettingsPageState
     }
   }
 
+  /// Opens the modal bottom sheet for creating/editing a Remote API profile and live-testing its `/models` endpoint.
   Future<void> _openProfileEditor(
     BuildContext context,
     AIEngine engine, {

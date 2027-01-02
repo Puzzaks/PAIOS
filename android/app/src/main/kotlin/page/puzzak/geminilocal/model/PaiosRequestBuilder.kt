@@ -15,8 +15,8 @@ import page.puzzak.geminilocal.PaiosModelHelper
 typealias ScreenContextTurnState = PaiosModelHelper.ScreenContextTurnState
 
 /**
- * Prompt/request assembly, native SystemInstruction splitting, token estimation,
- * small-talk detection, and screen-context turn TTL helpers.
+ * Stateless ML Kit [GenerateContentRequest] builder, native [SystemInstruction] splitter,
+ * heuristic token estimator, greeting detector, and screen-context turn TTL helper.
  */
 object PaiosRequestBuilder {
     const val MAX_SYSTEM_INSTRUCTION_WORDS = 140
@@ -45,6 +45,7 @@ object PaiosRequestBuilder {
         "як справи", "дякую", "бувай"
     )
 
+    /** Assembles a [GenerateContentRequest] with optional vision bitmaps (capped at 10), native system instruction splitting, and sampling parameters. */
     fun buildRequest(
         prompt: String,
         instructions: String? = null,
@@ -147,6 +148,7 @@ object PaiosRequestBuilder {
             (code in 0xF900..0xFAFF)
     }
 
+    /** Estimates token count heuristically (~1 token per CJK char, ~1 token per 4 non-CJK non-whitespace chars). */
     fun countEstimatedTokens(text: String): Int {
         if (text.isBlank()) return 0
         var cjkCount = 0
@@ -162,6 +164,7 @@ object PaiosRequestBuilder {
         return (cjkCount + ((otherNonWs + 3) / 4)).coerceAtLeast(1)
     }
 
+    /** Trims [instructions] to at most [maxWords] whitespace-delimited tokens, returning null if blank. */
     fun trimSystemInstructionToWordLimit(
         instructions: String?,
         maxWords: Int = MAX_SYSTEM_INSTRUCTION_WORDS
@@ -173,6 +176,7 @@ object PaiosRequestBuilder {
         return trimmed.substring(0, matches[maxWords - 1].range.last + 1).trimEnd()
     }
 
+    /** Splits static persona text (for native `SystemInstruction`, capped at [maxWords]) from dynamic sections prepended to the user prompt. */
     fun splitSystemInstructionForNativePrompt(
         rawInstructions: String,
         maxWords: Int = MAX_SYSTEM_INSTRUCTION_WORDS
@@ -229,6 +233,7 @@ object PaiosRequestBuilder {
         return Pair(nativeSystem.trim(), dynamicPart.trim())
     }
 
+    /** Returns true if [prompt] is a standalone greeting or brief small-talk phrase (English or Ukrainian). */
     fun isPureGreetingOrSmallTalk(prompt: String): Boolean {
         val normalized = prompt
             .trim()
@@ -239,6 +244,7 @@ object PaiosRequestBuilder {
         return normalized.isNotEmpty() && PURE_GREETING_PHRASES.contains(normalized)
     }
 
+    /** Advances the screen-context TTL counter by one turn and reports whether the context should now expire. */
     fun consumeScreenContextTurn(
         turnsRemaining: Int,
         hasContent: Boolean

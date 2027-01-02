@@ -159,6 +159,8 @@ const Set<String> _nonModifierNtNouns = {
 bool isInsideCodeBlock(String text) =>
     RegExp(r'```').allMatches(text).length % 2 == 1;
 
+/// Returns `true` when `text` ends at a paragraph break or terminal sentence
+/// punctuation (optionally followed by closing quotes/brackets/markdown).
 bool endsAtCompleteSentenceBoundary(String text) {
   if (text.endsWith('\n\n') || RegExp(r'\n\s*\n$').hasMatch(text)) {
     return true;
@@ -168,6 +170,7 @@ bool endsAtCompleteSentenceBoundary(String text) {
   return _completeSentenceBoundaryRegex.hasMatch(trimmed);
 }
 
+/// Returns `true` when a backend finish reason is empty, `null`, or unspecified.
 bool isMissingFinishReason(String? reason) {
   final norm = reason?.trim() ?? '';
   if (norm.isEmpty) return true;
@@ -177,6 +180,7 @@ bool isMissingFinishReason(String? reason) {
       upper == 'FINISH_REASON_UNSPECIFIED';
 }
 
+/// Returns `true` when a backend finish reason represents a normal `STOP` (`"0"` or `"STOP"`).
 bool isStopFinishReason(String? reason) {
   final norm = reason?.trim() ?? '';
   if (norm.isEmpty) return false;
@@ -200,6 +204,7 @@ bool _isLikelyTrailingIngParticiple(
   return lastWord.length >= 6 && _ingLeadInWords.contains(penultWord);
 }
 
+/// Returns `true` when the final word of `text` is a dangling preposition or conjunction.
 bool endsWithDanglingPrepositionOrConjunction(String text) {
   final trimmed = text.trimRight();
   if (trimmed.isEmpty) return false;
@@ -210,6 +215,8 @@ bool endsWithDanglingPrepositionOrConjunction(String text) {
   return _danglingPrepositionOrConjunctionWords.contains(lastWord);
 }
 
+/// Heuristically checks whether `word` is an adjective/adverb modifier that
+/// typically requires a following noun phrase (excluding known noun false positives).
 bool _isLikelyTrailingModifier(String word) {
   if (word.length < 3 || !RegExp(r'^[a-z]+$').hasMatch(word)) return false;
   if (_knownTrailingModifiers.contains(word)) return true;
@@ -257,6 +264,8 @@ bool _isLikelyTrailingModifier(String word) {
   return false;
 }
 
+/// Returns `true` if the final line ends with a syntactically complete URL
+/// with balanced parentheses and brackets.
 bool _endsWithCompleteUrl(String trimmed) {
   final lastNewline = trimmed.lastIndexOf('\n');
   final lastLine =
@@ -333,6 +342,9 @@ bool isUnmistakableBrokenCutoff(String trimmed) {
   return false;
 }
 
+/// Returns `true` when `text` likely stopped mid-clause (broken delimiter,
+/// dangling modifier, or trailing transitive `-ing` participle) and warrants
+/// auto-continuation.
 bool isLikelyMidClauseCutoff(String text) {
   final trimmed = text.trimRight();
   if (trimmed.isEmpty) return false;

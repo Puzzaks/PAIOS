@@ -23,6 +23,7 @@ String _webUiUrlFromApiUrl(String apiUrl) {
   return apiUrl.endsWith('/') ? apiUrl : '$apiUrl/';
 }
 
+/// Live Local AI Server status card displaying active model ID, request activity, endpoints, and recent clients.
 class _ServerDashboardCard extends StatelessWidget {
   final AIEngine engine;
 

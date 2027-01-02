@@ -1,5 +1,7 @@
 part of '../remote_paios_controller.dart';
 
+/// Session pairing, Bearer token verification, and `/health` heartbeat polling
+/// for `RemotePaiosController`.
 extension _RemotePairingClient on RemotePaiosController {
   // ---------------------------------------------------------------------------
   // Session Pairing & Authentication
@@ -11,6 +13,8 @@ extension _RemotePairingClient on RemotePaiosController {
     _isPairingPollInFlight = false;
   }
 
+  /// Clears stored auth credentials, tears down the SSE stream, and transitions
+  /// the controller into pairing-required mode on HTTP 401 responses.
   void _handleUnauthorized() {
     _apiToken = null;
     clearStoredWebToken();
@@ -94,6 +98,8 @@ extension _RemotePairingClient on RemotePaiosController {
     }
   }
 
+  /// Polls `GET /paios/v1/pair/status/:id` and activates the session token once
+  /// approved, or surfaces expiration/denial errors.
   Future<void> _pollPairingStatus() async {
     if (_isDisposed ||
         !_isPairingPending ||
@@ -262,6 +268,7 @@ extension _RemotePairingClient on RemotePaiosController {
   // Health & Heartbeat
   // ---------------------------------------------------------------------------
 
+  /// Extracts the best display model name from heterogeneous `/health` fields.
   String _extractModelName(Map<String, dynamic> map) {
     final activeModelName = map['activeModelName'];
     if (activeModelName is String && activeModelName.trim().isNotEmpty) {
@@ -289,6 +296,8 @@ extension _RemotePairingClient on RemotePaiosController {
     return '';
   }
 
+  /// Probes `GET /health` to track host reachability, auth requirements, and
+  /// active model status; marks disconnected after 2 consecutive failures.
   Future<void> _fetchHealth({bool isHeartbeat = false}) async {
     if (isHeartbeat && _isHealthPollInFlight) return;
     _isHealthPollInFlight = true;
@@ -378,6 +387,7 @@ extension _RemotePairingClient on RemotePaiosController {
     }
   }
 
+  /// Resets health failure counters and re-syncs health, config, chats, and SSE.
   Future<void> _reconnectRemoteImpl() async {
     _consecutiveHealthFailures = 0;
     await _fetchHealth();

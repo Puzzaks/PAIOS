@@ -38,6 +38,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import page.puzzak.geminilocal.PaiosModelHelper
 
+/**
+ * Coordinates single-shot, streaming, and internal-helper Gemini Nano inference requests over
+ * AICore and bridges events to Flutter's [EventChannel]. Serializes model calls via
+ * [PaiosModelHelper.inferenceMutex], enforces single-active-stream cancellation, and always
+ * recycles decoded vision [Bitmap] instances in `finally` blocks.
+ */
 internal class AiCoreStreamController(
     private val contextProvider: () -> Context,
     private val coroutineScope: CoroutineScope,
@@ -60,6 +66,7 @@ internal class AiCoreStreamController(
     @Volatile
     private var activeStreamSink: EventChannel.EventSink? = null
 
+    /** Dispatches Flutter EventChannel subscriptions for `generateText` and `generateTextStream`. */
     fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         if (events == null) return
 
@@ -104,6 +111,7 @@ internal class AiCoreStreamController(
         }
     }
 
+    /** Cancels the active generation job and optionally delivers a terminal `CANCELLED` event on the main thread. */
     fun cancelActiveStream(emitTerminalEvent: Boolean = true) {
         val previousSink = activeStreamSink
         activeStreamSink = null
@@ -115,6 +123,7 @@ internal class AiCoreStreamController(
         }
     }
 
+    /** Decodes an optional path/URI, raw bytes, or base64 image into a downsampled [Bitmap] for vision prompts. */
     private fun prepareBitmap(
         imageBytes: ByteArray?,
         imagePath: String?,
@@ -184,6 +193,7 @@ internal class AiCoreStreamController(
             ?: throw IllegalArgumentException("Failed to decode attached image: unsupported or corrupted image data")
     }
 
+    /** Launches a non-streaming AICore generation job and delivers `Loading` then `Done`/`Error` over [events]. */
     private fun handleGenerateText(payload: Map<*, *>, events: EventChannel.EventSink) {
         val prompt = payload["prompt"] as? String
         if (prompt == null) {
@@ -265,6 +275,7 @@ internal class AiCoreStreamController(
         }
     }
 
+    /** Launches a streaming AICore generation flow, forwarding incremental text/thought chunks over [events]. */
     private fun handleGenerateTextStream(payload: Map<*, *>, events: EventChannel.EventSink) {
         val prompt = payload["prompt"] as? String
         if (prompt == null) {
@@ -388,6 +399,7 @@ internal class AiCoreStreamController(
         }
     }
 
+    /** Queries AICore's exact tokenizer with a heuristic fallback when token counting fails or returns zero. */
     private suspend fun resolveExactTokenCount(
         resolved: PaiosModelHelper.ResolvedModelClient,
         text: String
@@ -414,6 +426,7 @@ internal class AiCoreStreamController(
         return normalized.take(MAX_SESSION_ID_LENGTH).takeIf { it.isNotBlank() }
     }
 
+    /** Clones [baseRequest] with a sanitized `sessionId` for AICore session caching, falling back on failure. */
     private fun applySessionIdToRequest(
         baseRequest: GenerateContentRequest,
         rawSessionId: String?
@@ -455,6 +468,7 @@ internal class AiCoreStreamController(
             (msg.contains("unsupported") && msg.contains("cache"))
     }
 
+    /** Executes a one-shot AICore generation on [Dispatchers.IO], retrying without `sessionId` if session caching is unsupported. */
     private suspend fun generateTextAsync(
         prompt: String,
         configMap: Map<*, *>?,
@@ -555,6 +569,7 @@ internal class AiCoreStreamController(
         }
     }
 
+    /** Runs a short, non-thinking internal inference (e.g. title/summary) with busy-error backoff retries. */
     suspend fun generateInternalInferenceAsync(
         prompt: String,
         oneShotInstructions: String?,
@@ -640,6 +655,7 @@ internal class AiCoreStreamController(
         }
     }
 
+    /** Streams incremental text, thought, and function-call deltas on [Dispatchers.IO] under [PaiosModelHelper.inferenceMutex]. */
     private fun generateTextStreamFlow(
         prompt: String,
         configMap: Map<*, *>?,
@@ -915,6 +931,7 @@ internal class AiCoreStreamController(
         return match?.groups?.get(1)?.value?.toIntOrNull() ?: 0
     }
 
+    /** Formats AICore/GenAI exceptions with structured error codes and Play Store guidance for Error `-101`. */
     fun formatAiCoreErrorMessage(prefix: String, e: Throwable): String {
         val details = PaiosModelHelper.extractGenAiErrorDetails(e)
         val errorCode = details["errorCode"] as? Int

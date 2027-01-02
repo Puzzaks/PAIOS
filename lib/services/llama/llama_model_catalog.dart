@@ -56,6 +56,7 @@ String ggufDirname(String path) {
   return idx >= 0 ? normalized.substring(0, idx) : '';
 }
 
+/// Strips split-shard suffixes (`-00001-of-0000N.gguf`) and `.gguf` to build a clean display name.
 String cleanGgufModelDisplayName(String filename) {
   final base = ggufBasename(filename);
   final shardMatch = splitGgufShardRegex.firstMatch(base);
@@ -109,11 +110,13 @@ const Set<String> _mmprojNoiseTokens = <String>{
   'xxs',
 };
 
+/// Returns `true` when `filename` is a multimodal vision projector (`*mmproj*.gguf`).
 bool isMmprojFilename(String filename) {
   final lower = ggufBasename(filename).toLowerCase();
   return lower.endsWith('.gguf') && lower.contains('mmproj');
 }
 
+/// Converts a Hugging Face `owner/repo` ID into a filesystem-safe filename prefix.
 String ggufRepoSlug(String repoId) {
   final trimmed = repoId.trim();
   if (trimmed.isEmpty) return '';
@@ -148,6 +151,8 @@ int _mmprojPrecisionRank(String filename) {
   return 4;
 }
 
+/// Matches the highest-priority companion `mmproj` projector in the same directory
+/// across 4 tiers (exact stem, repo-slug prefix, shared model tokens, or sole model).
 LocalGgufModel? findCompanionMmproj(
   LocalGgufModel model,
   List<LocalGgufModel> dirMmprojs, {
@@ -258,6 +263,8 @@ LocalGgufModel? findCompanionMmproj(
   return bestMatch;
 }
 
+/// Collapses split GGUF shards into single `LocalGgufModel` entries and pairs
+/// each vision-capable model with its best companion `mmproj` file.
 List<LocalGgufModel> groupLocalModels(List<LocalGgufModel> rawModels) {
   if (rawModels.isEmpty) return const <LocalGgufModel>[];
   final List<LocalGgufModel> singles = <LocalGgufModel>[];
@@ -401,6 +408,8 @@ List<LocalGgufModel> groupLocalModels(List<LocalGgufModel> rawModels) {
   return List<LocalGgufModel>.unmodifiable(paired);
 }
 
+/// Estimates runtime RAM footprint from model size, KV-cache quantization, and
+/// NPU/Tensor G4 MoE overhead multipliers.
 int estimateRamFootprintBytes(
   int modelBytes, {
   int nCtx = 4096,
@@ -427,6 +436,7 @@ int estimateRamFootprintBytes(
   return (modelBytes * modelMult).round() + kvBytes;
 }
 
+/// Classifies whether `modelBytes` fits in device RAM given usable-RAM caps and `ramReserveMb`.
 RamFitLevel evaluateRamFitForDevice(
   LlamaDeviceInfo? deviceInfo,
   int modelBytes, {
@@ -476,6 +486,7 @@ RamFitLevel evaluateRamFitForDevice(
   return level;
 }
 
+/// Verifies the 4-byte `GGUF` magic header (`0x47 0x47 0x55 0x46`) of `file`.
 Future<bool> hasValidGgufMagic(File file) async {
   RandomAccessFile? raf;
   try {

@@ -1,6 +1,9 @@
 part of '../local_ai_server.dart';
 
+/// OpenAI legacy `/v1/completions` text-completion route (JSON and SSE with stop-sequence holdback).
 extension _RoutesOpenAiCompletions on PaiosLocalAiServer {
+  /// Handles `POST /v1/completions`, enforcing stop-sequence holdback during SSE streaming
+  /// and auto-loading a requested local GGUF model when specified.
   Future<void> _handleCompletions(
     HttpRequest request, {
     required String endpoint,

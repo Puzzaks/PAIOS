@@ -3,6 +3,8 @@ part of '../engine.dart';
 final Expando<bool> _activeTurnUsedLlamaStore =
     Expando<bool>('activeTurnUsedLlama');
 
+/// Local `llama.cpp` / GGUF configuration, RAM-guarded model loading,
+/// hybrid background fallback, and backend stream routing for `AIEngine`.
 extension AIEngineLlama on AIEngine {
   bool get _activeTurnUsedLlama => _activeTurnUsedLlamaStore[this] ?? false;
   set _activeTurnUsedLlama(bool value) =>
@@ -31,6 +33,8 @@ extension AIEngineLlama on AIEngine {
         true;
   }
 
+  /// Persists whether backgrounded AICore turns may fall back to a loaded
+  /// local GGUF model.
   Future<void> setHybridBackgroundGgufFallback(bool enabled) async {
     if (Hive.isBoxOpen('paios_storage')) {
       await Hive.box('paios_storage').put('hybrid_bg_gguf_fallback', enabled);
@@ -58,6 +62,9 @@ extension AIEngineLlama on AIEngine {
     notifyRemoteConfigChanged('model');
   }
 
+  /// Switches the active inference backend (`aicore`, `llama_cpp`, or
+  /// `remote_api`), unloading GGUF RAM when leaving `llama_cpp` unless hybrid
+  /// background fallback is enabled.
   Future<void> setInferenceBackend(String backend) async {
     final previousBackend = config.inferenceBackend;
     final normalized = AppConfig.normalizeInferenceBackend(backend);
@@ -142,6 +149,7 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Persists the RAM headroom reserve (0–4096 MB) used by GGUF fit checks.
   Future<void> setLlamaRamReserveMb(int mb) async {
     final clamped = mb.clamp(0, 4096);
     config.llamaRamReserveMb = clamped;
@@ -152,6 +160,8 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Enables or disables NPU acceleration (mutually exclusive with GPU) and
+  /// reloads the active GGUF model if one is currently loaded.
   Future<void> setLlamaUseNpu(bool value) async {
     config.llamaUseNpu = value;
     if (value) {
@@ -175,6 +185,8 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Enables or disables GPU offload (mutually exclusive with NPU) and
+  /// reloads the active GGUF model if one is currently loaded.
   Future<void> setLlamaUseGpu(bool value) async {
     config.llamaUseGpu = value;
     if (value) {
@@ -198,6 +210,8 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Persists the normalized KV cache quantization type and reloads the active
+  /// GGUF model if loaded.
   Future<void> setLlamaKvCacheType(String value) async {
     config.llamaKvCacheType = AppConfig.normalizeLlamaKvCacheType(value);
     await config.saveLlamaConfig();
@@ -218,6 +232,8 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Persists GPU layer offload percentage (0–100) and reloads the active GGUF
+  /// model when GPU offload is active.
   Future<void> setLlamaGpuLayerPercent(int value) async {
     config.llamaGpuLayerPercent = value.clamp(0, 100);
     await config.saveLlamaConfig();
@@ -238,6 +254,8 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Persists the CPU thread count (`0` = auto) and reloads the active GGUF
+  /// model if loaded.
   Future<void> setLlamaThreads(int value) async {
     config.llamaThreads = value < 0 ? 0 : value;
     await config.saveLlamaConfig();
@@ -258,6 +276,8 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Persists the GGUF context window size (512–65536 tokens) and reloads the
+  /// active model if loaded.
   Future<void> setLlamaContextSize(int nCtx) async {
     config.llamaContextSize = nCtx.clamp(512, 65536);
     await config.saveLlamaConfig();
@@ -278,6 +298,9 @@ extension AIEngineLlama on AIEngine {
     _notify();
   }
 
+  /// Loads the GGUF model at `path` after logging RAM fit diagnostics,
+  /// flushing Flutter image caches, and optionally reclaiming Android RAM via
+  /// Shizuku; activates `llama_cpp` on success.
   Future<bool> loadLlamaModel(String path) async {
     if (_isTurnBusy || isGenerating) {
       await cancelGeneration();
@@ -425,11 +448,14 @@ extension AIEngineLlama on AIEngine {
     }
   }
 
+  /// Unloads the currently loaded GGUF model and notifies listeners.
   Future<void> unloadLlamaModel() async {
     await llamaService.unloadModel();
     _notify();
   }
 
+  /// Converts recent `chatData.context` entries into role/content pairs for
+  /// `llama.cpp` chat-template formatting, capping stored tool result blocks.
   List<Map<String, String>> _buildLlamaChatHistory({int? maxTurns}) {
     if (ignoreContext || chatData.context.isEmpty) {
       return const <Map<String, String>>[];
@@ -463,6 +489,8 @@ extension AIEngineLlama on AIEngine {
     return history;
   }
 
+  /// Routes a streaming turn to the active backend (`remote_api`, `llama_cpp`,
+  /// or `aicore` with optional background GGUF fallback).
   Stream<AiEvent> _streamActiveBackend({
     required String prompt,
     required GenerationConfig config,
@@ -526,6 +554,8 @@ extension AIEngineLlama on AIEngine {
     );
   }
 
+  /// Formats chat history and thinking/vision delimiters for `llamaService`
+  /// and streams `AiEvent` updates, lazy-loading `llamaModelPath` if needed.
   Stream<AiEvent> _streamLlamaBackend({
     required String prompt,
     required GenerationConfig config,
@@ -637,6 +667,8 @@ extension AIEngineLlama on AIEngine {
     );
   }
 
+  /// Runs an isolated, non-streaming internal inference call (e.g. title or
+  /// visual memory synthesis) against whichever backend is currently active.
   Future<String> _generateInternalInferenceActive({
     required String prompt,
     String? instructions,

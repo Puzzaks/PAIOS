@@ -775,6 +775,7 @@ class PaiosDemoService {
     return '${singleLine.substring(0, 61)}...';
   }
 
+  /// Splits `input` into variable-length word-aligned slices for realistic streaming cadence.
   static List<String> _chunkText(
     String input, {
     required int minChars,
@@ -847,6 +848,7 @@ class PaiosDemoService {
         'Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit.';
   }
 
+  /// Selects a deterministic mock tool scenario (docs, workspace search, or weather) from `prompt`.
   static _DemoToolScenario _selectSimulatedTool(String prompt) {
     final lower = prompt.toLowerCase();
     if (lower.contains('doc') || lower.contains('aicore')) {
@@ -908,6 +910,7 @@ class PaiosDemoService {
   }
 }
 
+/// Mock tool invocation and synthesized response bundle used in Demo Mode.
 class _DemoToolScenario {
   final String toolName;
   final String description;

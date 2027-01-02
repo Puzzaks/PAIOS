@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
 import '../parts/translator.dart';
 
+/// Loads and caches external resource links (`additional_resources.json`) from Hive or bundled assets
+/// with opt-in background GitHub refresh and legacy package-ID sanitization.
 class ResourceRepository {
   final VoidCallback notifyEngine;
   final Future<void> Function(String, String, String)? logEvent;
@@ -16,6 +18,7 @@ class ResourceRepository {
 
   ResourceRepository({required this.notifyEngine, this.logEvent});
 
+  /// Rewrites legacy `page.puzzak.geminilocal` Play Store URLs to `page.puzzak.paios`.
   static ({List<Map<String, dynamic>> items, bool sanitized}) _sanitizeResources(
     List<dynamic> rawList,
   ) {
@@ -39,6 +42,7 @@ class ResourceRepository {
     return (items: items, sanitized: sanitized);
   }
 
+  /// Hydrates `resources` from Hive cache or bundled JSON and schedules opt-in background sync.
   Future<void> initFromHive(String url, {bool? autoSync}) async {
     _lastSyncUrl = url;
     final Box<dynamic>? box =
@@ -84,6 +88,7 @@ class ResourceRepository {
     return _refreshResourcesInBackground(targetUrl, box);
   }
 
+  /// Fetches `additional_resources.json` from `url`, sanitizes links, and persists to Hive.
   Future<bool> _refreshResourcesInBackground(
     String url,
     Box<dynamic>? box,

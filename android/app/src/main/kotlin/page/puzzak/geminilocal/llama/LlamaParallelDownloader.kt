@@ -35,6 +35,11 @@ import org.json.JSONObject
 import page.puzzak.geminilocal.PaiosBackgroundService
 import page.puzzak.geminilocal.PaiosLlamaRuntime
 
+/**
+ * Downloads GGUF model files into [modelsDir] using multi-connection HTTP range requests with
+ * resumable `.part` / `.part.meta` checkpoints, single-stream fallback, and GGUF magic-header
+ * verification. Runs network/disk I/O on [Dispatchers.IO] and posts progress events to [mainHandler].
+ */
 class LlamaParallelDownloader(
     private val appContext: Context,
     private val modelsDir: File,
@@ -76,6 +81,7 @@ class LlamaParallelDownloader(
         val connection: HttpURLConnection
     )
 
+    /** Aborts active HTTP connections, cancels any running download job, and clears foreground service state. */
     fun dispose() {
         downloadEventSink = null
         abortActiveDownloadConnections()
@@ -105,6 +111,7 @@ class LlamaParallelDownloader(
         return lower == "huggingface.co" || lower.endsWith(".huggingface.co")
     }
 
+    /** Cancels the active download and optionally marks partial `.part`/`.part.meta` files for deletion. */
     fun handleCancelParallelDownload(deletePartial: Boolean, result: MethodChannel.Result) {
         activeDownloadCancelDeletePartial.set(deletePartial)
         abortActiveDownloadConnections()
@@ -112,6 +119,7 @@ class LlamaParallelDownloader(
         result.success(true)
     }
 
+    /** Validates the target filename, checks free storage headroom, and launches a parallel or single-stream GGUF download. */
     fun handleStartParallelDownload(
         id: String,
         name: String,
@@ -412,6 +420,7 @@ class LlamaParallelDownloader(
         result.success(true)
     }
 
+    /** Manually follows up to [MAX_REDIRECTS] redirects while attaching the Hugging Face bearer token only to HF hosts. */
     private fun openResolvedConnection(
         startUrl: String,
         method: String,
@@ -466,6 +475,7 @@ class LlamaParallelDownloader(
         throw IOException("Too many redirects (>$MAX_REDIRECTS)")
     }
 
+    /** Probes content length and byte-range support via `HEAD`, falling back to `GET Range: bytes=0-0`. */
     private fun probeDownloadTarget(url: String, hfToken: String?): DownloadProbe {
         // 1. Try HEAD first (following up to 8 redirects manually).
         val headProbe = runCatching {
@@ -540,6 +550,7 @@ class LlamaParallelDownloader(
         }
     }
 
+    /** Downloads a single byte range into [partFile] using a 1 MB write buffer, re-resolving expired CDN URLs on retry. */
     private suspend fun downloadChunkWithRetry(
         chunkIndex: Int,
         range: LongRange,
@@ -632,6 +643,7 @@ class LlamaParallelDownloader(
         }
     }
 
+    /** Fallback sequential buffered download for servers that do not support byte ranges or small files. */
     private suspend fun downloadSingleStream(
         targetUrl: String,
         hfToken: String?,
@@ -664,6 +676,7 @@ class LlamaParallelDownloader(
         }
     }
 
+    /** Restores validated per-chunk byte offsets from [metaFile] if it matches [partFile] size and chunk layout. */
     private fun loadResumeProgress(
         metaFile: File,
         partFile: File,
@@ -687,6 +700,7 @@ class LlamaParallelDownloader(
         result
     }.getOrNull()
 
+    /** Atomically persists per-chunk resume offsets to [metaFile] via a temporary file rename. */
     private fun saveResumeProgress(
         metaFile: File,
         totalBytes: Long,
@@ -713,6 +727,7 @@ class LlamaParallelDownloader(
         }
     }
 
+    /** Verifies that the first 4 bytes of [file] match the `GGUF` magic header. */
     private fun verifyGgufHeader(file: File): Boolean = runCatching {
         if (!file.exists() || file.length() < 4L) return@runCatching false
         val header = ByteArray(4)

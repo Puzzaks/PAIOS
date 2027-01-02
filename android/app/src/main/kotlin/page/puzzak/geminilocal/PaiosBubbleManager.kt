@@ -20,10 +20,15 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import org.json.JSONArray
 
+/**
+ * Manages Android Conversation Bubble shortcuts, notification channels, and bubble notifications
+ * targeting [PaiosBubbleActivity] for popping out active chats.
+ */
 object PaiosBubbleManager {
     private const val CHANNEL_ID = "paios_chat_bubbles"
     private const val CHANNEL_NAME = "Floating Chat Bubbles"
 
+    /** Pushes a long-lived dynamic shortcut and posts a bubble-enabled MessagingStyle notification for [chatId]. */
     @SuppressLint("MissingPermission")
     fun popOutChatBubble(
         context: Context,
@@ -168,6 +173,7 @@ object PaiosBubbleManager {
         }
     }
 
+    /** Extracts the last non-empty message snippet (capped at 140 chars) for the bubble notification preview. */
     private fun extractLatestMessagePreview(messagesJson: String): String {
         if (messagesJson.isBlank()) return "Tap to chat with Gemini Nano"
         return try {

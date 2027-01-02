@@ -3,12 +3,14 @@ import 'dart:convert';
 /// Response formatting, truncation, payload compaction, and citation helpers
 /// for PAIOS internal tools.
 abstract final class InternalToolFormatter {
+  /// Standard error payload returned when an online internal tool runs offline.
   static Map<String, dynamic> offlineErrorMap() => const {
         'error': 'device_offline',
         'message':
             'Device is offline; cannot reach online lookup service right now.',
       };
 
+  /// Trims `text` and truncates with `...` when it exceeds `maxChars`.
   static String truncate(String text, int maxChars) {
     final normalized = text.trim();
     if (normalized.length <= maxChars) return normalized;

@@ -56,6 +56,7 @@ class PaiosRecognitionService : RecognitionService() {
     override fun onStopListening(listener: Callback?) {}
 }
 
+/** Factory service creating [PaiosVoiceInteractionSession] instances for the Android Assistant stack. */
 @Keep
 class PaiosVoiceInteractionSessionService : VoiceInteractionSessionService() {
     override fun onNewSession(args: Bundle?): VoiceInteractionSession {
@@ -63,6 +64,11 @@ class PaiosVoiceInteractionSessionService : VoiceInteractionSessionService() {
     }
 }
 
+/**
+ * Active Android Digital Assistant [VoiceInteractionSession] that launches [MeshOverlayActivity]
+ * directly (with system voice UI disabled) and forwards captured screenshots and scored
+ * [AssistStructure] screen text to the overlay.
+ */
 @Keep
 class PaiosVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
 
@@ -112,6 +118,7 @@ class PaiosVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         @Volatile
         private var activeSessionRef: WeakReference<PaiosVoiceInteractionSession>? = null
 
+        /** Hides the currently active [VoiceInteractionSession] when the overlay sheet dismisses. */
         @Keep
         @JvmStatic
         fun dismissActiveSession() {
@@ -246,6 +253,7 @@ class PaiosVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         val order: Int
     )
 
+    /** Extracts deep links, window titles, and prioritized visible text from [structure]/[content] and publishes to the overlay. */
     private fun extractAndPublishAssistStructure(
         structure: AssistStructure?,
         content: AssistContent?
@@ -345,6 +353,7 @@ class PaiosVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         }
     }
 
+    /** Traverses visible [AssistStructure.ViewNode] trees (up to depth 50) collecting domains, focused text, and candidate snippets. */
     private fun traverseViewNode(
         node: AssistStructure.ViewNode,
         depth: Int,
@@ -428,6 +437,7 @@ class PaiosVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         }
     }
 
+    /** Scores a screen text candidate higher for focused views, content-like IDs, and longer prose; penalizes generic chrome. */
     private fun scoreCandidate(item: CandidateItem): Int {
         val lower = item.text.lowercase().trim()
         if (GENERIC_CHROME.contains(lower)) {
@@ -458,6 +468,7 @@ class PaiosVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         return score
     }
 
+    /** Deduplicates candidates by text, picks the top [maxCount] by score, and restores original screen traversal order. */
     private fun prioritizeCandidates(
         candidates: List<CandidateItem>,
         maxCount: Int

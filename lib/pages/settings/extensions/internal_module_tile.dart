@@ -1,5 +1,6 @@
 part of '../extensions.dart';
 
+/// Tile builder and SearXNG picker trigger for built-in internal tool modules.
 extension _ExtensionsInternalModuleTile on _ExtensionsSettingsPageState {
   IconData _resolveInternalIcon(String moduleId) {
     switch (moduleId) {
@@ -37,6 +38,7 @@ extension _ExtensionsInternalModuleTile on _ExtensionsSettingsPageState {
         .toList(growable: false);
   }
 
+  /// Renders an internal tool module row with online badge, tool summary, and enable toggle.
   Widget _buildInternalModuleTile(
     BuildContext context,
     AIEngine engine,

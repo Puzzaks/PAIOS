@@ -14,6 +14,11 @@ import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+/**
+ * Foreground `dataSync` [Service] that keeps the process alive while the local API server,
+ * GGUF model downloads, or on-device GGUF inference are active. Automatically starts when any
+ * activity flag becomes true and stops itself once all three flags clear.
+ */
 class PaiosBackgroundService : Service() {
 
     companion object {
@@ -31,23 +36,27 @@ class PaiosBackgroundService : Service() {
         @Volatile
         private var activeInstance: PaiosBackgroundService? = null
 
+        /** Marks the local OpenAI-compatible API server as active/inactive and syncs foreground service state. */
         fun setServerActive(context: Context, active: Boolean) {
             serverActive.set(active)
             syncServiceState(context.applicationContext)
         }
 
+        /** Marks a GGUF model download as active/inactive with an optional display label and syncs service state. */
         fun setDownloadActive(context: Context, active: Boolean, label: String? = null) {
             downloadActive.set(active)
             downloadLabel.set(if (active) label?.takeIf { it.isNotBlank() } else null)
             syncServiceState(context.applicationContext)
         }
 
+        /** Marks local GGUF inference as active/inactive with an optional status label and syncs service state. */
         fun setInferenceActive(context: Context, active: Boolean, label: String? = null) {
             inferenceActive.set(active)
             inferenceLabel.set(if (active) label?.takeIf { it.isNotBlank() } else null)
             syncServiceState(context.applicationContext)
         }
 
+        /** Starts, updates, or stops the foreground service based on the union of server, download, and inference flags. */
         private fun syncServiceState(appContext: Context) {
             val shouldRun = serverActive.get() || downloadActive.get() || inferenceActive.get()
             if (shouldRun) {
@@ -162,6 +171,7 @@ class PaiosBackgroundService : Service() {
         }
     }
 
+    /** Builds the ongoing low-priority foreground notification summarizing all active background tasks. */
     private fun buildNotification(): Notification {
         val isServer = serverActive.get()
         val isDownload = downloadActive.get()

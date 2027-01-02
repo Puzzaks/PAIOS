@@ -7,6 +7,8 @@ int? _parseIntField(dynamic raw) {
   return null;
 }
 
+/// Normalizes heterogeneous native/wire download status strings into the
+/// canonical states (`started`, `downloading`, `completed`, `failed`, `idle`).
 String _normalizeDownloadStatus(dynamic raw) {
   final s = raw?.toString().trim().toLowerCase() ?? '';
   switch (s) {
@@ -36,7 +38,10 @@ String _normalizeDownloadStatus(dynamic raw) {
   }
 }
 
+/// AICore model download monitoring, network checks, stall recovery, and
+/// sliding-window transfer speed tracking for `AIEngine`.
 extension AIEngineDownloads on AIEngine {
+  /// Appends a `status=info=value` download event entry to `modelDownloadLog`.
   void addDownloadLog(String log) {
     final parts = log.split("=");
     modelDownloadLog.add({
@@ -48,6 +53,8 @@ extension AIEngineDownloads on AIEngine {
     _notify();
   }
 
+  /// Queries Android `ConnectivityManager` (with `connectivity_plus` fallback)
+  /// to update and return metered/roaming network flags.
   Future<Map<String, dynamic>> getNetworkStatus() async {
     bool? metered;
     bool? roaming;
@@ -94,6 +101,8 @@ extension AIEngineDownloads on AIEngine {
     };
   }
 
+  /// Periodically monitors Wi-Fi connectivity during first-launch downloads
+  /// to flag `waiting_network` transitions in `modelDownloadLog`.
   lateNetCheck() async {
     if (_lateNetCheckRunning) return;
     _lateNetCheckRunning = true;
@@ -140,6 +149,8 @@ extension AIEngineDownloads on AIEngine {
     }
   }
 
+  /// Formats a byte count (or bytes/sec when `isSpeed` is `true`) into a
+  /// human-readable B/KB/MB/GB string.
   String convertSize(int size, [bool isSpeed = false]) {
     if (size < 1024) {
       return '$size B${isSpeed ? "/s" : ""}';
@@ -167,6 +178,8 @@ extension AIEngineDownloads on AIEngine {
     }
   }
 
+  /// Polls `modelDownloadLog` every 15s during first-launch downloads and
+  /// auto-retries `checkEngine` up to `maxStallRetries` if progress stalls.
   lateProgressCheck() async {
     if (_lateProgressCheckRunning) return;
     _lateProgressCheckRunning = true;
@@ -241,6 +254,8 @@ extension AIEngineDownloads on AIEngine {
     }
   }
 
+  /// Probes active backend readiness and attaches the native AICore download
+  /// status stream on Android when AICore is the active backend.
   Future<void> _checkEngineImpl({bool isAutoRetry = false}) async {
     if (_disposed) return;
     unawaited(getNetworkStatus());
@@ -318,6 +333,8 @@ extension AIEngineDownloads on AIEngine {
     lateProgressCheck();
   }
 
+  /// Subscribes to the native AICore download `EventChannel` and routes events
+  /// through `_handleDownloadChannelEvent`.
   void _attachDownloadStatusSubscription({dynamic arguments}) {
     if (!_isAndroidPlatform || isDemoMode) {
       return;
@@ -346,6 +363,7 @@ extension AIEngineDownloads on AIEngine {
   }
 
 
+  /// Computes a ~1-second sliding-window download speed (bytes/sec) for `key`.
   double _computeSlidingWindowSpeed(String key, int bytesDownloaded) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final samples = _downloadSpeedSamples.putIfAbsent(key, () => []);
@@ -377,6 +395,8 @@ extension AIEngineDownloads on AIEngine {
   Future<void> handleDownloadChannelEvent(dynamic event) =>
       _handleDownloadChannelEvent(event);
 
+  /// Dispatches a raw download channel event (Map, JSON string, or legacy
+  /// `Status=Info=Value` string) to the appropriate handler.
   Future<void> _handleDownloadChannelEvent(dynamic event) async {
     if (_disposed) return;
     if (event is Map) {
@@ -397,6 +417,8 @@ extension AIEngineDownloads on AIEngine {
     await handleDownloadStatus(rawStr);
   }
 
+  /// Processes a structured per-variant download event map, updating
+  /// `variantDownloads`, speed samples, and `modelDownloadLog`.
   Future<void> _handleStructuredDownloadEvent(Map<dynamic, dynamic> map) async {
     if (_disposed) return;
     final rawVariantKey = map['variantKey']?.toString().trim() ?? '';
@@ -548,6 +570,8 @@ extension AIEngineDownloads on AIEngine {
     }
   }
 
+  /// Processes legacy `Status=Info=Value` AICore download status strings,
+  /// managing availability re-checks, retry counters, and error toasts.
   @visibleForTesting
   Future<void> handleDownloadStatus(String downloadStatus) async {
     if (_disposed) return;

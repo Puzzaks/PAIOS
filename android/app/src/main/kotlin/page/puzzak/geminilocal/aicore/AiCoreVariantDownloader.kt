@@ -23,6 +23,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import page.puzzak.geminilocal.PaiosModelHelper
 
+/**
+ * Manages AICore model variant downloads, deduplicated per-variant coroutine jobs, and progress
+ * streaming to Flutter's download [EventChannel]. Download work runs on [Dispatchers.IO] while
+ * EventChannel callbacks are marshaled onto [Dispatchers.Main].
+ */
 internal class AiCoreVariantDownloader(
     private val coroutineScope: CoroutineScope,
     private val statusReporter: AiCoreStatusReporter,
@@ -52,6 +57,7 @@ internal class AiCoreVariantDownloader(
     fun variantKey(stage: String, preference: String): String =
         "${PaiosModelHelper.normalizeReleaseStage(stage)}:${PaiosModelHelper.normalizePreference(preference)}"
 
+    /** Creates the [EventChannel.StreamHandler] that binds the download sink and optionally triggers auto-init. */
     fun createDownloadStreamHandler(): EventChannel.StreamHandler =
         object : EventChannel.StreamHandler {
             private var downloadScope: CoroutineScope? = null
@@ -88,6 +94,7 @@ internal class AiCoreVariantDownloader(
         }
     }
 
+    /** Starts a deduplicated download job for `(stage, preference)` or returns the already-active job. */
     fun startOrGetVariantDownloadJob(
         stage: String,
         preference: String
@@ -242,6 +249,7 @@ internal class AiCoreVariantDownloader(
         }
     }
 
+    /** Cancels an in-flight download job for the given variant key (or normalized stage/preference). */
     fun cancelVariantDownload(
         explicitKey: String?,
         stage: String,
@@ -257,6 +265,7 @@ internal class AiCoreVariantDownloader(
         )
     }
 
+    /** Initializes AICore and auto-downloads on unmetered Wi-Fi/Ethernet, emitting legacy and structured progress events. */
     fun initAiCoreFlow(): Flow<Any> = flow {
         try {
             val resolved = ensureClient(
@@ -380,6 +389,7 @@ internal class AiCoreVariantDownloader(
         }
     }.flowOn(Dispatchers.IO)
 
+    /** Initializes the requested AICore variant synchronously, downloading if downloadable and triggering idle warmup. */
     suspend fun initAiCore(
         stage: String,
         preference: String,
@@ -422,6 +432,7 @@ internal class AiCoreVariantDownloader(
         }
     }
 
+    /** Downloads the requested variant to completion and returns the refreshed full model status map. */
     suspend fun downloadModel(
         stage: String,
         preference: String
@@ -463,6 +474,7 @@ internal class AiCoreVariantDownloader(
         statusReporter.buildFullModelStatusMap(activeAfter, extras, logContext = "downloadModel")
     }
 
+    /** Cancels all active variant download jobs and clears the download event sink. */
     fun dispose() {
         variantDownloadJobs.values.forEach { it.cancel() }
         variantDownloadJobs.clear()

@@ -34,6 +34,9 @@ class LlamaBackendAdapter implements InferenceBackendAdapter {
   @override
   Future<void> cancel() => llamaService.cancelGeneration();
 
+  /// Formats chat history, injects `<__media__>` vision tags and model-specific
+  /// thinking delimiters (standard `<think>` or Gemma 4 `<|channel>thought`),
+  /// and streams token events from `llamaService`.
   @override
   Stream<AiEvent> generateStream(BackendStreamRequest request) async* {
     if (!llamaService.isModelLoaded && request.llamaModelPath.isNotEmpty) {

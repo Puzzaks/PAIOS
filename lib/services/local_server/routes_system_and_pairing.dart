@@ -1,5 +1,6 @@
 part of '../local_ai_server.dart';
 
+/// System status, model listing, pairing handshake, and remote control routes for `PaiosLocalAiServer`.
 extension _RoutesSystemAndPairing on PaiosLocalAiServer {
   String _ggufModelId(LocalGgufModel m) {
     final raw = m.name.trim().isNotEmpty
@@ -12,6 +13,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     return raw;
   }
 
+  /// Matches a requested OpenAI `model` string against installed local GGUF stems, filenames, or paths.
   LocalGgufModel? _findMatchingGgufModel(String? requestedModel) {
     final req = requestedModel?.trim();
     if (req == null || req.isEmpty) return null;
@@ -30,6 +32,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     return null;
   }
 
+  /// Resolves the active model ID advertised in `/v1/models`, `/paios/v1/status`, and default completions.
   String _resolveActiveVariantModelId() {
     if (engine.isDemoMode) {
       return 'paios-demo-sim';
@@ -50,6 +53,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     return 'gemini-nano-v3';
   }
 
+  /// Handles `POST /paios/v1/pair/request`, creating a short-lived 6-digit phone approval request.
   Future<void> _handlePairRequest(
     HttpRequest request,
     LocalServerClientInfo clientInfo,
@@ -87,6 +91,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     );
   }
 
+  /// Handles `GET /paios/v1/pair/status/<id>`, delivering the issued session token once on approval.
   Future<void> _handlePairStatus(
     HttpRequest request,
     String requestId,
@@ -152,6 +157,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     );
   }
 
+  /// Handles `GET /health` and `/paios/v1/status` with live server, backend, and model telemetry.
   Future<void> _handleStatus(HttpRequest request) async {
     final activeTools = engine.activePromptToolsForServer;
     await _sendJson(
@@ -190,6 +196,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     );
   }
 
+  /// Handles `GET /paios/v1/config`, returning UI theme, locale, thinking flags, and MCP mention targets.
   Future<void> _handleConfig(HttpRequest request) async {
     await _sendJson(
       request,
@@ -233,6 +240,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     );
   }
 
+  /// Handles `GET /v1/models`, listing `paios-local`, AICore variants, and installed local GGUF models.
   Future<void> _handleModels(HttpRequest request) async {
     if (engine.llamaService.deviceInfo == null) {
       await engine.llamaService.refreshStatus();
@@ -303,6 +311,7 @@ extension _RoutesSystemAndPairing on PaiosLocalAiServer {
     );
   }
 
+  /// Handles `POST /paios/v1/control` actions (`reset_session`, `cancel`, `set_demo_mode`, `set_model_config`, `select_model`).
   Future<void> _handleControl(HttpRequest request) async {
     final body = await _readJsonBody(request);
     final action = body['action']?.toString().trim().toLowerCase() ?? '';

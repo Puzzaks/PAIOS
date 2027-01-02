@@ -1,5 +1,6 @@
 part of 'extensions.dart';
 
+/// Bottom sheet displaying a Remote MCP server's auth status, editable description, tool list, and removal controls.
 class _McpServerDetailsSheet extends StatefulWidget {
   final String serverId;
 
@@ -39,6 +40,7 @@ class _McpServerDetailsSheetState extends State<_McpServerDetailsSheet> {
     );
   }
 
+  /// Renders a status badge summarizing the server's authentication mode and OAuth token health.
   Widget? _buildAuthBadge(
     BuildContext context,
     AIEngine engine,
@@ -200,6 +202,7 @@ class _McpServerDetailsSheetState extends State<_McpServerDetailsSheet> {
     }
   }
 
+  /// Prompts for confirmation before removing `server` and unregistering its tools.
   Future<void> _confirmAndRemove(AIEngine engine, McpServerConfig server) async {
     final confirmed = await showDialog<bool>(
       context: context,

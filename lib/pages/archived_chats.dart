@@ -11,6 +11,7 @@ import 'chat.dart';
 import 'settings/chat.dart';
 import 'support/elements.dart';
 
+/// Adaptive master-detail browser for archived chats with swipe-to-unarchive and split-pane preview.
 class ArchivedChatsPage extends StatefulWidget {
   const ArchivedChatsPage({super.key});
 
@@ -37,6 +38,7 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
     return 0;
   }
 
+  /// Opens a bottom sheet with unarchive, settings, and long-press delete actions for an archived chat.
   void _showChatOptionsSheet(
     BuildContext context,
     AIEngine engine,
@@ -164,6 +166,7 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
     );
   }
 
+  /// Renders the placeholder detail pane on wide screens when no archived chat is selected.
   Widget _buildEmptyDetailPane(
     BuildContext context,
     AIEngine engine,
@@ -222,6 +225,7 @@ class ArchivedChatsPageState extends State<ArchivedChatsPage> {
     );
   }
 
+  /// Renders the archived chats list pane with dismiss-to-unarchive cards and selection state.
   Widget _buildMasterPane(
     BuildContext context,
     AIEngine engine,

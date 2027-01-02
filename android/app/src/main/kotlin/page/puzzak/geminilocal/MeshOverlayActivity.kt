@@ -113,6 +113,7 @@ class MeshOverlayActivity : Activity() {
             OverlayTranslations.preloadTranslationsAsync(context)
         }
 
+        /** Caches the latest System Assist screenshot and forwards it to any active overlay instance on the UI thread. */
         @Keep
         @JvmStatic
         fun updateSystemAssistScreenshot(bitmap: Bitmap) {
@@ -124,6 +125,7 @@ class MeshOverlayActivity : Activity() {
             }
         }
 
+        /** Caches the latest System Assist screen text and forwards it to any active overlay instance on the UI thread. */
         @Keep
         @JvmStatic
         fun updateSystemAssistContext(callerPkg: String, screenText: String) {
@@ -136,6 +138,7 @@ class MeshOverlayActivity : Activity() {
             }
         }
 
+        /** Clears all static cached System Assist screenshot and text fields. */
         @Keep
         @JvmStatic
         fun clearAssistCache() {
@@ -161,6 +164,7 @@ class MeshOverlayActivity : Activity() {
     private lateinit var inferenceOrchestrator: OverlayInferenceOrchestrator
     private lateinit var visualSummaryArchiver: OverlayVisualSummaryArchiver
 
+    /** Instantiates and wires the 11 `overlay.*` collaborators sharing [state] and [activityScope]. */
     private fun initCollaborators() {
         translations = OverlayTranslations(this)
         themeAndPrefs = OverlayThemeAndPrefs(this, state)
@@ -387,6 +391,7 @@ class MeshOverlayActivity : Activity() {
         assistContextStore.onSystemAssistContextAvailable(callerPkg, screenText)
     }
 
+    /** Resets session state, parses intent/JSON-RPC extras, and dispatches to Mode A (pill), B (sheet), or C (silent). */
     private fun handleIncomingIntent(launchIntent: Intent) {
         speechController.teardownOverlaySpeech()
         state.activeStreamJob?.cancel()

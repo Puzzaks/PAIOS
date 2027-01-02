@@ -19,6 +19,9 @@ part 'intro/intro_shared_slides.dart';
 part 'intro/intro_branch_a_slides.dart';
 part 'intro/intro_branch_b_slides.dart';
 
+/// Multi-step onboarding flow branching into AICore-supported (Branch A) or fallback/GGUF/Demo (Branch B) slides.
+///
+/// Gates forward swiping past the model download slide when AICore is supported but weights are not yet available.
 class IntroPage extends StatefulWidget {
   const IntroPage({super.key});
 
@@ -59,6 +62,7 @@ class IntroPageState extends State<IntroPage> {
     }
   }
 
+  /// Loads bundled `mesh_proposals.json` and resolves installed Android app labels for the mesh showcase slide.
   Future<void> _loadMeshShowcaseData() async {
     final engine = Provider.of<AIEngine>(context, listen: false);
     List<Map<String, dynamic>> proposals = [];
@@ -384,6 +388,7 @@ class IntroPageState extends State<IntroPage> {
   }
 }
 
+/// Custom `ClampingScrollPhysics` that blocks forward swiping past `maxPage` while still allowing back-navigation.
 class _ForwardGatedPageScrollPhysics extends ClampingScrollPhysics {
   final int? maxPage;
 

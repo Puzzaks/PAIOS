@@ -205,6 +205,7 @@ class McpDirectoryRepository extends ChangeNotifier {
     }
   }
 
+  /// Hydrates directory entries from Hive cache or bundled asset, then triggers a throttled refresh.
   Future<void> _initializeInternal() async {
     final Box<dynamic>? box =
         Hive.isBoxOpen(_hiveBoxName) ? Hive.box(_hiveBoxName) : null;
@@ -286,6 +287,7 @@ class McpDirectoryRepository extends ChangeNotifier {
     }
   }
 
+  /// Parses a directory JSON string (list or `{"servers": [...]}` wrapper), dropping entries without name/URL.
   static List<McpDirectoryEntry> _parseDirectoryJson(String raw) {
     try {
       final decoded = jsonDecode(raw);

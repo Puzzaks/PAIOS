@@ -19,6 +19,7 @@ part 'llama/llama_model_catalog_section.dart';
 part 'llama/llama_runtime_tuning_section.dart';
 part 'llama/llama_storage_npu_section.dart';
 
+/// Local GGUF (`llama.cpp`) settings page combining hardware status, catalog/downloads, runtime tuning, NPU, and Shizuku RAM reclaim.
 class LlamaModelSettingsPage extends StatefulWidget {
   final bool embedded;
 
@@ -89,6 +90,7 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
     });
   }
 
+  /// Renders the top hardware/model status card showing loaded GGUF weights, RAM/VRAM usage, and NPU/Vulkan badges.
   Widget _buildStatusHeaderCard({
     required BuildContext context,
     required AIEngine engine,

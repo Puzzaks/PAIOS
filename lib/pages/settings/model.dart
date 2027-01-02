@@ -16,6 +16,7 @@ import 'model_remote_api.dart';
 
 typedef ModelSettingsPage = ModelSettings;
 
+/// Primary AI & Behavior settings page displaying the active backend card, backend selectors, and generation controls.
 class ModelSettings extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
@@ -73,6 +74,7 @@ class ModelSettingsState extends State<ModelSettings> {
     return engine.dict.value("gguf_device_generic_cpu_mode");
   }
 
+  /// Renders the summary card for the currently active model (AICore, Local GGUF, or Remote API) with hardware badges.
   Widget _buildActiveModelCard(BuildContext context, AIEngine engine) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;

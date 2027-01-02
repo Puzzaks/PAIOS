@@ -1,6 +1,8 @@
 part of '../model_llama.dart';
 
+/// Active GGUF download progress card and queued downloads list for `LlamaModelSettingsPage`.
 extension _LlamaDownloadsSection on _LlamaModelSettingsPageState {
+  /// Renders an active GGUF or kernel download card with speed, ETA, progress bar, and cancel button.
   Widget _buildGgufDownloadCardSection(
     BuildContext context,
     AIEngine engine,
@@ -80,6 +82,7 @@ extension _LlamaDownloadsSection on _LlamaModelSettingsPageState {
     );
   }
 
+  /// Renders the list of queued GGUF/shard downloads with per-item cancel and clear-all actions.
   Widget _buildQueuedDownloadsSection(
     BuildContext context,
     AIEngine engine,

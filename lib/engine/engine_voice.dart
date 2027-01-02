@@ -1,5 +1,7 @@
 part of '../engine.dart';
 
+/// Returns `true` while `text` looks like a JSON/tool draft or unclosed
+/// `<thought>` block that should not be spoken aloud by incremental TTS.
 bool _looksLikeNonProsePrefixOrToolDraft(String text) {
   final trimmedLeft = text.trimLeft();
   if (trimmedLeft.isEmpty) return true;
@@ -23,7 +25,11 @@ bool _looksLikeNonProsePrefixOrToolDraft(String text) {
   return false;
 }
 
+/// Speech-to-text (STT) input, streaming sentence-level text-to-speech (TTS),
+/// and voice turn tagging for `AIEngine`.
 extension AIEngineVoice on AIEngine {
+  /// Probes platform speech availability, resetting active voice state if
+  /// speech services become unavailable.
   Future<void> refreshSpeechAvailability() async {
     final available = await _speechBridge.isSpeechAvailable();
     if (_disposed) return;
@@ -61,6 +67,8 @@ extension AIEngineVoice on AIEngine {
     );
   }
 
+  /// Processes STT/TTS bridge events, updating live transcript text, RMS
+  /// meters, auto-submission on final STT result, and TTS queue completion.
   void _handleSpeechEvent(SpeechBridgeEvent event) {
     if (_disposed) return;
     switch (event.type) {
@@ -170,6 +178,8 @@ extension AIEngineVoice on AIEngine {
     }
   }
 
+  /// Toggles microphone voice input, requesting mic permission and stopping
+  /// active TTS playback before starting STT.
   Future<void> _toggleVoiceInputImpl() async {
     if (_disposed) return;
     if (_isVoiceListening) {
@@ -216,6 +226,8 @@ extension AIEngineVoice on AIEngine {
     await _speechBridge.cancelListening();
   }
 
+  /// Speaks `rawText` sentence-by-sentence via `_speechBridge`, sanitizing
+  /// markdown and cancelling any prior TTS queue.
   Future<void> _speakMessageImpl(String rawText, {int? messageIndex}) async {
     if (_disposed) return;
     if (!_isSpeechAvailable) {
@@ -244,6 +256,8 @@ extension AIEngineVoice on AIEngine {
     await _ttsSpeakChain;
   }
 
+  /// Stops active TTS playback, invalidates queued utterances via
+  /// `_ttsGenerationId`, and mutes TTS for the remainder of a voice turn.
   Future<void> _stopSpeakingImpl() async {
     _ttsGenerationId++;
     if (_currentTurnSubmittedViaVoice) {
@@ -261,10 +275,13 @@ extension AIEngineVoice on AIEngine {
     await _speechBridge.stopSpeaking();
   }
 
+  /// Opens the platform Speech Services settings screen.
   Future<void> openSpeechServicesApp() async {
     await _speechBridge.openSpeechSettings();
   }
 
+  /// Serializes a single sentence onto `_ttsSpeakChain`, guarding against
+  /// stale utterances after `_stopSpeakingImpl` increments `_ttsGenerationId`.
   void _enqueueVoiceSentence(
     String rawSentence, {
     int? messageIndex,
@@ -308,6 +325,8 @@ extension AIEngineVoice on AIEngine {
   }
 
 
+  /// Feeds incremental streaming response text into `_streamingTtsChunker`
+  /// and queues completed prose sentences for low-latency voice playback.
   void _feedVoiceStreamIncremental(
     String currentText, {
     bool isThoughtStreaming = false,
@@ -338,6 +357,7 @@ extension AIEngineVoice on AIEngine {
     }
   }
 
+  /// Flushes any remaining unspoken tail text to TTS when a voice turn ends.
   void _flushVoiceStreamFinal(String finalText) {
     if (!_currentTurnSubmittedViaVoice ||
         !_isSpeechAvailable ||
@@ -362,6 +382,8 @@ extension AIEngineVoice on AIEngine {
     );
   }
 
+  /// Marks the most recent `count` chat context entries with `viaVoice: true`
+  /// and persists the updated history to Hive.
   Future<void> _tagRecentContextMessagesViaVoice({required int count}) async {
     if (!_currentTurnSubmittedViaVoice ||
         chatData.context.isEmpty ||

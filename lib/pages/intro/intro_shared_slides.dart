@@ -1,5 +1,6 @@
 part of '../intro.dart';
 
+/// Shared onboarding slide builders and metered-network helpers reused across Branch A and Branch B.
 extension _IntroSharedSlides on IntroPageState {
   String _dictTemplateOrFallback(
     AIEngine engine,
@@ -95,6 +96,7 @@ extension _IntroSharedSlides on IntroPageState {
     );
   }
 
+  /// Prompts the user for confirmation before downloading large weights over a metered or roaming network.
   Future<bool> _confirmMeteredDownloadIfNeeded(AIEngine engine) async {
     final net = await engine.getNetworkStatus();
     final bool isRoaming = net['isRoaming'] == true;

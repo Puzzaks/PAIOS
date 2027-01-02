@@ -1,5 +1,6 @@
 part of 'extensions.dart';
 
+/// Full-screen form for adding or editing a Remote MCP server, including curated directory browsing and OAuth 2.0 PKCE.
 class _AddMcpServerPage extends StatefulWidget {
   final McpServerConfig? existingServer;
 
@@ -164,6 +165,7 @@ class _AddMcpServerPageState extends State<_AddMcpServerPage> {
     super.dispose();
   }
 
+  /// Launches OAuth 2.0 authorization for the configured MCP endpoint and persists refreshed tokens when editing.
   Future<bool> _startOAuthFlow(AIEngine engine) async {
     final trimmedUrl = _urlController.text.trim();
     final validationError = McpOAuthFlowHelper.validateBeforeOAuth(

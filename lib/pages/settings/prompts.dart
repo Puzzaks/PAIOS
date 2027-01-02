@@ -7,6 +7,7 @@ import 'package:m3x_ui/m3x_ui.dart' show SliverPageScaffold;
 import '../../engine.dart';
 import '../support/elements.dart';
 
+/// Prompt manager listing built-in and custom user prompts, default persona selection, and SAF `.md` folder binding.
 class PromptsPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;

@@ -67,6 +67,7 @@ class GeminiLocalAiProvider implements M3xAiProvider {
     }
   }
 
+  /// Appends an `[AVAILABLE TOOLS]` schema block to `basePrompt` when tools are provided.
   String _buildPrompt(String basePrompt, {List<M3xTool>? tools}) {
     if (tools == null || tools.isEmpty || basePrompt.contains('[AVAILABLE TOOLS]')) {
       return basePrompt;

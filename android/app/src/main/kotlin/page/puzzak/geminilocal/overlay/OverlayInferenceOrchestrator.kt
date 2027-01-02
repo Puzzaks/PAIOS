@@ -70,6 +70,7 @@ class OverlayInferenceOrchestrator(
     private var cachedResolvedClient: PaiosModelHelper.ResolvedModelClient? = null
     private val modelClientLock = Any()
 
+    /** Returns a cached `AVAILABLE` AICore client matching current prefs, resolving and closing stale clients on change. */
     suspend fun getOverlayResolvedClient(): PaiosModelHelper.ResolvedModelClient {
         val stage = PaiosModelHelper.getModelReleaseStage(activity)
         val pref = PaiosModelHelper.getModelPreference(activity)
@@ -97,6 +98,7 @@ class OverlayInferenceOrchestrator(
         return fresh
     }
 
+    /** Closes and clears the cached AICore [GenerativeModel] client; safe to call from any thread. */
     fun closeCachedClient() {
         val oldModel = synchronized(modelClientLock) {
             val prev = cachedResolvedClient?.model
@@ -116,6 +118,7 @@ class OverlayInferenceOrchestrator(
         return PaiosModelHelper.getEnableThinking(activity, defaultValue = false)
     }
 
+    /** Runs a one-shot headless RPC inference, retrying without passive context if AICore triggers a policy check. */
     suspend fun generateOneShotWithPolicyFallback(
         resolved: PaiosModelHelper.ResolvedModelClient,
         promptText: String,
@@ -164,6 +167,7 @@ class OverlayInferenceOrchestrator(
         }
     }
 
+    /** Runs a short one-shot helper call (GGUF or AICore) with busy backoff, policy fallback, and cooperative yield checks. */
     suspend fun runOneShotModelCall(
         promptPrefixText: String,
         userText: String,
@@ -241,6 +245,7 @@ class OverlayInferenceOrchestrator(
         ""
     }
 
+    /** Resolves the display author name for assistant messages (active GGUF model name or Gemini Nano version). */
     fun resolveOverlayAuthorLabel(
         resolved: PaiosModelHelper.ResolvedModelClient? = null
     ): String {
@@ -258,6 +263,7 @@ class OverlayInferenceOrchestrator(
         }
     }
 
+    /** Advances the turn sequence, cancels active streaming/tool jobs and TTS, and resets the send button UI. */
     fun stopActiveGeneration() {
         state.overlayTurnSequence++
         state.activeStreamJob?.cancel()
@@ -285,6 +291,7 @@ class OverlayInferenceOrchestrator(
         return "$clean..."
     }
 
+    /** Assembles the structured interactive system prompt (persona, time/locale, guidelines, tools, visual memory, history). */
     private fun buildInteractiveSystemBlock(
         personaSystemPrompt: String,
         addTime: Boolean,
@@ -361,6 +368,7 @@ class OverlayInferenceOrchestrator(
         }
     }.trim()
 
+    /** Executes one AICore streaming attempt (thinking callback or token flow) with single-shot busy retry and live UI updates. */
     private suspend fun executeInteractiveStreamAttempt(
         resolved: PaiosModelHelper.ResolvedModelClient,
         request: GenerateContentRequest,
@@ -610,6 +618,7 @@ class OverlayInferenceOrchestrator(
         }
     }
 
+    /** Starts an interactive user turn on [Dispatchers.IO], handling GGUF/AICore routing, policy fallbacks, and auto-continuation. */
     fun startInteractiveStreaming(userPrompt: String, submittedViaVoice: Boolean = false) {
         if (speechController.isOverlaySpeaking) {
             speechController.stopOverlayTts()
@@ -1075,6 +1084,7 @@ class OverlayInferenceOrchestrator(
         }
     }
 
+    /** Finalizes a completed turn: dispatches tool calls, runs tool-free/empty fallbacks, or persists history and triggers TTS. */
     private suspend fun handleCompletedInteractiveTurn(
         streamedText: String,
         handledToolCall: Boolean,
@@ -1263,6 +1273,7 @@ class OverlayInferenceOrchestrator(
         forceOverrideOnError = false
     )
 
+    /** Retries once without tool schemas (and with bare-prompt policy fallback + auto-continuation) when a tool draft or stream fails. */
     private suspend fun runToolFreeFallbackAttempt(
         userPrompt: String,
         personaSystemPrompt: String,

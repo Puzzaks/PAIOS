@@ -9,6 +9,8 @@ import '../parts/translator.dart';
 import 'app_config.dart';
 import 'file_access_service.dart';
 
+/// Manages built-in and user-created system prompts across Hive, bundled assets, SAF `.md` folders,
+/// and opt-in GitHub sync (never allowing remote sync to overwrite `system_default`).
 class PromptRepository {
   final VoidCallback notifyEngine;
   final Future<void> Function(String, String, String)? logEvent;
@@ -26,6 +28,7 @@ class PromptRepository {
     this.config,
   });
 
+  /// Hydrates user and default prompts from Hive/assets, imports SAF `.md` files, and optionally starts background sync.
   Future<void> initFromHive(String url, {bool? autoSync}) async {
     _lastSyncUrl = url;
     final Box<dynamic>? box =
@@ -142,6 +145,7 @@ class PromptRepository {
     return _refreshPromptsInBackground(targetUrl, box, previousCachedIndex);
   }
 
+  /// Fetches remote prompt definitions and `.md` contents, caching them in Hive while protecting `system_default`.
   Future<bool> _refreshPromptsInBackground(
     String url,
     Box<dynamic>? box,
@@ -236,6 +240,7 @@ class PromptRepository {
 
   // ── Import: scan the SAF folder for unknown .md files ────────────────────
 
+  /// Scans the user-selected SAF directory for untracked `.md` files and imports them into `userPrompts`.
   Future<void> importFromDirectory() => _importFromDirectory();
 
   Future<void> _importFromDirectory() async {
@@ -380,6 +385,7 @@ class PromptRepository {
 
   // ── Mutations ─────────────────────────────────────────────────────────────
 
+  /// Saves or updates a user prompt in Hive and mirrors it to the configured SAF folder with collision-free naming.
   Future<void> addUserPrompt(
     String id,
     String name,
@@ -449,6 +455,7 @@ class PromptRepository {
     }
   }
 
+  /// Deletes a user prompt from Hive and SAF, resetting `defaultPromptId` to `'system_default'` if it was active.
   Future<void> deleteUserPrompt(String id) async {
     if (!userPrompts.containsKey(id)) return;
     final filename = userPrompts[id]["filename"] as String?;
@@ -501,6 +508,7 @@ class PromptRepository {
     }
   }
 
+  /// Creates an editable user copy of a built-in prompt identified by `defaultId`.
   Future<void> cloneDefaultPrompt(String defaultId) async {
     if (!defaultPrompts.containsKey(defaultId)) return;
     int ts = DateTime.now().millisecondsSinceEpoch;

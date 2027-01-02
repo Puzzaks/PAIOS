@@ -13,6 +13,10 @@ import '../support/elements.dart';
 
 typedef ChatSettings = ChatSettingsPage;
 
+/// Per-chat configuration view (rename, regenerate title, prompt override, export, pin, archive, delete).
+///
+/// Supports both modal bottom-sheet and split-pane (`embedded`) modes, and allows editing inactive
+/// chats even while another chat is actively generating.
 class ChatSettingsPage extends StatefulWidget {
   final String? chatId;
   final bool embedded;
@@ -50,6 +54,7 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
     return engine.isLoading || engine.isGenerating || engine.isContinuing;
   }
 
+  /// Returns the decoded message history for `chatId` (live `engine.context` if active, or Hive-persisted JSON).
   List<dynamic> _historyForChat(AIEngine engine, String chatId) {
     if (chatId == engine.currentChat) {
       return engine.context;
@@ -68,6 +73,7 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
     return const <dynamic>[];
   }
 
+  /// Formats `chatId`'s non-system messages into a plain-text transcript for clipboard/share export.
   String _formatConversationForChat(AIEngine engine, String chatId) {
     if (chatId == engine.currentChat) {
       return engine.formatConversationForExport().trim();

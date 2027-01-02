@@ -154,6 +154,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     super.dispose();
   }
 
+  /// Resolves relative repository image paths to raw GitHub URLs and renders tappable markdown images.
   Widget _buildMarkdownImage(Uri uri, String? alt, GitHubService github) {
     final uriStr = uri.toString();
     final String fullUrl;
@@ -214,6 +215,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     );
   }
 
+  /// Routes markdown links across root docs, nested repo files, or external browser URLs.
   void _handleMarkdownLinkTap(
     BuildContext context,
     GitHubService github,
@@ -255,6 +257,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     _safeLaunchUrl(href);
   }
 
+  /// Prompts for a GitHub Personal Access Token to raise the API rate limit.
   void _showTokenLoginDialog(BuildContext context, GitHubService github) {
     final engine = Provider.of<AIEngine>(context, listen: false);
     showDialog(
@@ -329,6 +332,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     );
   }
 
+  /// Renders the Docs tab with root document pills and a breadcrumb stack for nested repo markdown files.
   Widget _buildDocsViewerTab(BuildContext context, GitHubService github) {
     final scheme = Theme.of(context).colorScheme;
 
@@ -455,6 +459,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     );
   }
 
+  /// Renders the searchable, status-filtered GitHub Issues list tab.
   Widget _buildIssuesTab(
     BuildContext context,
     GitHubService github,
@@ -684,6 +689,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     );
   }
 
+  /// Renders the Releases tab with version tags, markdown changelogs, and downloadable asset chips.
   Widget _buildReleasesTab(
     BuildContext context,
     GitHubService github,
@@ -807,6 +813,7 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
     );
   }
 
+  /// Renders the Security & Transparency tab linking to advisories, license, issues, and releases.
   Widget _buildSecurityTab(BuildContext context, GitHubService github) {
     final scheme = Theme.of(context).colorScheme;
     final engine = Provider.of<AIEngine>(context, listen: false);

@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
+/// Inference hyperparameters forwarded to the Android AICore native bridge.
 class GenerationConfig {
   final int? maxTokens;
   final double? temperature;
@@ -24,8 +25,10 @@ class GenerationConfig {
   }
 }
 
+/// Lifecycle stages emitted on the native AICore event stream.
 enum AiEventStatus {loading, streaming, done, error}
 
+/// Normalized event payload decoded from the `flutter_local_ai_events` channel.
 class AiEvent {
   final AiEventStatus status;
   final AiResponse? response;
@@ -41,6 +44,7 @@ class AiEvent {
     this.thought,
   });
 
+  /// Parses a raw platform event map, normalizing sentinel `'null'`/`'UNKNOWN'` fields.
   factory AiEvent.fromMap(Map<dynamic, dynamic> map) {
     final statusString = map['status'] as String;
     final dynamic rawResponse = map['response'];
@@ -92,6 +96,7 @@ class AiEvent {
   }
 }
 
+/// Decoded text and telemetry payload for a single AICore streaming or final event.
 class AiResponse {
   final String text;
   final int? tokenCount;
@@ -143,6 +148,9 @@ class AiResponse {
 }
 
 
+/// Platform-channel bridge to Android AICore / Gemini Nano inference and system actions.
+///
+/// Safely degrades to unavailable stubs on non-Android platforms (except `FLUTTER_TEST`).
 class GeminiNano {
   static const MethodChannel _methodChannel = MethodChannel('flutter_local_ai');      /// Send instructions for Kotlin part
   static const EventChannel _eventChannel = EventChannel('flutter_local_ai_events');  /// Receive updates
@@ -166,6 +174,7 @@ class GeminiNano {
         'version': 'Unsupported platform',
       };
 
+  /// Normalizes a raw native model-info map into string-keyed entries with a string `version`.
   Map<String, dynamic> _normalizeModelInfoMap(Map<dynamic, dynamic>? raw) {
     if (raw == null) {
       return {
@@ -186,6 +195,7 @@ class GeminiNano {
     return map;
   }
 
+  /// Queries Android AICore for current model availability and version metadata.
   Future<Map<String, dynamic>> getModelInfo({
     String releaseStage = 'stable',
     String preference = 'full',
@@ -211,6 +221,7 @@ class GeminiNano {
     }
   }
 
+  /// Initializes AICore with optional system `instructions` and returns normalized model info.
   Future<Map<String, dynamic>> initAiCore({
     String? instructions,
     String releaseStage = 'stable',
@@ -244,6 +255,7 @@ class GeminiNano {
     }
   }
 
+  /// Switches the active AICore release stage and model preference, returning updated status.
   Future<Map<String, dynamic>> switchModelConfig({
     required String releaseStage,
     required String preference,
@@ -275,6 +287,7 @@ class GeminiNano {
     }
   }
 
+  /// Triggers an on-device AICore model download for the given stage and preference.
   Future<Map<String, dynamic>> downloadModel({
     required String releaseStage,
     required String preference,
@@ -306,6 +319,7 @@ class GeminiNano {
     }
   }
 
+  /// Legacy initializer returning a `'Status=Detail=Code'` string for backwards compatibility.
   Future<String?> init({
     String? instructions,
     String releaseStage = 'stable',
@@ -342,6 +356,7 @@ class GeminiNano {
     }
   }
 
+  /// Opens the native Android image picker and returns the selected image payload, if any.
   Future<Map<String, dynamic>?> pickImage() async {
     if (!_isAndroidPlatform) return null;
     try {
@@ -356,6 +371,7 @@ class GeminiNano {
     }
   }
 
+  /// Subscribes to the native event channel for a single text or multimodal inference request.
   Stream<AiEvent> _getAiEvents({
     required String prompt,
     GenerationConfig? config,
@@ -394,6 +410,7 @@ class GeminiNano {
     });
   }
 
+  /// Runs streaming inference and resolves with the final accumulated text or `'Error'` on failure/timeout.
   Future<String> generateText({
     required String prompt,
     GenerationConfig? config,
@@ -461,6 +478,7 @@ class GeminiNano {
     }
   }
 
+  /// Streams incremental `AiResponse` chunks during active on-device generation.
   Stream<AiResponse> generateTextStream({
     required String prompt,
     GenerationConfig? config,
@@ -482,6 +500,7 @@ class GeminiNano {
     ).where((event) => event.status == AiEventStatus.streaming).map((event) => event.response!);
   }
 
+  /// Streams raw `AiEvent` lifecycle updates (`loading`, `streaming`, `done`, `error`).
   Stream<AiEvent> generateTextEvents({
     required String prompt,
     GenerationConfig? config,
@@ -536,6 +555,7 @@ class GeminiNano {
     }
   }
 
+  /// Opens the Google Play Store listing for Android AICore.
   Future<void> openAICorePlayStore() async {
     if (!_isAndroidPlatform) return;
     try {
@@ -547,6 +567,7 @@ class GeminiNano {
     }
   }
 
+  /// Opens the AICore beta opt-in page on Android.
   Future<void> openAICoreBetaProgram() async {
     if (!_isAndroidPlatform) return;
     try {
@@ -558,6 +579,7 @@ class GeminiNano {
     }
   }
 
+  /// Opens Android's hidden AICore developer settings screen.
   Future<void> openAICoreDevSettings() async {
     if (!_isAndroidPlatform) return;
     try {
@@ -569,6 +591,7 @@ class GeminiNano {
     }
   }
 
+  /// Retrieves any pending assistant-overlay chat handoff that launched the app.
   Future<Map<String, dynamic>?> getInitialAssistantChat() async {
     if (!_isAndroidPlatform) return null;
     try {
@@ -580,6 +603,7 @@ class GeminiNano {
     return null;
   }
 
+  /// Registers a callback for live assistant-overlay chat handoffs while the app is running.
   void setAssistantChatHandler(void Function(Map<String, dynamic> payload) handler) {
     if (!_isAndroidPlatform) return;
     _methodChannel.setMethodCallHandler((call) async {
@@ -589,6 +613,7 @@ class GeminiNano {
     });
   }
 
+  /// Returns whether PAIOS is currently set as the device's default digital assistant.
   Future<bool> isDefaultAssistant() async {
     if (!_isAndroidPlatform) return false;
     try {
@@ -599,6 +624,7 @@ class GeminiNano {
     }
   }
 
+  /// Opens Android's default digital assistant settings screen.
   Future<void> openAssistantSettings() async {
     if (!_isAndroidPlatform) return;
     try {
@@ -606,6 +632,7 @@ class GeminiNano {
     } catch (_) {}
   }
 
+  /// Releases native AICore session resources on the Android side.
   Future<void> dispose() async {
     if (!_isAndroidPlatform) return;
     try {

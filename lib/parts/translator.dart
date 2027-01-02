@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:flutter/services.dart';
 
+/// Localization manager with bundled JSON baselines, Hive SWR caching, optional GitHub sync,
+/// and CP1251/Windows-1252 mojibake detection and repair.
 class Dictionary {
   static const List<Map<String, String>> _supportedLangs =
       <Map<String, String>>[
@@ -95,6 +97,7 @@ class Dictionary {
     'â„¢': '™',
   };
 
+  /// Re-decodes a string as single-byte encodings (`reverseTable`) into UTF-8 if it shrinks rune count.
   static String? _tryDecodeSingleByteRunAsUtf8(
     String input,
     Map<int, int> reverseTable,
@@ -222,6 +225,8 @@ class Dictionary {
     return 'en';
   }
 
+  /// Resolves the active `locale` from Hive `"language"`, normalizing Chinese script variants
+  /// or falling back to `setSystemLanguage`.
   Future<void> decideLanguage() async {
     if (!Hive.isBoxOpen('paios_storage')) {
       await setSystemLanguage();
@@ -256,6 +261,7 @@ class Dictionary {
     }
   }
 
+  /// Clears the saved language override and adopts the platform locale, loading it if needed.
   Future<void> setSystemLanguage([String? overridePlatformLocale]) async {
     final Box<dynamic>? box =
         Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
@@ -282,6 +288,7 @@ class Dictionary {
     }
   }
 
+  /// Persists `variant` as the explicit user locale and loads its dictionary if not yet in memory.
   Future<void> saveLanguage(String variant) async {
     final Box<dynamic>? box =
         Hive.isBoxOpen('paios_storage') ? Hive.box('paios_storage') : null;
@@ -297,6 +304,7 @@ class Dictionary {
     }
   }
 
+  /// Loads bundled asset strings for `langId` and overlays sanitized Hive cache entries on top.
   Future<void> _loadLanguageFromAssetAndCache(
     String langId,
     Box<dynamic>? box,
@@ -508,6 +516,7 @@ class Dictionary {
     );
   }
 
+  /// Fetches remote `languages.json` and per-locale JSON files, sanitizing mojibake and caching in Hive.
   Future<bool> _refreshFromRemoteInBackground({
     required Box<dynamic>? box,
     Future<void> Function(String, String, String)? log,
@@ -643,6 +652,9 @@ class Dictionary {
     return null;
   }
 
+  /// Looks up localized text for `entry`, falling back through `zh` (for `zh-Hans`) and `en`.
+  ///
+  /// In debug builds, prefixes missing keys with `!!!` and English fallbacks with `!...!`.
   String value(String entry) {
     if (!dictionary.containsKey(locale)) {
       return "Loading...";

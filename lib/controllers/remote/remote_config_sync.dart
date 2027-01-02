@@ -1,10 +1,14 @@
 part of '../remote_paios_controller.dart';
 
+/// Remote backend state projection, phone theme/locale mirroring, and host
+/// config/model synchronization for `RemotePaiosController`.
 extension _RemoteConfigSync on RemotePaiosController {
   // ---------------------------------------------------------------------------
   // Backend State Projection
   // ---------------------------------------------------------------------------
 
+  /// Projects cached host config and reachability flags into a unified
+  /// `PaiosBackendState` snapshot for shared chat UI widgets.
   PaiosBackendState _buildBackendState() {
     final id = PaiosBackendId.fromConfigString(_inferenceBackend);
     final bool hostReachable = !_isRemoteDisconnected;
@@ -72,6 +76,7 @@ extension _RemoteConfigSync on RemotePaiosController {
   // Theme & Locale Sync
   // ---------------------------------------------------------------------------
 
+  /// Parses `#RRGGBB`, `#AARRGGBB`, or `0x...` hex strings into a `Color`.
   Color? _parseHexColor(dynamic value) {
     if (value == null) return null;
     var raw = value.toString().trim();
@@ -90,6 +95,8 @@ extension _RemoteConfigSync on RemotePaiosController {
     return Color(parsed);
   }
 
+  /// Builds a Material 3 `ColorScheme` seeded from the host's primary color and
+  /// overlaid with any explicit host theme hex tokens.
   ColorScheme _buildSchemeFromPhoneTheme(
     Map<String, dynamic> themeMap,
     Brightness brightness,
@@ -135,6 +142,8 @@ extension _RemoteConfigSync on RemotePaiosController {
     );
   }
 
+  /// Applies the host's theme snapshot, updating light/dark schemes and
+  /// syncing brightness until the user manually toggles theme mode.
   void _applyPhoneTheme(Map<String, dynamic> themeMap) {
     final signature = jsonEncode(themeMap);
     if (signature == _lastThemeSignature && _hasSyncedInitialBrightness) {
@@ -172,6 +181,7 @@ extension _RemoteConfigSync on RemotePaiosController {
     _safeNotify();
   }
 
+  /// Resolves and persists the host's reported locale into `_dict`.
   Future<void> _applyPhoneLocale(String rawLocale) async {
     final trimmed = rawLocale.trim();
     if (trimmed.isEmpty) return;
@@ -201,6 +211,8 @@ extension _RemoteConfigSync on RemotePaiosController {
   // Remote Config & Model Control
   // ---------------------------------------------------------------------------
 
+  /// Fetches `GET /paios/v1/config` and reconciles theme, locale, backend
+  /// capabilities, model metadata, and enabled MCP `@mention` targets.
   Future<void> _fetchConfig() async {
     try {
       final resp = await http

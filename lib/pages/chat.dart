@@ -14,6 +14,9 @@ import 'package:geminilocal/pages/widgets/voice_status_pill.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xAdaptiveContentFrame;
 import 'support/elements.dart';
 
+/// Main conversation surface supporting standalone, split-pane (`embedded`), and Android Bubble modes.
+///
+/// Manages streaming message rendering, multimodal image attachments, voice I/O, and desktop shortcuts.
 class ChatPage extends StatefulWidget {
   final bool embedded;
   final bool isBubble;
@@ -44,6 +47,7 @@ class ChatPageState extends State<ChatPage> {
   double _lastBottomInset = 0.0;
   bool _keepBottomOnKeyboardOpen = true;
 
+  /// Keeps the chat scrolled to the bottom when the soft keyboard opens if the user was already near the end.
   void _syncScrollWithKeyboard(
     PaiosChatController engine,
     double bottomInset,
@@ -165,6 +169,7 @@ class ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
+  /// Handles composer key bindings: Escape (stop/unfocus), Windows Ctrl+V image paste, and Enter/Ctrl+Enter submit.
   KeyEventResult _handlePromptKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
@@ -265,6 +270,7 @@ class ChatPageState extends State<ChatPage> {
     }
   }
 
+  /// Builds the live status/telemetry helper line under the prompt composer (routing, prefill, or tok/s stats).
   String _buildComposerHelperText(PaiosChatController engine) {
     if ((engine.isLoading || engine.isGenerating) &&
         (engine.status.startsWith('Routing ') ||
@@ -313,6 +319,7 @@ class ChatPageState extends State<ChatPage> {
         );
   }
 
+  /// Builds the app bar leading button (hidden in bubble mode, sidebar toggle when embedded, back button otherwise).
   Widget? _buildAppBarLeading(
     BuildContext context,
     PaiosChatController engine,

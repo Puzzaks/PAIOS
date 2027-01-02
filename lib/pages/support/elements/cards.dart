@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+/// Legacy Material 3 grouped-card container preserving backwards-compatible `Cards(context: ...)` API.
 class Cards {
   double cardMarginV = 2;
   double cardMarginH = 15;
@@ -23,6 +24,7 @@ class Cards {
     return Theme.of(context).colorScheme.surfaceContainer;
   }
 
+  /// Wraps `cards` into a visually joined vertical stack with large outer corners and tight inner radii.
   Widget cardGroup(List<Widget> cards) {
     switch (cards.length) {
       case 0:
@@ -166,6 +168,7 @@ class Cards {
   }
 }
 
+/// Legacy section header builder for settings and list categories.
 class Category {
   static Widget settings({
     required String title,

@@ -26,6 +26,10 @@ import java.util.Locale
 import org.json.JSONObject
 import page.puzzak.geminilocal.*
 
+/**
+ * View holder and mutable expand/collapse state for an AI response bubble (collapsible thought
+ * disclosure, Markdown answer body, and per-bubble read-aloud button). Must be mutated on the main thread.
+ */
 data class AiBubbleViews(
     val bubbleId: Long,
     val cardContainer: LinearLayout,
@@ -205,6 +209,7 @@ class OverlayBubbleRenderer(
         onScrollToBottom()
     }
 
+    /** Appends an AI response bubble with collapsible thinking disclosure and read-aloud controls. */
     fun addAiThinkingBubble(initialStatus: String): AiBubbleViews {
         val bubbleId = nextBubbleId++
         val thinkingLabel = translations.trWithFallback("thinking_in_progress", "Thinking…")
@@ -425,6 +430,7 @@ class OverlayBubbleRenderer(
         return bubble
     }
 
+    /** Resets a bubble previously styled as a tool-call chip back to standard AI response styling. */
     fun restoreAiBubbleStyle(bubbleViews: AiBubbleViews) {
         val palette = state.palette
         bubbleViews.hideThought()
@@ -556,6 +562,7 @@ class OverlayBubbleRenderer(
         return builder
     }
 
+    /** Restyles an AI bubble's answer view into a compact tool-execution status chip, hiding sibling views. */
     fun applyToolChipStyle(view: TextView, description: String) {
         val palette = state.palette
         val parentCard = view.parent as? LinearLayout
@@ -602,6 +609,7 @@ class OverlayBubbleRenderer(
             lower.startsWith("searches official ")
     }
 
+    /** Maps raw snake_case/camelCase tool identifiers into concise localized present-participle chip labels. */
     fun humanizeToolName(toolName: String, appName: String = ""): String {
         val trimmed = toolName.trim()
         if (trimmed.isEmpty()) return translations.tr("tool_selecting")
@@ -683,6 +691,7 @@ class OverlayBubbleRenderer(
         }
     }
 
+    /** Derives a short status-chip label from a parsed tool call or partially streamed tool JSON text. */
     fun formatToolChipLabel(toolCall: JSONObject?, streamedText: String): String {
         val rawDesc = toolCall?.optString("description")?.trim().orEmpty()
             .ifEmpty { extractPartialToolField(streamedText, "description") }

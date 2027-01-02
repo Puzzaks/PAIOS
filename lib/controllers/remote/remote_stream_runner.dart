@@ -1,5 +1,7 @@
 part of '../remote_paios_controller.dart';
 
+/// Remote `/v1/chat/completions` streaming runner, SSE delta/tool-event
+/// reducer, and host cancellation for `RemotePaiosController`.
 extension _RemoteStreamRunner on RemotePaiosController {
   // ---------------------------------------------------------------------------
   // Sending & Streaming (/v1/chat/completions)
@@ -21,6 +23,8 @@ extension _RemoteStreamRunner on RemotePaiosController {
     }
   }
 
+  /// Parses a single OpenAI/PAIOS SSE JSON payload, updating live text,
+  /// thoughts, inline tool-call/result pills, resolved chat ID, and trace stats.
   void _applySsePayload(
     String jsonStr, {
     required Stopwatch stopwatch,
@@ -237,6 +241,9 @@ extension _RemoteStreamRunner on RemotePaiosController {
     }
   }
 
+  /// Sends the current prompt (and optional base64 image) to
+  /// `POST /v1/chat/completions` with `stream: true`, streaming deltas into
+  /// `_context` and reloading canonical host chat history on completion.
   Future<void> _generateStreamImpl() async {
     final text = _prompt.text.trim();
     if ((text.isEmpty && _pendingImageBytes == null) || _isGenerating) return;
@@ -539,6 +546,8 @@ extension _RemoteStreamRunner on RemotePaiosController {
     }
   }
 
+  /// Aborts the local HTTP stream and posts `action: 'cancel'` to
+  /// `/paios/v1/control` so the host halts active generation.
   Future<void> _cancelGenerationImpl() async {
     _activeStreamGen++;
     final resp = _activeStreamResponse;
@@ -573,6 +582,7 @@ extension _RemoteStreamRunner on RemotePaiosController {
   }
 }
 
+/// Exception carrying a user-facing error message from the remote PAIOS API.
 class _RemoteApiException implements Exception {
   final String message;
   const _RemoteApiException(this.message);

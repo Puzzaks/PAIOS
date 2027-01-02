@@ -3,6 +3,8 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
+/// Opens a hidden `<input type="file" accept="image/*">` dialog in the browser
+/// and resolves with the selected image bytes and filename, or `null` if cancelled.
 Future<({Uint8List bytes, String name})?> pickWebImage() {
   final document = globalContext.getProperty<JSObject?>('document'.toJS);
   if (document == null) {

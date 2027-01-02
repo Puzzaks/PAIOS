@@ -39,6 +39,7 @@ String _normalizeSearxngInstanceUrl(String raw) {
   return normalized;
 }
 
+/// Validates and normalizes an MCP server URL, defaulting bare hosts to `https://`.
 String _normalizeMcpServerUrl(String rawUrl) {
   var trimmed = rawUrl.trim();
   if (trimmed.isEmpty) {
@@ -54,6 +55,8 @@ String _normalizeMcpServerUrl(String rawUrl) {
   return uri.toString();
 }
 
+/// Combines the model's tool `argRequest` with the original `userPrompt` so
+/// MCP sub-agents retain full user intent without duplicating overlapping text.
 String _buildEffectiveMcpRequest({
   required String argRequest,
   required String userPrompt,
@@ -121,6 +124,8 @@ String? _trimOrNull(String? value) {
 final Expando<Map<String, List<M3xTool>>> _untrustedMeshToolsByEngine =
     Expando<Map<String, List<M3xTool>>>('_untrustedMeshToolsByEngine');
 
+/// Agentic Mesh trust/extension controls, internal tool registration, and
+/// remote MCP server discovery/orchestration for `AIEngine`.
 extension AIEngineToolsMcp on AIEngine {
   Map<String, List<M3xTool>> get _untrustedMeshToolsStore {
     var map = _untrustedMeshToolsByEngine[this];
@@ -373,6 +378,8 @@ extension AIEngineToolsMcp on AIEngine {
     return isExtensionEnabled(mod.id);
   }
 
+  /// Persists the enabled state for an internal module or trusted mesh package
+  /// and resyncs registered tools; blocks enabling untrusted external packages.
   Future<void> setExtensionEnabled(String appPackage, bool enabled) async {
     final internalMod = InternalToolsService.moduleById(appPackage);
     final canon = internalMod != null
@@ -439,6 +446,8 @@ extension AIEngineToolsMcp on AIEngine {
     _notify();
   }
 
+  /// Bi-directionally reconciles internal module toggles and SearXNG URL
+  /// between Hive `'paios_storage'` and `SharedPreferences`.
   Future<void> _syncInternalModulePreferences() async {
     try {
       if (!Hive.isBoxOpen('paios_storage')) return;
@@ -479,6 +488,7 @@ extension AIEngineToolsMcp on AIEngine {
     return box.get('mesh_allow_all_new', defaultValue: false) == true;
   }
 
+  /// Persists whether newly trusted third-party mesh extensions default to enabled.
   Future<void> setAllowAllNewExtensions(bool value) async {
     final box = Hive.box('paios_storage');
     await box.put('mesh_allow_all_new', value);
@@ -489,6 +499,8 @@ extension AIEngineToolsMcp on AIEngine {
     _notify();
   }
 
+  /// Checks whether `pkg` is installed on Android via mesh package queries,
+  /// sibling app lists, or discovered tool metadata.
   Future<bool> isPackageInstalled(String pkg) async {
     if (!_isAndroidPlatform || isDemoMode) return false;
     final canon = AIEngine.canonicalExtensionId(pkg);
@@ -508,6 +520,8 @@ extension AIEngineToolsMcp on AIEngine {
     }
   }
 
+  /// Registers PAIOS's own mesh-exposed tools (`query_local_ai`,
+  /// `get_ai_status`) and starts the local mesh listener.
   Future<void> _registerLocalTools() async {
     meshClient.registerLocalTool(
       M3xTool(
@@ -592,6 +606,8 @@ extension AIEngineToolsMcp on AIEngine {
     await _syncLocalToolRegistrations(startListener: true);
   }
 
+  /// Registers enabled internal tool modules (docs, battery, online search/wiki)
+  /// and unregisters disabled ones, then syncs MCP orchestrator tools.
   void _syncInternalToolRegistrations() {
     for (final mod in InternalToolsService.modules) {
       if (!isExtensionEnabled(mod.id)) {
@@ -681,6 +697,8 @@ extension AIEngineToolsMcp on AIEngine {
   }
 
 
+  /// Derives a unique, lowercase snake-case identifier (`<= 32` chars) for a
+  /// new MCP server from its display `name` or URL host.
   String _deriveUniqueMcpServerId({String? name, required String url}) {
     String base = (name ?? '').trim().toLowerCase();
     if (base.isEmpty) {
@@ -716,6 +734,7 @@ extension AIEngineToolsMcp on AIEngine {
           isBackendReady &&
           (!backendState.capabilities.requiresAndroid || _isAndroidPlatform));
 
+  /// Loads persisted MCP server configs from Hive and registers their tools.
   Future<void> _loadMcpServersFromHive() async {
     try {
       if (!Hive.isBoxOpen('paios_storage')) return;
@@ -759,6 +778,8 @@ extension AIEngineToolsMcp on AIEngine {
     }
   }
 
+  /// Rebuilds all `paios_mcp` orchestrator tool registrations in `toolRegistry`
+  /// for currently enabled MCP servers with at least one enabled tool.
   void _syncMcpToolRegistrations() {
     final existingMcpToolNames = toolRegistry.tools
         .where((t) => t.app == 'paios_mcp')
@@ -810,6 +831,8 @@ extension AIEngineToolsMcp on AIEngine {
     }
   }
 
+  /// Resolves an MCP server config matching `(app, toolName)` by orchestrator
+  /// name, server ID/name, inner tool name, or `requestHint`.
   McpServerConfig? _findMcpServerForToolCall(
     String app,
     String toolName, {
@@ -853,6 +876,8 @@ extension AIEngineToolsMcp on AIEngine {
     return null;
   }
 
+  /// Scans the last 6 chat entries for the most recently invoked enabled MCP
+  /// server to support follow-up tool calls without an explicit server name.
   McpServerConfig? _lastUsedMcpServerInRecentChat() {
     if (chatData.context.isEmpty || _mcpServers.isEmpty) return null;
     final int minIdx =
@@ -878,6 +903,8 @@ extension AIEngineToolsMcp on AIEngine {
     return null;
   }
 
+  /// Runs the two-stage MCP sub-agent pipeline for `server` and returns a
+  /// structured result map (or `{'error': ...}`) for final synthesis.
   Future<Map<String, dynamic>> _executeMcpOrchestratorTool(
     McpServerConfig server,
     Map<String, dynamic> arguments, {
@@ -1213,6 +1240,7 @@ extension AIEngineToolsMcp on AIEngine {
     }
   }
 
+  /// Enables or disables the MCP server identified by `serverId` and resyncs tools.
   Future<void> toggleMcpServer(String serverId, bool enabled) async {
     final idx = _mcpServers.indexWhere((s) => s.id == serverId);
     if (idx == -1) return;
@@ -1224,6 +1252,7 @@ extension AIEngineToolsMcp on AIEngine {
     _notify();
   }
 
+  /// Enables or disables an individual tool on `serverId` and resyncs tools.
   Future<void> toggleMcpServerTool(
     String serverId,
     String toolName,
@@ -1243,6 +1272,7 @@ extension AIEngineToolsMcp on AIEngine {
     _notify();
   }
 
+  /// Updates the custom orchestrator description for `serverId` and resyncs tools.
   Future<void> updateMcpServerDescription(
     String serverId,
     String description,
@@ -1257,6 +1287,7 @@ extension AIEngineToolsMcp on AIEngine {
     _notify();
   }
 
+  /// Regenerates `serverId`'s capability summary via `McpSubagentPipeline`.
   Future<McpServerConfig> regenerateMcpServerDescription(
     String serverId,
   ) async {
@@ -1283,6 +1314,7 @@ extension AIEngineToolsMcp on AIEngine {
     return updated;
   }
 
+  /// Removes `serverId`, unregisters its orchestrator tool, and persists state.
   Future<void> removeMcpServer(String serverId) async {
     final idx = _mcpServers.indexWhere((s) => s.id == serverId);
     if (idx == -1) return;
@@ -1310,6 +1342,8 @@ extension AIEngineToolsMcp on AIEngine {
     } catch (_) {}
   }
 
+  /// Discovers installed sibling mesh tools once per session (or when
+  /// `forceRefresh` is `true`) and ingests them through trust verification.
   Future<void> ensureMeshToolsDiscovered({bool forceRefresh = false}) {
     if (!_isAndroidPlatform || isDemoMode) {
       _meshDiscoveryCompleted = true;

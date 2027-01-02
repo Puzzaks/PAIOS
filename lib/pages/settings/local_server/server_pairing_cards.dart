@@ -15,6 +15,7 @@ String _formatLastSeen(DateTime dt) {
   return '${diff.inDays}d ago';
 }
 
+/// Displays incoming 6-digit browser/device pairing requests with Approve and Deny actions.
 class _PendingPairingRequestsCard extends StatelessWidget {
   final AIEngine engine;
   final List<PendingPairingRequest> requests;
@@ -208,6 +209,7 @@ class _PendingPairingRequestsCard extends StatelessWidget {
   }
 }
 
+/// Lists approved Web UI paired sessions with per-session and bulk revocation controls.
 class _PairedSessionsCard extends StatelessWidget {
   final AIEngine engine;
   final List<PairedWebSession> sessions;

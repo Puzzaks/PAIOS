@@ -11,6 +11,7 @@ import '../../services/chat_bubble_service.dart';
 import '../../services/llama_local_service.dart';
 import '../support/elements.dart';
 
+/// Capability readiness tier rendered as a colored pill in `FeatureMatrixPage`.
 enum _CapabilityLevel {
   ready,
   available,
@@ -18,6 +19,7 @@ enum _CapabilityLevel {
   notSupported,
 }
 
+/// Open-source attribution entry displayed in the Credits section of `FeatureMatrixPage`.
 class _CreditItem {
   final String title;
   final String subtitle;
@@ -32,6 +34,7 @@ class _CreditItem {
   });
 }
 
+/// Displays live device hardware/runtime capabilities (AICore, GGUF, NPU, Vulkan, Bubbles) and open-source credits.
 class FeatureMatrixPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
@@ -111,6 +114,7 @@ class _FeatureMatrixPageState extends State<FeatureMatrixPage> {
     });
   }
 
+  /// Refreshes live llama.cpp hardware metrics and Android default-assistant status.
   Future<void> _refreshLiveCapabilities() async {
     if (_refreshingHardware) return;
     setState(() => _refreshingHardware = true);

@@ -6,8 +6,9 @@ import page.puzzak.geminilocal.PaiosModelHelper
 typealias ContinuationPrompt = PaiosModelHelper.ContinuationPrompt
 
 /**
- * Continuation prompt assembly, overlap trimming, cutoff heuristics,
- * trailing incomplete sentence trimming, and stutter guards.
+ * Stateless continuation prompt assembly, suffix-prefix overlap stitching, truncation/cutoff
+ * heuristics, trailing incomplete sentence trimming, and repetition/stutter guards for multi-round
+ * Gemini Nano output. Safe to invoke from any thread.
  */
 object PaiosContinuationStitcher {
     const val MAX_OVERLAY_CONTINUATIONS = 6
@@ -115,6 +116,7 @@ object PaiosContinuationStitcher {
         "hundred", "united"
     )
 
+    /** Normalizes a raw finish-reason token, returning null for blank, `"NULL"`, `"UNKNOWN"`, or unspecified values. */
     fun normalizeFinishReason(raw: Any?): String? {
         val trimmed = raw?.toString()?.trim() ?: return null
         if (trimmed.isEmpty()) return null
@@ -144,6 +146,7 @@ object PaiosContinuationStitcher {
             (word.length >= 7 && (word.endsWith("able") || word.endsWith("ible")))
     }
 
+    /** Returns true if [text] appears cut off mid-clause, mid-contraction, or on a dangling modifier/preposition. */
     fun isTruncationHeuristic(text: String, finishReasonRaw: Any? = null): Boolean {
         val trimmed = text.trimEnd()
         if (trimmed.isEmpty()) return false
@@ -242,6 +245,7 @@ object PaiosContinuationStitcher {
         return false
     }
 
+    /** Returns the cut index before a trailing prose clause or list item repeated verbatim earlier in [text], or `-1`. */
     private fun findTrailingEarlierSentenceRepeatCutIndex(text: String): Int {
         val trimmed = text.trimEnd()
         if (trimmed.length < MIN_LIST_ITEM_REPEAT_CHARS * 2) return -1
@@ -330,6 +334,7 @@ object PaiosContinuationStitcher {
         return -1
     }
 
+    /** Strips a leading continuation prefix when it verbatim-repeats an earlier clause or list item in [base]. */
     private fun stripEarlierRepeatedPrefix(base: String, next: String): String {
         val trimmedNext = next.trimStart()
         if (LIST_ITEM_LINE_PREFIX_REGEX.containsMatchIn(trimmedNext)) {
@@ -402,6 +407,7 @@ object PaiosContinuationStitcher {
         }
     }
 
+    /** Trims a repeated trailing clause or unmistakable mid-clause cutoff back to the last complete sentence. */
     fun trimTrailingIncompleteSentence(text: String): String {
         val trimmed = text.trimEnd()
         if (trimmed.isBlank()) return text
@@ -436,6 +442,7 @@ object PaiosContinuationStitcher {
         return text
     }
 
+    /** Detects 3x consecutive clause loops or trailing verbatim repeats indicating continuation stutter. */
     fun hasContinuationStutter(text: String): Boolean {
         if (findTrailingEarlierSentenceRepeatCutIndex(text) > 0) {
             return true
@@ -482,6 +489,7 @@ object PaiosContinuationStitcher {
         return false
     }
 
+    /** Decides whether another continuation round should run based on finish reason, length/round caps, and stutter guards. */
     fun shouldContinuePartialResponse(
         finishReason: String?,
         partialText: String,
@@ -538,6 +546,7 @@ object PaiosContinuationStitcher {
         return false
     }
 
+    /** Slices the trailing [maxChars] of [text], advancing to a whitespace boundary to avoid mid-word splits. */
     fun boundTailAtBoundary(text: String, maxChars: Int = MAX_CONTINUATION_TAIL_CHARS): String {
         if (maxChars <= 0) return ""
         if (text.length <= maxChars) return text
@@ -610,6 +619,7 @@ object PaiosContinuationStitcher {
             (normalized.contains("assistant") || normalized.contains("puzzak") || normalized.contains("on-device"))
     }
 
+    /** Extracts a compact `app (tool1, tool2)` summary from a mesh tools prompt for continuation anchoring. */
     fun extractCompactToolsSummary(meshToolsPrompt: String, maxChars: Int = 550): String? {
         if (meshToolsPrompt.isBlank()) return null
         val grouped = LinkedHashMap<String, MutableList<String>>()
@@ -630,6 +640,7 @@ object PaiosContinuationStitcher {
         return boundHeadAtBoundary(formatted, maxChars).takeIf { it.isNotBlank() }
     }
 
+    /** Builds the system/user continuation prompt anchored to [partialText]'s tail (handling prose vs JSON tool drafts). */
     fun buildOverlayContinuationPrompt(
         originalQuestion: String,
         partialText: String,
@@ -735,6 +746,7 @@ object PaiosContinuationStitcher {
         return depth
     }
 
+    /** Finds the longest suffix of [base] matching a prefix of [next] up to [MAX_CONTINUATION_OVERLAP_CHARS]. */
     private fun findSuffixPrefixOverlap(
         base: String,
         next: String,
@@ -774,6 +786,7 @@ object PaiosContinuationStitcher {
         return 0
     }
 
+    /** Stitches [incoming] onto [existing], removing echoed overlaps, duplicate code fences, ellipses, and repeated clauses. */
     fun stitchOverlayContinuation(existing: String, incoming: String): String {
         if (incoming.isEmpty()) return existing
         if (existing.isEmpty()) return incoming

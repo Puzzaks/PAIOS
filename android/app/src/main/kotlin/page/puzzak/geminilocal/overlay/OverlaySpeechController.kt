@@ -105,6 +105,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Handles the `RECORD_AUDIO` permission callback and starts voice listening if granted. */
     fun onRecordAudioPermissionResult(granted: Boolean) {
         state.isRequestingMicPermission = false
         if (granted && isSpeechAvailable && !state.isDismissing && !activity.isFinishing) {
@@ -114,6 +115,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Updates the mic button icon/tint and input field border/hint to reflect active STT listening state. */
     fun updateVoiceListeningUi() {
         val palette = state.palette
         val micBtn = getMicButton()
@@ -171,6 +173,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Marks the turn as text-driven and cancels any active voice listening session. */
     fun onUserEnteredTextMode() {
         userSwitchedToTextMode = true
         currentTurnIsVoice = false
@@ -179,6 +182,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Starts STT listening after verifying `RECORD_AUDIO` permission, stopping TTS and hiding the IME first. */
     fun startOverlayVoiceListening(autoStarted: Boolean) {
         if (!isSpeechAvailable || state.isDismissing || activity.isFinishing) return
         val hasMicPerm = ContextCompat.checkSelfPermission(
@@ -216,6 +220,7 @@ class OverlaySpeechController(
         updateVoiceListeningUi()
     }
 
+    /** Styles a bubble's read-aloud button between idle speaker and active stop states. */
     fun styleReadAloudButton(button: ImageButton, isSpeaking: Boolean) {
         val palette = state.palette
         if (isSpeaking) {
@@ -248,6 +253,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Toggles read-aloud playback for [bubbleViews], stopping current speech or speaking its completed text. */
     fun onReadAloudButtonClicked(bubbleViews: AiBubbleViews, button: ImageButton) {
         if (!isSpeechAvailable) return
         if (isOverlaySpeaking && activeSpeakingBubbleId == bubbleViews.bubbleId) {
@@ -257,6 +263,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Resets streaming TTS cursor and mute flags at the start of a new generation turn. */
     fun resetStreamingTtsForTurn(
         turnId: Long,
         bubbleViews: AiBubbleViews,
@@ -308,6 +315,7 @@ class OverlaySpeechController(
         styleReadAloudButton(bubbleViews.readAloudButton, isSpeaking = true)
     }
 
+    /** Feeds newly streamed prose chunks into [PaiosSpeechBridge] sentence-by-sentence, skipping tool/thought blocks. */
     fun feedOverlayStreamingTts(
         turnId: Long,
         bubbleViews: AiBubbleViews,
@@ -341,6 +349,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Flushes any remaining unspoken tail text to TTS when a voice-initiated turn finishes. */
     fun flushOverlayStreamingTtsFinal(
         turnId: Long,
         bubbleViews: AiBubbleViews,
@@ -369,6 +378,7 @@ class OverlaySpeechController(
         PaiosSpeechBridge.speakText(activity, cleanTail, queueMode = queueMode)
     }
 
+    /** Sanitizes [rawMarkdown] and speaks it aloud via [PaiosSpeechBridge], cancelling any active STT session. */
     fun speakOverlayResponse(bubbleId: Long, button: ImageButton, rawMarkdown: String) {
         if (!isSpeechAvailable || state.isDismissing || activity.isFinishing) return
         val sanitized = PaiosSpeechBridge.sanitizeTextForSpeech(rawMarkdown)
@@ -389,6 +399,7 @@ class OverlaySpeechController(
         PaiosSpeechBridge.speakText(activity, sanitized, queueMode = "flush")
     }
 
+    /** Mutes streaming TTS for the current turn, resets active button styling, and stops playback asynchronously. */
     fun stopOverlayTts() {
         streamingTtsMutedForTurn = true
         val wasSpeaking = isOverlaySpeaking
@@ -403,6 +414,7 @@ class OverlaySpeechController(
         }
     }
 
+    /** Cancels STT, releases the [PaiosSpeechBridge] listener, and stops any active TTS playback on teardown. */
     fun teardownOverlaySpeech() {
         val wasListening = isListeningForVoice
         isListeningForVoice = false
@@ -414,6 +426,7 @@ class OverlaySpeechController(
         updateVoiceListeningUi()
     }
 
+    /** Binds completed response text to [bubbleViews]'s read-aloud controls and auto-speaks for voice turns. */
     fun bindCompletedBubbleSpeech(
         bubbleViews: AiBubbleViews,
         responseText: String,

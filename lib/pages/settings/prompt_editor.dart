@@ -7,6 +7,7 @@ import '../../engine.dart';
 import '../../services/toast_service.dart';
 import '../support/elements.dart';
 
+/// Markdown editor for custom user prompts with unsaved-change `PopScope` guards, auto-titling, and deletion.
 class PromptEditorPage extends StatefulWidget {
   final String promptId;
   const PromptEditorPage({super.key, required this.promptId});
@@ -41,6 +42,7 @@ class PromptEditorPageState extends State<PromptEditorPage> {
     });
   }
 
+  /// Prompts the user to confirm discarding unsaved prompt edits before popping the page.
   Future<bool> _confirmDiscardChanges(AIEngine engine) async {
     final result = await showDialog<bool>(
       context: context,

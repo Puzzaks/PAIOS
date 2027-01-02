@@ -25,6 +25,7 @@ part 'extensions/mcp_server_tile.dart';
 part 'extensions/mesh_trust_dialogs.dart';
 part 'extensions/mesh_package_tile.dart';
 
+/// Manages built-in internal tools, Agentic Mesh partner apps, trust approvals, and Remote MCP servers.
 class ExtensionsSettingsPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
@@ -131,6 +132,7 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
     return pkg;
   }
 
+  /// Discovers installed Mesh apps/tools, reconciles untrusted packages, and resolves Android app labels.
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
     final engine = Provider.of<AIEngine>(context, listen: false);

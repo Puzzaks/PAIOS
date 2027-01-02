@@ -220,6 +220,7 @@ class PaiosTurnTraceCollector {
     _lastObservedDisplayedText = '';
   }
 
+  /// Records cumulative reasoning text updates and emits a `thought` delta event.
   void onThoughtUpdate(String currentThought) {
     final trimmed = currentThought.trim();
     if (trimmed.isEmpty || trimmed == _lastObservedThought) return;
@@ -274,6 +275,7 @@ class PaiosTurnTraceCollector {
     );
   }
 
+  /// Appends a completed tool invocation with timing to the trace and emits `tool_result`.
   void onToolResult({
     required String app,
     required String tool,
@@ -319,6 +321,7 @@ class PaiosTurnTraceCollector {
     );
   }
 
+  /// Finalizes trace metrics once, emits the terminal `result` event, and resolves `future`.
   void complete({
     required String rawUntrimmedText,
     required String committedText,

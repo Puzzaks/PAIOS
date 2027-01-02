@@ -19,6 +19,11 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
+/**
+ * Primary [FlutterActivity] host sharing the process-wide [PaiosFlutterEngineHolder] engine.
+ * Registers the `mesh`, `server`, and `speech` method channels, handles OAuth/overlay/notification
+ * launch intents, and installs the headless Mesh overlay callback.
+ */
 class MainActivity : FlutterActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -134,6 +139,7 @@ class MainActivity : FlutterActivity() {
         deliverPendingLaunchTargetIfReady()
     }
 
+    /** Delivers a pending notification deep-link target (e.g. `model_llama`) to Dart once `serverMethodChannel` is ready. */
     private fun deliverPendingLaunchTargetIfReady() {
         val target = pendingLaunchTarget ?: return
         val channel = serverMethodChannel ?: return
@@ -432,6 +438,7 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    /** Posts a high-priority notification prompting the user to foreground PAIOS for a waiting LAN API client. */
     private fun showBackgroundWakeNotification(client: String): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -501,6 +508,7 @@ class MainActivity : FlutterActivity() {
         @Volatile
         private var pendingLaunchTarget: String? = null
 
+        /** Installs the headless Mesh `ContentProvider` callback that launches [MeshOverlayActivity] for AI/bubble RPCs. */
         @JvmStatic
         fun registerHeadlessMeshHandler(context: Context) {
             val appContext = context.applicationContext

@@ -1,6 +1,10 @@
 part of '../../engine.dart';
 
+/// Primary Turn-1 streaming orchestrator, direct `@mention` MCP dispatch,
+/// retry handling, and unexpected stream-close recovery for `AIEngine`.
 extension AIEngineStreamTurnRunner on AIEngine {
+  /// Resets per-turn accumulators, tool-call tracking, and streaming flags
+  /// before starting a new generation turn (preserving retry counters on retry).
   void _resetTurnStateForGeneration({
     required String effectiveUserPrompt,
     required bool shouldClearPrompt,
@@ -51,6 +55,8 @@ extension AIEngineStreamTurnRunner on AIEngine {
     _notify();
   }
 
+  /// Persists any pending image attachment to chat storage (or reuses the
+  /// retry image), clearing attachments when `llamaWithoutVision` is true.
   Future<({Uint8List? attachedImageBytes, String? savedImagePath, bool aborted})>
       _prepareTurnImageAttachment({
     required int myGenId,
@@ -101,6 +107,8 @@ extension AIEngineStreamTurnRunner on AIEngine {
     );
   }
 
+  /// Short-circuits directly into `_handleToolCall` when the user prompt
+  /// contains an explicit `@server` MCP mention; returns `true` if handled.
   Future<bool> _tryDispatchDirectMcpMention({
     required String effectiveUserPrompt,
     required bool hasEnabledMcpServers,
@@ -158,6 +166,9 @@ extension AIEngineStreamTurnRunner on AIEngine {
     return true;
   }
 
+  /// Processes a terminal `AiEventStatus.done` event for Turn 1: promotes
+  /// thought-embedded tool calls, retries empty/thought-only turns, dispatches
+  /// valid tool calls, triggers continuation, or commits the final message.
   Future<bool> _handleTurnDoneEvent({
     required AiEvent event,
     required int myGenId,
@@ -534,6 +545,9 @@ extension AIEngineStreamTurnRunner on AIEngine {
     return true;
   }
 
+  /// Executes a full generation turn (validation, image staging, MCP mention
+  /// dispatch, engine init, streaming, retries, and commit) guarded by
+  /// `_streamGenerationId` against stale callbacks.
   Future<void> _generateStreamImpl({
     bool isEmptyStreamRetry = false,
     bool isErrorRetry = false,

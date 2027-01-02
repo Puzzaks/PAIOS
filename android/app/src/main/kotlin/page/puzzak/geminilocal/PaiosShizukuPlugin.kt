@@ -23,6 +23,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuProvider
 
+/**
+ * Flutter plugin for optional Shizuku privileged diagnostics and maintenance actions (`reclaim_ram`,
+ * `doze_whitelist`, `meminfo`, `logcat`). Binds [PaiosShizukuUserService] lazily on a dedicated
+ * single-thread worker and posts all MethodChannel results back to [mainHandler].
+ */
 class PaiosShizukuPlugin :
     FlutterPlugin,
     MethodChannel.MethodCallHandler {
@@ -115,6 +120,7 @@ class PaiosShizukuPlugin :
         }
     }
 
+    /** Probes Shizuku installation, binder liveness, permission grant, UID, and API version. */
     private fun buildStatus(): Map<String, Any> {
         val installed = isShizukuInstalled()
         var binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
@@ -159,6 +165,7 @@ class PaiosShizukuPlugin :
         true
     }.getOrDefault(false)
 
+    /** Dispatches an asynchronous Shizuku permission prompt and completes [result] on the main looper. */
     private fun handleRequestPermission(result: MethodChannel.Result) {
         val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         if (!binderAlive) {
@@ -225,6 +232,7 @@ class PaiosShizukuPlugin :
         }
     }
 
+    /** Verifies binder/permission state, binds [PaiosShizukuUserService], and executes an allowlisted action. */
     private fun executeActionOnWorker(action: String): Map<String, Any?> {
         val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         if (!binderAlive) {
@@ -291,6 +299,7 @@ class PaiosShizukuPlugin :
         return response
     }
 
+    /** Lazily binds [PaiosShizukuUserService] under [bindLock] with a [BIND_TIMEOUT_SECONDS] await timeout. */
     private fun ensureUserServiceBound(): IPaiosShizukuService? {
         val existing = userService
         if (existing != null && runCatching { existing.asBinder().isBinderAlive }.getOrDefault(false)) {

@@ -3,6 +3,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:collection/collection.dart';
 import 'package:m3x_mesh/m3x_mesh.dart';
 
+/// Builds bounded system prompts, tool schemas, chat history blocks, and continuation prompts
+/// tailored for both Android AICore and local GGUF inference budgets.
 class Prompt{
   DeepCollectionEquality mapEquality = const DeepCollectionEquality();
   Map appInfo = {};
@@ -13,6 +15,7 @@ class Prompt{
     return Prompt._internal(ghUrl);
   }
 
+  /// Fetches app name and version from `PackageInfo`, falling back to `'PAIOS'` on timeout/error.
   Future<Map> getAppData({PackageInfo? packageInfo}) async {
     try {
       final info = packageInfo ??
@@ -29,6 +32,7 @@ class Prompt{
     }
   }
 
+  /// Populates `appInfo` metadata used for `%appname%` and `%appversion%` template placeholders.
   Future<void> initialize({PackageInfo? packageInfo}) async {
     appInfo = await getAppData(packageInfo: packageInfo);
   }
@@ -54,6 +58,7 @@ class Prompt{
         .replaceAll(RegExp(r'%\w+%'), '');
   }
 
+  /// Truncates `text` to at most `maxChars`, preferring a whitespace boundary in the last 40%.
   static String boundHeadAtBoundary(
     String text,
     int maxChars, {
@@ -117,6 +122,7 @@ class Prompt{
         trimmed.startsWith('[TOOL ERROR');
   }
 
+  /// Serializes a JSON-Schema `parameters` object into a compact `{arg?: type}` signature.
   static String _compactToolSchema(Map<String, dynamic> parameters) {
     final rawProps = parameters['properties'];
     if (rawProps is! Map || rawProps.isEmpty) {
@@ -151,6 +157,8 @@ class Prompt{
     return '{${parts.join(', ')}}';
   }
 
+  /// Selects newest-first history lines within `maxHistoryChars`, preserving active tool-turn chains
+  /// while compacting older tool calls/results and avoiding orphaned leading assistant turns.
   List<String> _buildBoundedHistoryLines(
     List chatlog, {
     required int maxHistoryChars,
@@ -263,6 +271,7 @@ class Prompt{
     return reversedSelected.reversed.map((e) => e.formatted).toList();
   }
 
+  /// Formats a single chat history map into a timestamped markdown bullet with image annotations.
   String _formatHistoryLine(dynamic line) {
     final rawTime = line["time"]?.toString() ?? "";
     final epochMs = int.tryParse(rawTime);
@@ -281,6 +290,7 @@ class Prompt{
     return "\n - ${line["user"]} ($timeStr) : ${line["message"]}$attachmentSuffix";
   }
 
+  /// Rewrites Gemini Nano / AICore self-references when running on a local GGUF model.
   static String _applyLocalGgufIdentity(
     String text,
     String activeModelLabel,
@@ -347,6 +357,7 @@ class Prompt{
     return contextData;
   }
 
+  /// Renders the `[AVAILABLE TOOLS]` section with JSON call instructions within `schemaBudget`.
   String _buildAvailableToolsSection(
     List<M3xTool> tools, {
     required int schemaBudget,
@@ -409,6 +420,8 @@ class Prompt{
     return toolsBuffer.toString();
   }
 
+  /// Assembles the full prompt (system instructions, context, guidelines, tools, and history)
+  /// respecting `ignoreContext`, `ignoreInstructions`, blank-prompt mode, and character budgets.
   Future<String> generate(
     String userprompt,
     List chatlog,

@@ -25,6 +25,7 @@ class WikipediaTool {
     return 'en';
   }
 
+  /// Searches Wikipedia titles via REST v1, preferring an exact title/key match over top rank.
   Future<String?> _searchBestWikipediaTitle(
     String query,
     String safeLang,
@@ -485,6 +486,7 @@ class WikipediaTool {
   };
 }
 
+/// Paragraph chunk paired with original document order and keyword relevance score.
 class _ScoredChunk {
   final int order;
   final int score;

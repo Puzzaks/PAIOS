@@ -1,5 +1,7 @@
 part of '../engine.dart';
 
+/// Remote OpenAI-compatible BYOK provider profile management, prompt/message
+/// assembly, and streaming/internal inference routing for `AIEngine`.
 extension AIEngineRemoteApi on AIEngine {
   bool get isRemoteApiBackend =>
       config.inferenceBackend == AppConfig.backendRemoteApi;
@@ -41,6 +43,8 @@ extension AIEngineRemoteApi on AIEngine {
     return 'Remote API';
   }
 
+  /// Upserts a Remote API provider profile (minting an ID if blank) and
+  /// persists it to `AppConfig`.
   Future<void> saveRemoteApiProfile(RemoteApiProviderProfile profile) async {
     final normalized = profile.id.trim().isEmpty
         ? profile.copyWith(
@@ -69,6 +73,8 @@ extension AIEngineRemoteApi on AIEngine {
     _notify();
   }
 
+  /// Deletes the Remote API profile with `id`, falling back to the default
+  /// backend if the deleted profile was currently active.
   Future<void> deleteRemoteApiProfile(String id) async {
     final trimmedId = id.trim();
     if (trimmedId.isEmpty) return;
@@ -96,6 +102,8 @@ extension AIEngineRemoteApi on AIEngine {
     _notify();
   }
 
+  /// Activates `modelId` on `profileId`, cancelling any active turn, unloading
+  /// local GGUF RAM if loaded, and exiting Demo Mode.
   Future<void> selectRemoteApiModel(String profileId, String modelId) async {
     if (_isTurnBusy || isGenerating) {
       await cancelGeneration();
@@ -170,6 +178,8 @@ extension AIEngineRemoteApi on AIEngine {
     return cleaned.trim();
   }
 
+  /// Builds the OpenAI-style `messages` array from system instructions, recent
+  /// chat history, and the cleaned user prompt.
   List<Map<String, dynamic>> _buildRemoteApiMessages({
     required String prompt,
     String? systemInstructions,
@@ -194,6 +204,8 @@ extension AIEngineRemoteApi on AIEngine {
     return messages;
   }
 
+  /// Prepares system instructions (and optional mesh/MCP tool schemas) for a
+  /// Remote API turn, guarded by `_initToken` against concurrent re-inits.
   Future<void> _initRemoteApiEngine({
     bool includeTools = true,
     bool hasAttachedImage = false,
@@ -275,6 +287,7 @@ extension AIEngineRemoteApi on AIEngine {
     }
   }
 
+  /// Prepares continuation system instructions for a Remote API follow-up pass.
   Future<void> _initRemoteApiContinuation(
     String partialText, {
     bool isSynthesis = false,
@@ -344,6 +357,8 @@ extension AIEngineRemoteApi on AIEngine {
     }
   }
 
+  /// Streams token events from `remoteApiService` using the active profile
+  /// and model, yielding an error event if no profile/model is configured.
   Stream<AiEvent> _streamRemoteApiBackend({
     required String prompt,
     required GenerationConfig config,
@@ -380,6 +395,8 @@ extension AIEngineRemoteApi on AIEngine {
     );
   }
 
+  /// Executes a non-streaming internal inference call against the active
+  /// Remote API profile (e.g. for chat titles or MCP sub-agent steps).
   Future<String> _generateInternalInferenceRemoteApi({
     required String prompt,
     String? instructions,

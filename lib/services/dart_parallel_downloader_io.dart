@@ -9,6 +9,7 @@ typedef DartParallelDownloadProgressCallback = void Function(
   double instantBytesPerSec,
 );
 
+/// Thrown when an active `DartParallelDownloader` transfer is cancelled.
 class DownloadCancelledException implements Exception {
   final String message;
 
@@ -18,6 +19,7 @@ class DownloadCancelledException implements Exception {
   String toString() => message;
 }
 
+/// Final summary returned when `DartParallelDownloader.download` completes.
 class DartParallelDownloadResult {
   final String path;
   final int receivedBytes;
@@ -34,6 +36,7 @@ class DartParallelDownloadResult {
   });
 }
 
+/// Resolved URL, content length, and HTTP Range capability from target probing.
 class _ProbeResult {
   final Uri resolvedUri;
   final int totalBytes;
@@ -46,6 +49,7 @@ class _ProbeResult {
   });
 }
 
+/// Final URI and open HTTP response after manually following redirects.
 class _RedirectResponse {
   final Uri uri;
   final HttpClientResponse response;
@@ -152,6 +156,8 @@ class DartParallelDownloader {
     }
   }
 
+  /// Follows HTTP redirects manually up to `maxRedirects`, stripping the HF
+  /// `Authorization` header whenever a redirect leaves an allowed host.
   Future<_RedirectResponse> _openWithRedirects(
     HttpClient client,
     String method,
@@ -200,6 +206,8 @@ class DartParallelDownloader {
     );
   }
 
+  /// Probes the target via `HEAD` (falling back to `GET Range: bytes=0-0`) to
+  /// resolve CDN redirects, total size, and byte-range support.
   Future<_ProbeResult> _probeTarget(
     HttpClient client,
     Uri originalUri, {
@@ -343,6 +351,7 @@ class DartParallelDownloader {
     }
   }
 
+  /// Removes `.part`, `.part.meta`, and any per-chunk `.part.<n>` files.
   static Future<void> _deleteAllPartFiles(
     String finalPath, {
     int chunks = 0,
@@ -375,6 +384,8 @@ class DartParallelDownloader {
     }
   }
 
+  /// Persists chunk layout metadata via temp-file rename so resume validation
+  /// never reads a half-written JSON sidecar.
   static Future<void> _writeMetaAtomically(
     File metaFile,
     int totalBytes,
@@ -398,6 +409,8 @@ class DartParallelDownloader {
     }
   }
 
+  /// Validates `.part.meta` and existing `.part.<n>` chunk lengths to resume
+  /// an interrupted parallel download, returning `null` if state is inconsistent.
   static Future<List<int>?> _tryLoadResumeProgress(
     String finalPath,
     File metaFile,
@@ -442,6 +455,8 @@ class DartParallelDownloader {
     }
   }
 
+  /// Downloads `url` into `finalPath` (or `$finalPath.part` when
+  /// `renameOnComplete` is `false`), using parallel Range workers when eligible.
   Future<DartParallelDownloadResult> download({
     required String url,
     required String finalPath,
@@ -540,6 +555,8 @@ class DartParallelDownloader {
     }
   }
 
+  /// Splits the download across `connections` Range workers writing separate
+  /// buffered `.part.<n>` files to avoid NTFS sparse-file stalls, then merges them.
   Future<DartParallelDownloadResult> _downloadParallel({
     required HttpClient client,
     required Uri originalUri,
@@ -874,6 +891,8 @@ class DartParallelDownloader {
     );
   }
 
+  /// Renames chunk 0 to `$finalPath.part` and appends chunks `1..N-1` in 4 MB
+  /// blocks, deleting each source chunk immediately to minimize peak disk usage.
   Future<void> _assembleChunks({
     required String finalPath,
     required File partFile,
@@ -942,6 +961,8 @@ class DartParallelDownloader {
     }
   }
 
+  /// Fallback single-stream download used when Range requests are unsupported
+  /// or the file is smaller than `minParallelBytes`.
   Future<DartParallelDownloadResult> _downloadSingleStream({
     required HttpClient client,
     required Uri originalUri,
@@ -1055,6 +1076,8 @@ class DartParallelDownloader {
     );
   }
 
+  /// Aborts in-flight sockets and optionally deletes partial chunk files once
+  /// all worker file handles have been closed.
   void cancel({bool deletePartial = false}) {
     _cancelled = true;
     if (deletePartial) {

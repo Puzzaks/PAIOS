@@ -1,3 +1,7 @@
+/// Web / non-IO conditional-import stub for `platform_bridge_io.dart` providing no-op native navigation
+/// and `PaiosChatController`-only provider lookups.
+library;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:geminilocal/controllers/paios_chat_controller.dart';

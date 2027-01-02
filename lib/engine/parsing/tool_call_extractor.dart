@@ -54,6 +54,8 @@ const Set<String> _pureGreetings = {
   'добрий день',
 };
 
+/// Strips leaked model control tokens (`<channel|>`, `<end_of_turn>`, etc.)
+/// and collapses excess blank lines before committing a response to history.
 String sanitizeCommittedResponse(String text) {
   if (text.isEmpty) return '';
   return text
@@ -62,6 +64,8 @@ String sanitizeCommittedResponse(String text) {
       .trim();
 }
 
+/// Removes inline `<ctrlN>call:...{...}` tool-call blocks and stray control
+/// tokens from thought-process text before displaying or storing it.
 String sanitizeThoughtChunk(String input) {
   if (input.isEmpty) return '';
   final out = StringBuffer();
@@ -89,8 +93,11 @@ String sanitizeThoughtChunk(String input) {
       .trim();
 }
 
+/// Returns `true` if `text` contains a JSON key indicative of a tool call.
 bool hasToolCallMarker(String text) => _toolCallMarkerRegex.hasMatch(text);
 
+/// Finds the matching closing `}` index for the `{` at `startIdx`, respecting
+/// single/double-quoted strings and backslash escapes; returns `-1` if unclosed.
 int findBalancedBraceEnd(String text, int startIdx) {
   int depth = 0;
   bool inString = false;
@@ -129,6 +136,8 @@ int findBalancedBraceEnd(String text, int startIdx) {
   return -1;
 }
 
+/// Converts relaxed JS/Gemma object syntax (single quotes, unquoted keys,
+/// trailing commas) into strict JSON for `jsonDecode`.
 String normalizeCtrlObjectToJson(String rawObj) {
   final out = StringBuffer();
   int i = 0;
@@ -202,6 +211,7 @@ String? _lastNonWhitespaceChar(StringBuffer buf) {
   return null;
 }
 
+/// Maps legacy/alias tool names (e.g. `about_paios`) to their canonical IDs.
 String canonicalizeToolName(String rawName) {
   final norm = rawName.trim();
   switch (norm.toLowerCase()) {
@@ -231,6 +241,8 @@ dynamic _canonicalizeSignatureValue(dynamic value) {
   return value;
 }
 
+/// Produces a deterministic deduplication key (`app|tool|sortedJsonArgs`) for
+/// preventing duplicate tool invocations within a single turn.
 String canonicalToolSignature(
   String tool,
   String? app,
@@ -242,6 +254,8 @@ String canonicalToolSignature(
   return '$normApp|$normTool|${jsonEncode(canonicalArgs)}';
 }
 
+/// Returns `true` when `text` appears to be a malformed or bare-argument
+/// tool-call JSON block rather than user-facing prose.
 bool looksLikeInvalidToolJson(String text) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return false;
@@ -281,6 +295,8 @@ bool looksLikeInvalidToolJson(String text) {
   ).hasMatch(trimmed);
 }
 
+/// Returns `true` when `userPrompt` is a short standalone greeting (used to
+/// suppress accidental tool calls emitted on `"hi"` / `"hello"`).
 bool isPureGreeting(String userPrompt) {
   final normalized = userPrompt
       .trim()
@@ -333,6 +349,8 @@ String? stripGreetingAccidentalToolBlock(String text) {
   return null;
 }
 
+/// Normalizes a native model tool name and arguments into the canonical
+/// `{'tool': ..., 'app': ..., 'arguments': ...}` map expected by the runner.
 Map<String, dynamic>? buildNativeToolCallMap(
   String rawName,
   Map<String, dynamic> argsMap, {
@@ -359,6 +377,7 @@ Map<String, dynamic>? buildNativeToolCallMap(
   };
 }
 
+/// Extracts a Gemini Nano `<ctrlN>call:toolName{...}` tool invocation if present.
 Map<String, dynamic>? extractCtrlToolCall(
   String text, {
   required bool Function(String toolName) isKnownTool,
@@ -398,6 +417,8 @@ Map<String, dynamic>? extractCtrlToolCall(
   return null;
 }
 
+/// Extracts native small-model tool calls emitted in Qwen/Hermes
+/// `<tool_call>{...}</tool_call>` or Gemma 4 `call:name{...}` formats.
 Map<String, dynamic>? extractNativeSmallModelToolCall(
   String text, {
   required bool Function(String toolName) isKnownTool,
@@ -482,6 +503,8 @@ Map<String, dynamic>? extractNativeSmallModelToolCall(
   return null;
 }
 
+/// Returns `true` when a tool error reflects transport/availability failure
+/// rather than a recoverable argument validation error.
 bool isInfrastructureToolError(String message) {
   final low = message.toLowerCase();
   return low.contains('is not running') ||
@@ -498,6 +521,8 @@ bool isInfrastructureToolError(String message) {
       low.contains('failed to connect');
 }
 
+/// Extracts an error message from a tool result map that returned
+/// `found: false` or `success: false` alongside a non-empty `error` string.
 String? extractSoftToolError(Map<String, dynamic>? resultMap) {
   if (resultMap == null) return null;
   if ((resultMap['found'] == false || resultMap['success'] == false) &&
@@ -508,6 +533,8 @@ String? extractSoftToolError(Map<String, dynamic>? resultMap) {
   return null;
 }
 
+/// Returns `true` when a synthesis response raw-echoes internal `[TOOL RESULT:`
+/// markers or key/value fields instead of natural prose.
 bool looksLikeUnformattedToolEcho(String text) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return true;
@@ -524,6 +551,8 @@ bool looksLikeUnformattedToolEcho(String text) {
   return false;
 }
 
+/// Returns `true` when the model claims "everything is normal" / "no incidents"
+/// even though the preceding tool call failed.
 bool looksLikeHallucinatedNormalOnError(
   String text, {
   required bool lastToolFailed,
@@ -537,6 +566,8 @@ bool looksLikeHallucinatedNormalOnError(
       low.contains('all systems are operational');
 }
 
+/// Formats a compact retry hint instructing the model to fix arguments or
+/// call a prerequisite discovery tool after a recoverable tool failure.
 String buildRecoverableErrorHint(String toolName, String errorMessage) {
   return 'Tool call "$toolName" failed: $errorMessage. '
       'Inspect the available tool schemas and retry once with valid parameters '

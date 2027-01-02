@@ -9,6 +9,7 @@ import '../../services/llama_local_service.dart';
 import '../support/elements.dart';
 import 'hf_explorer.dart';
 
+/// Storage management page visualizing GGUF models, NPU caches, Hive DB, and chat images with one-tap cache cleanup.
 class StorageSettings extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
@@ -55,6 +56,7 @@ class _StorageSettingsState extends State<StorageSettings> {
     }
   }
 
+  /// Renders a proportional stacked horizontal bar breaking down on-device storage by category.
   Widget _buildStackedBar(
     BuildContext context,
     LlamaStorageBreakdown breakdown,
@@ -162,6 +164,7 @@ class _StorageSettingsState extends State<StorageSettings> {
     );
   }
 
+  /// Clears cached NPU kernel packs, refreshes storage metrics, and reports freed bytes.
   Future<void> _handleClearNpuCache(
     BuildContext context,
     AIEngine engine,
@@ -186,6 +189,7 @@ class _StorageSettingsState extends State<StorageSettings> {
     }
   }
 
+  /// Clears temporary media cache files, refreshes storage metrics, and reports freed bytes.
   Future<void> _handleClearTempMedia(
     BuildContext context,
     AIEngine engine,

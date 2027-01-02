@@ -25,6 +25,11 @@ import page.puzzak.geminilocal.PaiosLlamaPlugin
 import page.puzzak.geminilocal.PaiosLlamaRuntime
 import page.puzzak.geminilocal.R
 
+/**
+ * Collects device hardware, RAM/PSS/DMA-BUF memory, storage, thermal, and Tensor NPU kernel
+ * telemetry for the local llama.cpp runtime. Also provides [ComponentCallbacks2] memory-trim
+ * monitoring with rate-limited critical-RAM notifications.
+ */
 class LlamaDeviceTelemetry(
     private val appContext: Context,
     private val modelsDir: File,
@@ -40,6 +45,7 @@ class LlamaDeviceTelemetry(
 
     private val lastCriticalNotifMs = AtomicLong(0L)
 
+    /** Creates a [ComponentCallbacks2] listener that logs memory pressure and triggers critical-RAM alerts. */
     fun createMemoryTrimCallbacks(): ComponentCallbacks2 = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
 
@@ -91,6 +97,7 @@ class LlamaDeviceTelemetry(
 
     fun bytesToMb(bytes: Long): Long = bytes / (1024L * 1024L)
 
+    /** Posts a cooldown-throttled high-priority notification when RAM drops critically low with a GGUF model loaded. */
     fun maybeNotifyCriticalMemory(availMb: Long, trigger: String) {
         if (PaiosLlamaRuntime.loadedModelPath.isNullOrBlank()) return
 
@@ -178,6 +185,7 @@ class LlamaDeviceTelemetry(
         else -> "LEVEL_$level"
     }
 
+    /** Snapshots system RAM, app/native/graphics PSS, SwapFree, and DMA-BUF/ION/Shmem usage. */
     fun readMemorySnapshot(context: Context = appContext): Map<String, Any> {
         var totalRamBytes = 0L
         var availRamBytes = 0L
@@ -278,6 +286,7 @@ class LlamaDeviceTelemetry(
 
     fun getG4KernelsDir(): File = File(appContext.filesDir, "g4npu_kernels")
 
+    /** Returns true when Tensor G6 NPU kernel assets are present in [kernelsDir]. */
     fun areKernelsInstalled(): Boolean =
         kernelsDir.exists() && (
             File(kernelsDir, "manifest.txt").exists() ||
@@ -285,6 +294,7 @@ class LlamaDeviceTelemetry(
                 kernelsDir.walkTopDown().any { it.isFile && it.name.endsWith(".bin") }
             )
 
+    /** Returns true when required Tensor G4 NPU kernel binaries and manifest are present. */
     fun areG4KernelsInstalled(): Boolean {
         val dir = getG4KernelsDir()
         return File(dir, "manifest.txt").exists() &&
@@ -292,6 +302,7 @@ class LlamaDeviceTelemetry(
             File(dir, "fx_expert_m16.dgc0").length() > 0L
     }
 
+    /** Resolves the native NPU mode (`0` = off, `1` = Tensor G6, `2` = Tensor G4) based on hardware and installed kernels. */
     fun resolveNpuMode(useNpu: Boolean): Int = when {
         !useNpu -> 0
         PaiosLlamaRuntime.isTensorG6Device() && areKernelsInstalled() -> 1
@@ -302,6 +313,7 @@ class LlamaDeviceTelemetry(
     fun resolveKernelsDirForMode(npuMode: Int): File =
         if (npuMode == 2) getG4KernelsDir() else kernelsDir
 
+    /** Builds the full device, runtime, backend, memory, storage, and thermal info map for Flutter. */
     fun buildDeviceInfo(): Map<String, Any?> {
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
         val board = Build.BOARD ?: ""
@@ -377,6 +389,7 @@ class LlamaDeviceTelemetry(
         )
     }
 
+    /** Logs before/after available RAM and app PSS deltas around a model load. */
     fun logLoadModelMemoryDelta(
         memBefore: Map<String, Any>,
         memAfter: Map<String, Any>,
@@ -405,6 +418,7 @@ class LlamaDeviceTelemetry(
         }
     }
 
+    /** Logs RAM and DMA-BUF recovery after model unload, warning on potential vendor NPU memory retention. */
     fun logUnloadModelMemoryDelta(
         memBefore: Map<String, Any>,
         memAfter: Map<String, Any>,
