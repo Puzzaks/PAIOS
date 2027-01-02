@@ -1,0 +1,151 @@
+part of '../../engine.dart';
+
+bool _isContextOverflowError(dynamic error) {
+  if (error == null) return false;
+  final str = error.toString().toLowerCase();
+  return str.contains('request_too_large') ||
+      str.contains('too large') ||
+      str.contains('context') ||
+      str.contains('overflow') ||
+      str.contains('max_tokens') ||
+      str.contains('token limit') ||
+      str.contains('processing error') ||
+      RegExp(r'(?:error|code|status)[\s:=]+12\b|\berror\s*12\b').hasMatch(str);
+}
+
+bool _isCancellationError(dynamic error) {
+  if (error == null) return false;
+  final str = error.toString().toLowerCase();
+  return str.contains('cancel');
+}
+
+extension AIEngineStreamDiagnostics on AIEngine {
+  /// Sets the error state
+  void analyzeError(String action, dynamic e) {
+    isAvailable = false;
+    isError = true;
+    isInitialized = false;
+    isInitializing = false;
+    _resetTurnLifecycleFlags();
+    lastAiCoreError = e?.toString() ?? "";
+    status = "Error during $action: ${e.toString()}";
+    _notify();
+  }
+
+  String _getModelVersion() {
+    final v = modelInfo["version"]?.toString();
+    if (v != null && v.isNotEmpty && v != "null") {
+      return v;
+    }
+    final aicoreV = modelInfo["aicoreVersion"]?.toString();
+    if (aicoreV != null && aicoreV.isNotEmpty && aicoreV != "null") {
+      return aicoreV;
+    }
+    return "unknown";
+  }
+
+  String _getCurrentPromptId() {
+    if (chatData.chats.containsKey(currentChat)) {
+      final id = chatData.chats[currentChat]["promptId"]?.toString();
+      if (id != null && id.isNotEmpty) return id;
+    }
+    return config.defaultPromptId.isNotEmpty
+        ? config.defaultPromptId
+        : "system_default";
+  }
+
+  String _mapFinishReason(String? rawReason) {
+    switch (rawReason) {
+      case "0":
+        return "stop";
+      case "1":
+        return "max_tokens";
+      case "-100":
+        return "other";
+      case null:
+      case "":
+      case "null":
+        return "stop";
+      default:
+        return rawReason.toLowerCase();
+    }
+  }
+
+  String _classifyError(dynamic error) {
+    if (error == null) return "none";
+    final str = error.toString().toLowerCase();
+    if (str.isEmpty || str == "none") return "none";
+    if (str.contains("timeout") || str.contains("timed out")) {
+      return "timeout";
+    }
+    if (str.contains("code 9") ||
+        str.contains("errorcode 9") ||
+        str.contains("busy") ||
+        str.contains("resource_exhausted") ||
+        str.contains("model busy")) {
+      return "busy";
+    }
+    if (str.contains("context") ||
+        str.contains("overflow") ||
+        str.contains("max_tokens") ||
+        str.contains("token limit")) {
+      return "context_overflow";
+    }
+    if (str.contains("compute_error") ||
+        str.contains("code 5") ||
+        str.contains("errorcode 5") ||
+        str.contains("inference_error")) {
+      return "compute_error";
+    }
+    if (str.contains("npu") ||
+        str.contains("unavailable") ||
+        str.contains("not installed") ||
+        str.contains("aicore") ||
+        str.contains("download_error")) {
+      return "npu_unavailable";
+    }
+    if (str.contains("cancel")) {
+      return "cancelled";
+    }
+    return "unknown";
+  }
+
+  int _extractErrorCode(dynamic error) {
+    if (error == null) return 0;
+    final str = error.toString();
+    final match = RegExp(
+      r'(?:code|error|status)[\s:=]+(-?\d+)',
+      caseSensitive: false,
+    ).firstMatch(str);
+    if (match != null) {
+      return int.tryParse(match.group(1)!) ?? 0;
+    }
+    final numMatch = RegExp(r'\b(-?\d{1,5})\b').firstMatch(str);
+    if (numMatch != null) {
+      return int.tryParse(numMatch.group(1)!) ?? 0;
+    }
+    return 0;
+  }
+
+  void _completeActiveTraceWithError(
+    String errorMessage, {
+    String? rawText,
+    String? committedText,
+  }) {
+    final collector = _activeTurnTraceCollector;
+    if (collector == null) return;
+    _activeTurnTraceCollector = null;
+    final effectiveRaw = rawText ??
+        (_lastRawUntrimmedText.isNotEmpty ? _lastRawUntrimmedText : responseText);
+    final effectiveCommitted = committedText ?? responseText;
+    final trimmedThought = _sanitizeThoughtChunk(currentThoughtChunk).trim();
+    collector.complete(
+      rawUntrimmedText: effectiveRaw,
+      committedText: effectiveCommitted,
+      chatKey: chatData.currentChat,
+      thoughtProcess: trimmedThought.isNotEmpty ? trimmedThought : null,
+      totalTokens: cumulativeTokenCount,
+      error: errorMessage,
+    );
+  }
+}

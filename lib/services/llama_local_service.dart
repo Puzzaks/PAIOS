@@ -17,6 +17,10 @@ import 'llama_ffi_bridge_stub.dart'
 export 'llama/llama_model_catalog.dart';
 export 'llama/llama_models.dart';
 
+part 'llama/llama_download_manager.dart';
+part 'llama/llama_inference_runner.dart';
+part 'llama/llama_npu_kernels.dart';
+
 class LlamaLocalService extends ChangeNotifier {
   static const MethodChannel _methodChannel =
       MethodChannel('page.puzzak.paios/llama');
@@ -117,34 +121,8 @@ class LlamaLocalService extends ChangeNotifier {
   int get downloadTotalBytes => _downloadTotalBytes;
   double get downloadBytesPerSec => _emaBytesPerSec;
   double get downloadSpeedMBps => _emaBytesPerSec / (1024 * 1024);
-  Duration? get downloadEta {
-    if (_emaBytesPerSec > 1024 && _downloadTotalBytes > _downloadReceivedBytes) {
-      final remainingSeconds =
-          ((_downloadTotalBytes - _downloadReceivedBytes) / _emaBytesPerSec)
-              .round();
-      if (remainingSeconds > 0) {
-        return Duration(seconds: remainingSeconds);
-      }
-    }
-    return null;
-  }
-
-  String get downloadEtaLabel {
-    final eta = downloadEta;
-    if (eta == null) return '';
-    final totalSeconds = eta.inSeconds;
-    if (totalSeconds <= 0) return '';
-    final hours = totalSeconds ~/ 3600;
-    final minutes = (totalSeconds % 3600) ~/ 60;
-    final seconds = totalSeconds % 60;
-    if (hours > 0) {
-      return minutes > 0 ? '${hours}h ${minutes}m' : '${hours}h';
-    }
-    if (minutes > 0) {
-      return seconds > 0 ? '${minutes}m ${seconds}s' : '${minutes}m';
-    }
-    return '${seconds}s';
-  }
+  Duration? get downloadEta => _downloadEtaImpl();
+  String get downloadEtaLabel => _downloadEtaLabelImpl();
 
   int get downloadRemainingBytes =>
       _downloadTotalBytes > _downloadReceivedBytes
@@ -152,40 +130,6 @@ class LlamaLocalService extends ChangeNotifier {
           : 0;
   int get prefillProcessed => _prefillProcessed;
   int get prefillTotal => _prefillTotal;
-
-  void _resetDownloadSpeedState() {
-    _emaBytesPerSec = 0.0;
-    _lastUiNotifyAt = null;
-  }
-
-  void _updateEmaSpeed(double instantBytesPerSec) {
-    if (instantBytesPerSec <= 0 || !instantBytesPerSec.isFinite) return;
-    if (_emaBytesPerSec <= 0) {
-      _emaBytesPerSec = instantBytesPerSec;
-    } else {
-      _emaBytesPerSec = (_emaSpeedAlpha * instantBytesPerSec) +
-          ((1.0 - _emaSpeedAlpha) * _emaBytesPerSec);
-    }
-  }
-
-  void _notifyDownloadProgress({bool force = false}) {
-    final now = DateTime.now();
-    if (force ||
-        _downloadProgress >= 0.999 ||
-        _lastUiNotifyAt == null ||
-        now.difference(_lastUiNotifyAt!) >= _downloadUiNotifyInterval) {
-      _lastUiNotifyAt = now;
-      _safeNotifyListeners();
-    }
-  }
-
-  void _resetPrefillProgress() {
-    if (_prefillProcessed != 0 || _prefillTotal != 0) {
-      _prefillProcessed = 0;
-      _prefillTotal = 0;
-      _safeNotifyListeners();
-    }
-  }
 
   static int estimateRamFootprintBytes(
     int modelBytes, {
@@ -259,25 +203,7 @@ class LlamaLocalService extends ChangeNotifier {
     return int.tryParse(res?.toString() ?? '') ?? 0;
   }
 
-  Future<int> clearNpuPackCache() async {
-    if (!_isAndroidPlatform) return 0;
-    try {
-      final res =
-          await _methodChannel.invokeMethod<dynamic>('clearNpuPackCache');
-      final freed = _parseFreedBytes(res);
-      _log('info', 'GGUF: Cleared NPU pack cache ($freed bytes)');
-      await refreshStatus();
-      return freed;
-    } on MissingPluginException {
-      return 0;
-    } on UnsupportedError {
-      return 0;
-    } catch (e) {
-      _lastError = e.toString();
-      _safeNotifyListeners();
-      return 0;
-    }
-  }
+  Future<int> clearNpuPackCache() => _clearNpuPackCacheImpl();
 
   Future<int> clearTempMediaCache() async {
     if (!_isAndroidPlatform) return 0;
@@ -630,22 +556,7 @@ class LlamaLocalService extends ChangeNotifier {
     await refreshStatus();
   }
 
-  Future<void> cancelGeneration() async {
-    if (!_supportsLocalLlama) return;
-    if (_isWindowsPlatform) {
-      LlamaFfiBridge.instance.cancelGeneration();
-      return;
-    }
-    try {
-      await _methodChannel.invokeMethod<dynamic>('cancel');
-    } on MissingPluginException {
-      return;
-    } on UnsupportedError {
-      return;
-    } catch (e) {
-      debugPrint('[LlamaLocalService] cancelGeneration failed: $e');
-    }
-  }
+  Future<void> cancelGeneration() => _cancelGenerationImpl();
 
   Future<void> setServerKeepAlive(bool enabled) async {
     if (!_isAndroidPlatform) return;
@@ -666,43 +577,8 @@ class LlamaLocalService extends ChangeNotifier {
   Future<String> formatChat(
     List<Map<String, String>> messages, {
     bool enableThinking = false,
-  }) async {
-    if (!_supportsLocalLlama) {
-      return llama_think.fallbackFormatChat(messages);
-    }
-    final roles = messages.map((m) => m['role'] ?? 'user').toList(growable: false);
-    final contents =
-        messages.map((m) => m['content'] ?? '').toList(growable: false);
-    try {
-      final String? formatted = _isWindowsPlatform
-          ? await LlamaFfiBridge.instance.formatChat(
-              roles: roles,
-              contents: contents,
-              enableThinking: enableThinking,
-            )
-          : await _methodChannel.invokeMethod<String>(
-              'formatChat',
-              <String, dynamic>{
-                'roles': roles,
-                'contents': contents,
-                'enableThinking': enableThinking,
-              },
-            );
-      if (formatted != null && formatted.isNotEmpty) {
-        return formatted;
-      }
-    } on MissingPluginException {
-      // Fallback below.
-    } on UnsupportedError {
-      // Fallback below.
-    } catch (e) {
-      // Fallback below.
-      debugPrint(
-        '[LlamaLocalService] formatChat native call failed, using fallback: $e',
-      );
-    }
-    return llama_think.fallbackFormatChat(messages);
-  }
+  }) =>
+      _formatChatImpl(messages, enableThinking: enableThinking);
 
   Future<bool> saveSessionState(String chatId) async {
     if (!_supportsLocalLlama || !isModelLoaded || chatId.trim().isEmpty) {
@@ -764,87 +640,6 @@ class LlamaLocalService extends ChangeNotifier {
         startsInsideThink: startsInsideThink,
       );
 
-  Stream<Map<String, dynamic>> _windowsGenerateRawEvents({
-    required String prompt,
-    required int maxTokens,
-    required double temperature,
-    double topP = 0.90,
-    required int topK,
-    required int nKeep,
-    required int seqId,
-    required String grammar,
-    String? imagePath,
-  }) async* {
-    yield const <String, dynamic>{'status': 'Loading'};
-    final stopwatch = Stopwatch()..start();
-    final sb = StringBuffer();
-    int streamedTokenCount = 0;
-
-    await for (final ev in LlamaFfiBridge.instance.generateStream(
-      prompt: prompt,
-      maxTokens: maxTokens,
-      temperature: temperature,
-      topP: topP,
-      topK: topK,
-      nKeep: nKeep,
-      seqId: seqId,
-      grammar: grammar,
-      imagePath: imagePath?.trim() ?? '',
-    )) {
-      final type = ev['type']?.toString() ?? '';
-      if (type == 'prefill') {
-        yield <String, dynamic>{
-          'status': 'Loading',
-          'prefillProcessed': (ev['done'] as num?)?.toInt() ?? 0,
-          'prefillTotal': (ev['total'] as num?)?.toInt() ?? 0,
-        };
-      } else if (type == 'token') {
-        final piece = (ev['piece'] ?? '').toString();
-        final reportedCount = (ev['tokenCount'] as num?)?.toInt() ?? 0;
-        streamedTokenCount =
-            reportedCount > streamedTokenCount ? reportedCount : (streamedTokenCount + 1);
-        sb.write(piece);
-        final elapsedMs =
-            stopwatch.elapsedMilliseconds > 0 ? stopwatch.elapsedMilliseconds : 1;
-        yield <String, dynamic>{
-          'status': 'Streaming',
-          'response': <String, dynamic>{
-            'chunk': piece,
-            'text': sb.toString(),
-            'tokenCount': streamedTokenCount,
-            'generationTimeMs': elapsedMs,
-          },
-        };
-      } else if (type == 'done') {
-        final totalTokens = (ev['totalTokens'] as num?)?.toInt() ?? 0;
-        final finalTokenCount =
-            totalTokens > 0 ? totalTokens : streamedTokenCount;
-        final ttftMs = (ev['ttftMs'] as num?)?.toInt() ?? 0;
-        final decodeTps = (ev['decodeTps'] as num?)?.toDouble() ?? 0.0;
-        final finishReason = (ev['finishReason'] ?? '').toString().trim();
-        final elapsedMs =
-            stopwatch.elapsedMilliseconds > 0 ? stopwatch.elapsedMilliseconds : 1;
-        yield <String, dynamic>{
-          'status': 'Done',
-          'response': <String, dynamic>{
-            'text': sb.toString(),
-            'tokenCount': finalTokenCount,
-            'generationTimeMs': elapsedMs,
-            'ttftMs': ttftMs,
-            'tps': decodeTps,
-            'reason': finishReason.isNotEmpty ? finishReason : 'stop',
-          },
-        };
-      } else if (type == 'error') {
-        final msg = (ev['message'] ?? 'Unknown native error').toString();
-        yield <String, dynamic>{
-          'status': 'Error',
-          'error': msg,
-        };
-      }
-    }
-  }
-
   Stream<AiEvent> generateTextEvents({
     required String prompt,
     int maxTokens = 1024,
@@ -856,314 +651,36 @@ class LlamaLocalService extends ChangeNotifier {
     String? imagePath,
     bool parseThinkingTags = true,
     bool startsInsideThink = false,
-  }) async* {
-    if (!_supportsLocalLlama) {
-      const err = 'Local GGUF inference is only available on Android and Windows.';
-      _log('error', 'GGUF: Generation error: $err');
-      yield AiEvent(
-        status: AiEventStatus.error,
-        error: err,
+  }) =>
+      _generateTextEventsImpl(
+        prompt: prompt,
+        maxTokens: maxTokens,
+        temperature: temperature,
+        topK: topK,
+        nKeep: nKeep,
+        seqId: seqId,
+        grammar: grammar,
+        imagePath: imagePath,
+        parseThinkingTags: parseThinkingTags,
+        startsInsideThink: startsInsideThink,
       );
-      return;
-    }
-    if (seqId == 0) {
-      _resetPrefillProgress();
-      _lastDoneTtftMs = null;
-      _lastDoneTps = null;
-      _lastDoneGenTimeMs = null;
-      _lastDoneTokenCount = null;
-    }
-    final String effectiveImagePath = imagePath?.trim() ?? '';
-    final Stream<dynamic> rawStream = _isWindowsPlatform
-        ? _windowsGenerateRawEvents(
-            prompt: prompt,
-            maxTokens: maxTokens,
-            temperature: temperature,
-            topK: topK,
-            nKeep: nKeep,
-            seqId: seqId,
-            grammar: grammar,
-            imagePath: effectiveImagePath,
-          )
-        : _eventChannel.receiveBroadcastStream(<String, dynamic>{
-            'prompt': prompt,
-            'maxTokens': maxTokens,
-            'temperature': temperature,
-            'topK': topK,
-            'nKeep': nKeep,
-            'seqId': seqId,
-            'grammar': grammar,
-            'imagePath': effectiveImagePath,
-          });
-    String lastEmittedText = '';
-    try {
-      await for (final dynamic event in rawStream) {
-        if (event is Map) {
-          final aiEvent = AiEvent.fromMap(Map<dynamic, dynamic>.from(event));
-          int? doneTtftMs;
-          double? doneTps;
-          if (event['status'] == 'Loading' && event['prefillTotal'] != null) {
-            _prefillProcessed =
-                LlamaDeviceInfo.parseInt(event['prefillProcessed']);
-            _prefillTotal = LlamaDeviceInfo.parseInt(event['prefillTotal']);
-            _safeNotifyListeners();
-          } else if (aiEvent.status == AiEventStatus.streaming) {
-            _resetPrefillProgress();
-          } else if (aiEvent.status == AiEventStatus.done) {
-            _resetPrefillProgress();
-            final resp = aiEvent.response;
-            final rawResp = event['response'];
-            final respMap = rawResp is Map ? rawResp : null;
-            final tokenCount = resp?.tokenCount ?? 0;
-            final genTimeMs = resp?.generationTimeMs ?? 0;
-            final rawTtft = respMap?['ttftMs'] ?? resp?.ttftMs;
-            final int? parsedTtftMs = rawTtft is num
-                ? rawTtft.toInt()
-                : (rawTtft is String ? int.tryParse(rawTtft) : null);
-            doneTtftMs =
-                (parsedTtftMs != null && parsedTtftMs >= 0) ? parsedTtftMs : null;
-            final int ttftMsForCalc = doneTtftMs ?? 0;
-            final rawTps =
-                respMap?['tps'] ?? respMap?['tokPerSec'] ?? resp?.tokPerSec;
-            final double? nativeTps = rawTps is num && rawTps.toDouble() > 0
-                ? rawTps.toDouble()
-                : null;
-            final int decodeMs = (ttftMsForCalc > 0 && genTimeMs > ttftMsForCalc)
-                ? (genTimeMs - ttftMsForCalc)
-                : genTimeMs;
-            final double tpsVal = nativeTps ??
-                (decodeMs > 0 && tokenCount > 0
-                    ? (tokenCount * 1000.0 / decodeMs)
-                    : 0.0);
-            doneTps = tpsVal > 0 ? tpsVal : null;
-            if (seqId == 0) {
-              _lastDoneTtftMs = doneTtftMs;
-              _lastDoneTps = doneTps;
-              _lastDoneGenTimeMs = genTimeMs > 0 ? genTimeMs : null;
-              _lastDoneTokenCount = tokenCount > 0 ? tokenCount : null;
-            }
-            final tps = tpsVal.toStringAsFixed(1);
-            _log(
-              'info',
-              'GGUF: Generation completed: ${tokenCount}t in ${genTimeMs}ms ($tps t/s, ttft=${doneTtftMs ?? 0}ms)',
-            );
-          } else if (aiEvent.status == AiEventStatus.error) {
-            _resetPrefillProgress();
-            final err = aiEvent.error ?? 'Unknown error';
-            _log('error', 'GGUF: Generation error: $err');
-          }
-
-          if (parseThinkingTags &&
-              (aiEvent.status == AiEventStatus.streaming ||
-                  aiEvent.status == AiEventStatus.done) &&
-              aiEvent.response != null) {
-            final origResp = aiEvent.response!;
-            final bool isDone = aiEvent.status == AiEventStatus.done;
-            final parsed = splitThinkTags(
-              origResp.text,
-              isFinal: isDone,
-              startsInsideThink: startsInsideThink,
-            );
-            final String adjustedChunk;
-            if (parsed.text.startsWith(lastEmittedText)) {
-              adjustedChunk = parsed.text.substring(lastEmittedText.length);
-            } else {
-              adjustedChunk = parsed.text;
-            }
-            lastEmittedText = parsed.text;
-            yield AiEvent(
-              status: aiEvent.status,
-              response: AiResponse(
-                text: parsed.text,
-                chunk: adjustedChunk,
-                tokenCount: origResp.tokenCount,
-                generationTimeMs: origResp.generationTimeMs,
-                finishReason: origResp.finishReason,
-                ttftMs: doneTtftMs ?? origResp.ttftMs,
-                tokPerSec: doneTps ?? origResp.tokPerSec,
-              ),
-              error: aiEvent.error,
-              reason: aiEvent.reason,
-              thought: parsed.thought.isNotEmpty
-                  ? parsed.thought
-                  : aiEvent.thought,
-            );
-          } else if (aiEvent.status == AiEventStatus.done &&
-              aiEvent.response != null) {
-            final origResp = aiEvent.response!;
-            yield AiEvent(
-              status: aiEvent.status,
-              response: AiResponse(
-                text: origResp.text,
-                chunk: origResp.chunk,
-                tokenCount: origResp.tokenCount,
-                generationTimeMs: origResp.generationTimeMs,
-                finishReason: origResp.finishReason,
-                ttftMs: doneTtftMs ?? origResp.ttftMs,
-                tokPerSec: doneTps ?? origResp.tokPerSec,
-              ),
-              error: aiEvent.error,
-              reason: aiEvent.reason,
-              thought: aiEvent.thought,
-            );
-          } else {
-            yield aiEvent;
-          }
-        } else {
-          _resetPrefillProgress();
-          const err = 'Malformed llama event payload';
-          _log('error', 'GGUF: Generation error: $err');
-          yield AiEvent(
-            status: AiEventStatus.error,
-            error: err,
-          );
-        }
-      }
-    } finally {
-      _resetPrefillProgress();
-    }
-  }
 
   Future<String> generateInternalInference({
     required String instructions,
     required String prompt,
     int maxTokens = 256,
     double temperature = 0.3,
-  }) async {
-    if (!_supportsLocalLlama || !isModelLoaded) return '';
-    final messages = <Map<String, String>>[
-      if (instructions.trim().isNotEmpty)
-        {'role': 'system', 'content': instructions},
-      {'role': 'user', 'content': prompt},
-    ];
-    String formattedPrompt = await formatChat(messages);
-    if (supportsThinking) {
-      final trimmedRight = formattedPrompt.trimRight();
-      final isGemma4Model = RegExp(
-        r'gemma[-_ ]?4',
-        caseSensitive: false,
-      ).hasMatch(
-        '${loadedModelPath ?? ''} ${_deviceInfo?.loadedModelDesc ?? ''}',
+  }) =>
+      _generateInternalInferenceImpl(
+        instructions: instructions,
+        prompt: prompt,
+        maxTokens: maxTokens,
+        temperature: temperature,
       );
-      if (trimmedRight.endsWith('<|channel>thought')) {
-        formattedPrompt = '$formattedPrompt<channel|>\n';
-      } else if (trimmedRight.endsWith('<think>')) {
-        formattedPrompt = '$formattedPrompt</think>\n';
-      } else if (isGemma4Model) {
-        formattedPrompt = '$formattedPrompt<|channel>thought\n<channel|>\n';
-      } else if (trimmedRight.endsWith('Assistant:')) {
-        formattedPrompt = '$formattedPrompt <think>\n</think>\n';
-      } else {
-        formattedPrompt = '$formattedPrompt<think>\n</think>\n';
-      }
-    }
-    final completer = Completer<String>();
-    final buffer = StringBuffer();
-    String latestText = '';
-    final sub = generateTextEvents(
-      prompt: formattedPrompt,
-      maxTokens: maxTokens,
-      temperature: temperature,
-      seqId: 1,
-      parseThinkingTags: true,
-    ).listen(
-      (AiEvent event) {
-        if (event.status == AiEventStatus.streaming) {
-          final fullText = event.response?.text ?? '';
-          final chunk = event.response?.chunk ?? '';
-          if (fullText.isNotEmpty) {
-            latestText = fullText;
-          } else if (chunk.isNotEmpty) {
-            buffer.write(chunk);
-          }
-        } else if (event.status == AiEventStatus.done) {
-          final doneText = event.response?.text ?? '';
-          if (doneText.isNotEmpty) {
-            latestText = doneText;
-          }
-          if (!completer.isCompleted) {
-            final result = latestText.isNotEmpty ? latestText : buffer.toString();
-            completer.complete(llama_think.stripResidualThinkTags(result));
-          }
-        } else if (event.status == AiEventStatus.error) {
-          if (!completer.isCompleted) {
-            completer.complete('');
-          }
-        }
-      },
-      onError: (_) {
-        if (!completer.isCompleted) {
-          completer.complete('');
-        }
-      },
-      onDone: () {
-        if (!completer.isCompleted) {
-          final result = latestText.isNotEmpty ? latestText : buffer.toString();
-          completer.complete(llama_think.stripResidualThinkTags(result));
-        }
-      },
-    );
-    try {
-      return await completer.future.timeout(
-        const Duration(seconds: 60),
-        onTimeout: () {
-          unawaited(cancelGeneration());
-          final result = latestText.isNotEmpty ? latestText : buffer.toString();
-          return llama_think.stripResidualThinkTags(result);
-        },
-      );
-    } finally {
-      await sub.cancel();
-    }
-  }
 
-  bool _isDuplicateDownload(String id, String filename) {
-    final lowerName = llama_catalog.ggufBasename(filename).toLowerCase();
-    if (_isDownloading) {
-      if (_activeDownloadId == id) return true;
-      if (_activeDownloadFilename != null &&
-          _activeDownloadFilename!.toLowerCase() == lowerName) {
-        return true;
-      }
-    }
-    for (final q in _downloadQueue) {
-      if (q.id == id) return true;
-      if (llama_catalog.ggufBasename(q.filename).toLowerCase() == lowerName) {
-        return true;
-      }
-    }
-    return false;
-  }
+  void cancelQueuedDownload(String id) => _cancelQueuedDownloadImpl(id);
 
-  void cancelQueuedDownload(String id) {
-    final before = _downloadQueue.length;
-    _downloadQueue.removeWhere((q) => q.id == id);
-    if (_downloadQueue.length != before) {
-      _safeNotifyListeners();
-    }
-  }
-
-  void clearDownloadQueue() {
-    if (_downloadQueue.isEmpty) return;
-    _downloadQueue.clear();
-    _safeNotifyListeners();
-  }
-
-  void _pumpDownloadQueue() {
-    if (_disposed || _isDownloading || _downloadQueue.isEmpty) return;
-    final next = _downloadQueue.removeAt(0);
-    _safeNotifyListeners();
-    unawaited(
-      _runSingleGgufDownload(
-        id: next.id,
-        name: next.displayName,
-        filename: next.filename,
-        url: next.url,
-        expectedBytes: next.expectedBytes,
-        hfToken: next.hfToken,
-      ),
-    );
-  }
+  void clearDownloadQueue() => _clearDownloadQueueImpl();
 
   Future<String?> enqueueDownload({
     required String repoId,
@@ -1177,158 +694,20 @@ class LlamaLocalService extends ChangeNotifier {
     String? mmprojRepoPath,
     String? mmprojFilename,
     int mmprojSizeBytes = 0,
-  }) async {
-    final trimmedRepo = repoId.trim();
-    final List<QueuedGgufDownload> candidates = <QueuedGgufDownload>[];
-
-    if (shardFilenames != null && shardFilenames.length > 1) {
-      final int total = shardFilenames.length;
-      final String baseDisplay =
-          (displayName != null && displayName.trim().isNotEmpty)
-              ? displayName.trim()
-              : llama_catalog.cleanGgufModelDisplayName(filename);
-      for (int i = 0; i < total; i++) {
-        final rawShardPath = shardFilenames[i].trim();
-        if (rawShardPath.isEmpty) continue;
-        final safeShardName = llama_catalog.ggufBasename(rawShardPath);
-        if (safeShardName.isEmpty) continue;
-        final int shardBytes = (shardSizes != null &&
-                i < shardSizes.length &&
-                (shardSizes[i] ?? 0) > 0)
-            ? shardSizes[i]!
-            : 0;
-        final String shardUrl = trimmedRepo.isNotEmpty
-            ? 'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(rawShardPath)}'
-            : rawShardPath;
-        final String shardId =
-            trimmedRepo.isNotEmpty ? '$trimmedRepo:$safeShardName' : safeShardName;
-        candidates.add(
-          QueuedGgufDownload(
-            id: shardId,
-            repoId: trimmedRepo,
-            filename: safeShardName,
-            displayName: '$baseDisplay (${i + 1}/$total)',
-            expectedBytes: shardBytes,
-            shardIndex: i + 1,
-            shardTotal: total,
-            url: shardUrl,
-            hfToken: hfToken,
-          ),
-        );
-      }
-    } else {
-      final rawPath = filename.trim();
-      final safeName = llama_catalog.ggufBasename(rawPath);
-      if (safeName.isEmpty) {
-        _lastError = 'Invalid model filename.';
-        _safeNotifyListeners();
-        return null;
-      }
-      final String resolvedUrl = (url != null && url.trim().isNotEmpty)
-          ? url.trim()
-          : 'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(rawPath)}';
-      final String itemId =
-          trimmedRepo.isNotEmpty ? '$trimmedRepo:$safeName' : safeName;
-      final String itemDisplay =
-          (displayName != null && displayName.trim().isNotEmpty)
-              ? displayName.trim()
-              : llama_catalog.cleanGgufModelDisplayName(safeName);
-      candidates.add(
-        QueuedGgufDownload(
-          id: itemId,
-          repoId: trimmedRepo,
-          filename: safeName,
-          displayName: itemDisplay,
-          expectedBytes:
-              (expectedBytes != null && expectedBytes > 0) ? expectedBytes : 0,
-          shardIndex: 1,
-          shardTotal: 1,
-          url: resolvedUrl,
-          hfToken: hfToken,
-        ),
+  }) =>
+      _enqueueDownloadImpl(
+        repoId: repoId,
+        filename: filename,
+        displayName: displayName,
+        expectedBytes: expectedBytes,
+        shardFilenames: shardFilenames,
+        shardSizes: shardSizes,
+        url: url,
+        hfToken: hfToken,
+        mmprojRepoPath: mmprojRepoPath,
+        mmprojFilename: mmprojFilename,
+        mmprojSizeBytes: mmprojSizeBytes,
       );
-    }
-
-    final String trimmedMmprojPath = mmprojRepoPath?.trim() ?? '';
-    final String trimmedMmprojName = mmprojFilename?.trim() ?? '';
-    if (trimmedMmprojPath.isNotEmpty || trimmedMmprojName.isNotEmpty) {
-      final String rawMmprojPath =
-          trimmedMmprojPath.isNotEmpty ? trimmedMmprojPath : trimmedMmprojName;
-      final String baseMmprojName = trimmedMmprojName.isNotEmpty
-          ? llama_catalog.ggufBasename(trimmedMmprojName)
-          : llama_catalog.ggufBasename(rawMmprojPath);
-      if (baseMmprojName.isNotEmpty) {
-        final String slug = llama_catalog.ggufRepoSlug(trimmedRepo);
-        final String collisionFreeName =
-            slug.isNotEmpty ? '${slug}__$baseMmprojName' : baseMmprojName;
-        final String mmprojUrl =
-            (rawMmprojPath.startsWith('http://') ||
-                    rawMmprojPath.startsWith('https://'))
-                ? rawMmprojPath
-                : 'https://huggingface.co/$trimmedRepo/resolve/main/${Uri.encodeFull(rawMmprojPath)}';
-        final String mmprojId = trimmedRepo.isNotEmpty
-            ? '$trimmedRepo:$collisionFreeName'
-            : collisionFreeName;
-        final String baseDisplay =
-            (displayName != null && displayName.trim().isNotEmpty)
-                ? displayName.trim()
-                : llama_catalog.cleanGgufModelDisplayName(filename);
-        candidates.add(
-          QueuedGgufDownload(
-            id: mmprojId,
-            repoId: trimmedRepo,
-            filename: collisionFreeName,
-            displayName: '$baseDisplay (Vision Projector)',
-            expectedBytes: mmprojSizeBytes > 0 ? mmprojSizeBytes : 0,
-            shardIndex: 1,
-            shardTotal: 1,
-            url: mmprojUrl,
-            hfToken: hfToken,
-          ),
-        );
-      }
-    }
-
-    if (candidates.isEmpty) return null;
-
-    final List<QueuedGgufDownload> toAdd = <QueuedGgufDownload>[];
-    for (final item in candidates) {
-      if (_isDuplicateDownload(item.id, item.filename)) continue;
-      final lowerName = item.filename.toLowerCase();
-      if (toAdd.any(
-        (e) => e.id == item.id || e.filename.toLowerCase() == lowerName,
-      )) {
-        continue;
-      }
-      toAdd.add(item);
-    }
-
-    if (toAdd.isEmpty) return null;
-
-    if (_isDownloading) {
-      _downloadQueue.addAll(toAdd);
-      _log(
-        'info',
-        'GGUF: Queued ${toAdd.length} download(s) (${toAdd.first.displayName}); queue size=${_downloadQueue.length}',
-      );
-      _safeNotifyListeners();
-      return null;
-    }
-
-    final first = toAdd.first;
-    if (toAdd.length > 1) {
-      _downloadQueue.addAll(toAdd.skip(1));
-      _safeNotifyListeners();
-    }
-    return _runSingleGgufDownload(
-      id: first.id,
-      name: first.displayName,
-      filename: first.filename,
-      url: first.url,
-      expectedBytes: first.expectedBytes,
-      hfToken: first.hfToken,
-    );
-  }
 
   Future<String?> downloadFromHuggingFace({
     required String repoId,
@@ -1341,30 +720,28 @@ class LlamaLocalService extends ChangeNotifier {
     String? mmprojRepoPath,
     String? mmprojFilename,
     int mmprojSizeBytes = 0,
-  }) {
-    return enqueueDownload(
-      repoId: repoId,
-      filename: filename,
-      displayName: displayName,
-      expectedBytes: expectedBytes,
-      shardFilenames: shardFilenames,
-      shardSizes: shardSizes,
-      hfToken: hfToken,
-      mmprojRepoPath: mmprojRepoPath,
-      mmprojFilename: mmprojFilename,
-      mmprojSizeBytes: mmprojSizeBytes,
-    );
-  }
+  }) =>
+      enqueueDownload(
+        repoId: repoId,
+        filename: filename,
+        displayName: displayName,
+        expectedBytes: expectedBytes,
+        shardFilenames: shardFilenames,
+        shardSizes: shardSizes,
+        hfToken: hfToken,
+        mmprojRepoPath: mmprojRepoPath,
+        mmprojFilename: mmprojFilename,
+        mmprojSizeBytes: mmprojSizeBytes,
+      );
 
-  Future<String?> downloadPreset(CuratedGgufPreset preset) {
-    return downloadCustomGguf(
-      id: preset.id,
-      name: preset.name,
-      filename: preset.filename,
-      url: preset.url,
-      expectedBytes: preset.approxBytes,
-    );
-  }
+  Future<String?> downloadPreset(CuratedGgufPreset preset) =>
+      downloadCustomGguf(
+        id: preset.id,
+        name: preset.name,
+        filename: preset.filename,
+        url: preset.url,
+        expectedBytes: preset.approxBytes,
+      );
 
   Future<String?> downloadCustomGguf({
     required String id,
@@ -1373,461 +750,18 @@ class LlamaLocalService extends ChangeNotifier {
     required String url,
     int expectedBytes = 0,
     String? hfToken,
-  }) async {
-    final safeFilename = llama_catalog.ggufBasename(filename);
-    if (safeFilename.isEmpty) {
-      _lastError = 'Invalid model filename.';
-      _safeNotifyListeners();
-      return null;
-    }
-
-    if (_isDownloading) {
-      if (!_isDuplicateDownload(id, safeFilename)) {
-        _downloadQueue.add(
-          QueuedGgufDownload(
-            id: id,
-            repoId: '',
-            filename: safeFilename,
-            displayName: name,
-            expectedBytes: expectedBytes > 0 ? expectedBytes : 0,
-            shardIndex: 1,
-            shardTotal: 1,
-            url: url,
-            hfToken: hfToken,
-          ),
-        );
-        _log(
-          'info',
-          'GGUF: Queued $name; queue size=${_downloadQueue.length}',
-        );
-        _safeNotifyListeners();
-      }
-      return null;
-    }
-
-    return _runSingleGgufDownload(
-      id: id,
-      name: name,
-      filename: safeFilename,
-      url: url,
-      expectedBytes: expectedBytes,
-      hfToken: hfToken,
-    );
-  }
-
-  Future<String?> _runSingleGgufDownload({
-    required String id,
-    required String name,
-    required String filename,
-    required String url,
-    int expectedBytes = 0,
-    String? hfToken,
-  }) async {
-    if (_isDownloading) return null;
-    if (_deviceInfo == null || _deviceInfo!.modelsDir.isEmpty) {
-      await refreshStatus();
-    }
-    final modelsDir = _deviceInfo?.modelsDir ?? '';
-    if (modelsDir.isEmpty) {
-      _lastError = 'Models directory is unavailable.';
-      _safeNotifyListeners();
-      Future.microtask(_pumpDownloadQueue);
-      return null;
-    }
-
-    final int freeBytes = _deviceInfo?.freeStorageBytes ?? 0;
-    const int safetyMarginBytes = 256 * 1024 * 1024;
-    if (freeBytes > 0 &&
-        expectedBytes > 0 &&
-        (expectedBytes + safetyMarginBytes) > freeBytes) {
-      _lastError = 'insufficient_storage';
-      _log(
-        'warning',
-        'GGUF: Insufficient storage for $name (need ~${((expectedBytes + safetyMarginBytes) / (1024 * 1024)).round()} MB, free ${(freeBytes / (1024 * 1024)).round()} MB)',
-      );
-      _safeNotifyListeners();
-      Future.microtask(_pumpDownloadQueue);
-      return null;
-    }
-
-    final safeFilename = llama_catalog.ggufBasename(filename);
-    if (safeFilename.isEmpty) {
-      _lastError = 'Invalid model filename.';
-      _safeNotifyListeners();
-      Future.microtask(_pumpDownloadQueue);
-      return null;
-    }
-
-    final int sessionId = ++_downloadSessionSeq;
-    _isDownloading = true;
-    _activeDownloadId = id;
-    _activeDownloadName = name;
-    _activeDownloadFilename = safeFilename;
-    _downloadProgress = 0.0;
-    _downloadReceivedBytes = 0;
-    _downloadTotalBytes = expectedBytes > 0 ? expectedBytes : 0;
-    _resetDownloadSpeedState();
-    final approxMb =
-        expectedBytes > 0 ? (expectedBytes / (1024 * 1024)).round() : 0;
-    _downloadStatusText = approxMb > 0 ? '0 / $approxMb MB' : '0 MB';
-    _lastError = null;
-    _downloadCancelled = false;
-    _safeNotifyListeners();
-    _log(
-      'info',
-      'GGUF: Downloading $name${approxMb > 0 ? ' (~$approxMb MB)' : ''}',
-    );
-
-    DartParallelDownloader? downloader;
-    try {
-      if (_isAndroidPlatform) {
-        final nativeResult = await _tryNativeParallelDownload(
-          id: id,
-          name: name,
-          filename: safeFilename,
-          url: url,
-          expectedBytes: expectedBytes,
-          hfToken: hfToken,
-        );
-        if (nativeResult.handled) {
-          return nativeResult.path;
-        }
-      }
-
-      final dir = Directory(modelsDir);
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-      final finalPath = '${dir.path}${Platform.pathSeparator}$safeFilename';
-      final partFile = File('$finalPath.part');
-      final metaFile = File('$finalPath.part.meta');
-
-      downloader = DartParallelDownloader(
-        connections: 8,
-        minParallelBytes: 16 * 1024 * 1024,
-      );
-      _activeDartDownloader = downloader;
-      if (_downloadCancelled || _disposed) {
-        downloader.cancel(deletePartial: false);
-      }
-
-      final result = await downloader.download(
+  }) =>
+      _downloadCustomGgufImpl(
+        id: id,
+        name: name,
+        filename: filename,
         url: url,
-        finalPath: finalPath,
-        hfToken: hfToken,
         expectedBytes: expectedBytes,
-        renameOnComplete: false,
-        onProgress: (receivedBytes, totalBytes, instantBps) {
-          if (_downloadCancelled || _disposed) return;
-          _downloadReceivedBytes = receivedBytes;
-          if (totalBytes > 0) {
-            _downloadTotalBytes = totalBytes;
-          }
-          _updateEmaSpeed(instantBps);
-          _downloadProgress = _downloadTotalBytes > 0
-              ? (_downloadReceivedBytes / _downloadTotalBytes).clamp(0.0, 1.0)
-              : 0.0;
-          final recMb = (_downloadReceivedBytes / (1024 * 1024)).round();
-          final totalMb = _downloadTotalBytes > 0
-              ? (_downloadTotalBytes / (1024 * 1024)).round().clamp(1, 1 << 30)
-              : 0;
-          _downloadStatusText =
-              totalMb > 0 ? '$recMb / $totalMb MB' : '$recMb MB';
-          _notifyDownloadProgress();
-        },
+        hfToken: hfToken,
       );
 
-      if (_downloadCancelled || _disposed) {
-        _log('warning', 'GGUF: Download cancelled ($name)');
-        return null;
-      }
-
-      final validMagic = await llama_catalog.hasValidGgufMagic(partFile);
-      if (!validMagic) {
-        if (await partFile.exists()) {
-          await partFile.delete();
-        }
-        if (await metaFile.exists()) {
-          await metaFile.delete();
-        }
-        _lastError = 'Downloaded file is not a valid GGUF model.';
-        _log('error', 'GGUF: Download failed ($name): $_lastError');
-        return null;
-      }
-
-      final targetFile = File(finalPath);
-      if (await targetFile.exists()) {
-        await targetFile.delete();
-      }
-      await partFile.rename(finalPath);
-      if (await metaFile.exists()) {
-        try {
-          await metaFile.delete();
-        } catch (_) {
-          // Best-effort cleanup of stale sidecar metadata.
-        }
-      }
-
-      final int finalReceived = result.receivedBytes;
-      final int finalTotal =
-          result.totalBytes > 0 ? result.totalBytes : finalReceived;
-      final int totalMb = finalTotal > 0
-          ? (finalTotal / (1024 * 1024)).round().clamp(1, 1 << 30)
-          : 0;
-
-      _downloadProgress = 1.0;
-      _downloadReceivedBytes = finalReceived;
-      _downloadTotalBytes = finalTotal;
-      _resetDownloadSpeedState();
-      final finalMb = (finalReceived / (1024 * 1024)).round();
-      _downloadStatusText =
-          totalMb > 0 ? '$finalMb / $totalMb MB' : '$finalMb MB';
-      _log(
-        'info',
-        'GGUF: Downloaded $name ($finalMb MB${result.usedParallel ? ', 8x parallel' : ''})',
-      );
-      await refreshStatus();
-      return finalPath;
-    } on DownloadCancelledException {
-      _log('warning', 'GGUF: Download cancelled ($name)');
-      return null;
-    } catch (e) {
-      if (_downloadCancelled) {
-        _log('warning', 'GGUF: Download cancelled ($name)');
-      } else {
-        _lastError = e.toString();
-        _log('error', 'GGUF: Download failed ($name): $_lastError');
-      }
-      return null;
-    } finally {
-      if (downloader != null && identical(_activeDartDownloader, downloader)) {
-        _activeDartDownloader = null;
-      }
-      if (_downloadSessionSeq == sessionId) {
-        _isDownloading = false;
-        _activeDownloadId = null;
-        _activeDownloadName = null;
-        _activeDownloadFilename = null;
-        _resetDownloadSpeedState();
-        _safeNotifyListeners();
-      }
-      if (!_disposed) {
-        Future.microtask(_pumpDownloadQueue);
-      }
-    }
-  }
-
-  Future<({bool handled, String? path})> _tryNativeParallelDownload({
-    required String id,
-    required String name,
-    required String filename,
-    required String url,
-    required int expectedBytes,
-    String? hfToken,
-  }) async {
-    final completer = Completer<String?>();
-    _nativeDownloadCompleter = completer;
-    _usingNativeDownloader = true;
-    bool fallbackToDart = false;
-    int lastSampleBytes = 0;
-    DateTime? lastSampleAt;
-
-    final sub = _downloadEventChannel.receiveBroadcastStream().listen(
-      (dynamic event) {
-        if (event is! Map) return;
-        final eventId = event['id']?.toString();
-        if (eventId != null && eventId.isNotEmpty && eventId != id) return;
-
-        final status = event['status']?.toString() ?? '';
-        final int receivedBytes = LlamaDeviceInfo.parseInt(event['receivedBytes']);
-        final int totalBytesRaw = LlamaDeviceInfo.parseInt(event['totalBytes']);
-        final int totalBytes = totalBytesRaw > 0
-            ? totalBytesRaw
-            : (expectedBytes > 0 ? expectedBytes : _downloadTotalBytes);
-        final rawBps = event['bytesPerSec'];
-        final double bps = rawBps is num
-            ? rawBps.toDouble()
-            : (double.tryParse(rawBps?.toString() ?? '') ?? 0.0);
-
-        final now = DateTime.now();
-        double instantBps = bps > 0 ? bps : 0.0;
-        if (instantBps <= 0 &&
-            lastSampleAt != null &&
-            receivedBytes > lastSampleBytes) {
-          final elapsedMs = now.difference(lastSampleAt!).inMilliseconds;
-          if (elapsedMs > 0) {
-            instantBps =
-                ((receivedBytes - lastSampleBytes) * 1000.0) / elapsedMs;
-          }
-        }
-        if (lastSampleAt == null || receivedBytes > lastSampleBytes) {
-          lastSampleBytes = receivedBytes >= 0 ? receivedBytes : lastSampleBytes;
-          lastSampleAt = now;
-        }
-
-        if (receivedBytes >= 0) {
-          _downloadReceivedBytes = receivedBytes;
-        }
-        if (totalBytes > 0) {
-          _downloadTotalBytes = totalBytes;
-        }
-        _updateEmaSpeed(instantBps);
-        if (_downloadTotalBytes > 0) {
-          _downloadProgress =
-              (_downloadReceivedBytes / _downloadTotalBytes).clamp(0.0, 1.0);
-        }
-        final int recMb = (_downloadReceivedBytes / (1024 * 1024)).round();
-        final int totalMb = _downloadTotalBytes > 0
-            ? (_downloadTotalBytes / (1024 * 1024)).round().clamp(1, 1 << 30)
-            : 0;
-        _downloadStatusText =
-            totalMb > 0 ? '$recMb / $totalMb MB' : '$recMb MB';
-
-        if (status == 'done') {
-          _downloadProgress = 1.0;
-          _resetDownloadSpeedState();
-          final path = event['path']?.toString().trim();
-          _log('info', 'GGUF: Downloaded $name ($recMb MB)');
-          _safeNotifyListeners();
-          if (!completer.isCompleted) {
-            completer.complete(
-              (path != null && path.isNotEmpty) ? path : null,
-            );
-          }
-        } else if (status == 'cancelled') {
-          _resetDownloadSpeedState();
-          _log('warning', 'GGUF: Download cancelled ($name)');
-          _safeNotifyListeners();
-          if (!completer.isCompleted) {
-            completer.complete(null);
-          }
-        } else if (status == 'error') {
-          _resetDownloadSpeedState();
-          final err = event['error']?.toString().trim();
-          _lastError =
-              (err != null && err.isNotEmpty) ? err : 'Download failed.';
-          _log('error', 'GGUF: Download failed ($name): $_lastError');
-          _safeNotifyListeners();
-          if (!completer.isCompleted) {
-            completer.complete(null);
-          }
-        } else {
-          _notifyDownloadProgress();
-        }
-      },
-      onError: (Object error) {
-        if (error is MissingPluginException || error is UnsupportedError) {
-          fallbackToDart = true;
-        } else {
-          _lastError = error.toString();
-          _log('error', 'GGUF: Download failed ($name): $_lastError');
-          _safeNotifyListeners();
-        }
-        if (!completer.isCompleted) {
-          completer.complete(null);
-        }
-      },
-      onDone: () {
-        if (!completer.isCompleted) {
-          completer.complete(null);
-        }
-      },
-    );
-    _nativeDownloadSub = sub;
-
-    try {
-      final trimmedToken = hfToken?.trim();
-      await _methodChannel.invokeMethod<dynamic>(
-        'startParallelDownload',
-        <String, dynamic>{
-          'id': id,
-          'name': name,
-          'filename': filename,
-          'url': url,
-          'hfToken':
-              (trimmedToken != null && trimmedToken.isNotEmpty) ? trimmedToken : null,
-        },
-      );
-
-      final resultPath = await completer.future;
-      if (fallbackToDart) {
-        return (handled: false, path: null);
-      }
-      if (resultPath != null && resultPath.isNotEmpty) {
-        await refreshStatus();
-        return (handled: true, path: resultPath);
-      }
-      return (handled: true, path: null);
-    } on MissingPluginException {
-      return (handled: false, path: null);
-    } on UnsupportedError {
-      return (handled: false, path: null);
-    } catch (e) {
-      if (_downloadCancelled) {
-        _log('warning', 'GGUF: Download cancelled ($name)');
-      } else {
-        _lastError = e.toString();
-        _log('error', 'GGUF: Download failed ($name): $_lastError');
-      }
-      return (handled: true, path: null);
-    } finally {
-      if (identical(_nativeDownloadSub, sub)) {
-        _nativeDownloadSub = null;
-      }
-      try {
-        await sub.cancel();
-      } catch (_) {
-        // Best-effort cleanup of native download stream subscription.
-      }
-      if (identical(_nativeDownloadCompleter, completer)) {
-        _nativeDownloadCompleter = null;
-      }
-      _usingNativeDownloader = false;
-    }
-  }
-
-  void cancelDownload({bool deletePartial = false}) {
-    _downloadCancelled = true;
-    if (_usingNativeDownloader) {
-      _usingNativeDownloader = false;
-      unawaited(
-        _methodChannel
-            .invokeMethod<dynamic>('cancelParallelDownload')
-            .catchError((_) {}),
-      );
-      final sub = _nativeDownloadSub;
-      _nativeDownloadSub = null;
-      if (sub != null) {
-        unawaited(sub.cancel().catchError((_) {}));
-      }
-      final completer = _nativeDownloadCompleter;
-      _nativeDownloadCompleter = null;
-      if (completer != null && !completer.isCompleted) {
-        completer.complete(null);
-      }
-    }
-    final downloader = _activeDartDownloader;
-    _activeDartDownloader = null;
-    downloader?.cancel(deletePartial: deletePartial);
-
-    final client = _activeHttpClient;
-    _activeHttpClient = null;
-    try {
-      client?.close();
-    } catch (_) {
-      // Best-effort cleanup of HTTP client on cancel.
-    }
-    _isDownloading = false;
-    _activeDownloadId = null;
-    _activeDownloadName = null;
-    _activeDownloadFilename = null;
-    _downloadProgress = 0.0;
-    _downloadReceivedBytes = 0;
-    _downloadTotalBytes = 0;
-    _resetDownloadSpeedState();
-    _downloadStatusText = '';
-    _safeNotifyListeners();
-  }
+  void cancelDownload({bool deletePartial = false}) =>
+      _cancelDownloadImpl(deletePartial: deletePartial);
 
   Future<String?> importLocalGguf() async {
     if (!_supportsLocalLlama) return null;
@@ -1991,402 +925,13 @@ class LlamaLocalService extends ChangeNotifier {
     }
   }
 
-  Future<bool> downloadG6NpuKernels() async {
-    if (_isDownloading) return false;
-    if (_deviceInfo == null || _deviceInfo!.kernelsDir.isEmpty) {
-      await refreshStatus();
-    }
-    final kernelsDir = _deviceInfo?.kernelsDir ?? '';
-    if (kernelsDir.isEmpty) {
-      _lastError = 'Kernels directory is unavailable.';
-      _safeNotifyListeners();
-      return false;
-    }
+  Future<bool> downloadG6NpuKernels() => _downloadG6NpuKernelsImpl();
 
-    _isDownloading = true;
-    _activeDownloadId = 'g6_kernels';
-    _activeDownloadName = 'Tensor G6 NPU Kernels';
-    _downloadProgress = 0.0;
-    _downloadReceivedBytes = 0;
-    _downloadTotalBytes = 0;
-    _resetDownloadSpeedState();
-    _downloadStatusText = '0 / 0';
-    _lastError = null;
-    _downloadCancelled = false;
-    _safeNotifyListeners();
-    _log('info', 'GGUF: Downloading Tensor G6 NPU kernels');
+  Future<bool> deleteG6NpuKernels() => _deleteG6NpuKernelsImpl();
 
-    final client = http.Client();
-    _activeHttpClient = client;
+  Future<bool> downloadG4NpuKernels() => _downloadG4NpuKernelsImpl();
 
-    try {
-      const modelsTreeUrl =
-          'https://huggingface.co/api/models/xThr45hx/Tensor_G6-NPU-kernels/tree/main?recursive=true';
-      const datasetsTreeUrl =
-          'https://huggingface.co/api/datasets/xThr45hx/Tensor_G6-NPU-kernels/tree/main?recursive=true';
-
-      String rawBaseUrl =
-          'https://huggingface.co/xThr45hx/Tensor_G6-NPU-kernels/resolve/main/';
-      http.Response treeResp = await client.get(Uri.parse(modelsTreeUrl));
-      if (treeResp.statusCode != 200) {
-        rawBaseUrl =
-            'https://huggingface.co/datasets/xThr45hx/Tensor_G6-NPU-kernels/resolve/main/';
-        treeResp = await client.get(Uri.parse(datasetsTreeUrl));
-      }
-
-      if (_downloadCancelled || _disposed) {
-        _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
-        return false;
-      }
-
-      if (treeResp.statusCode != 200) {
-        _lastError =
-            'Failed to list G6 NPU kernels (HTTP ${treeResp.statusCode}).';
-        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
-        return false;
-      }
-
-      final decoded = jsonDecode(treeResp.body);
-      if (decoded is! List) {
-        _lastError = 'Unexpected kernel repository listing format.';
-        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
-        return false;
-      }
-
-      final filePaths = <String>[];
-      for (final item in decoded) {
-        if (item is! Map) continue;
-        if (item['type']?.toString() != 'file') continue;
-        final relPath = item['path']?.toString().trim() ?? '';
-        if (relPath.isEmpty) continue;
-        final segments = relPath.split('/');
-        if (segments.any((s) => s == '..' || s.isEmpty)) continue;
-        final baseLower = segments.last.toLowerCase();
-        if (baseLower == '.gitattributes' || baseLower == 'readme.md') {
-          continue;
-        }
-        filePaths.add(relPath);
-      }
-
-      if (filePaths.isEmpty) {
-        _lastError = 'No kernel files found in repository.';
-        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
-        return false;
-      }
-
-      final rootDir = Directory(kernelsDir);
-      if (!await rootDir.exists()) {
-        await rootDir.create(recursive: true);
-      }
-
-      final int totalFiles = filePaths.length;
-      int completed = 0;
-      _downloadStatusText = '0 / $totalFiles';
-      _safeNotifyListeners();
-
-      for (final relPath in filePaths) {
-        if (_downloadCancelled || _disposed) {
-          _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
-          return false;
-        }
-
-        final encodedPath = relPath
-            .split('/')
-            .map(Uri.encodeComponent)
-            .join('/');
-        final fileUrl = Uri.parse('$rawBaseUrl$encodedPath');
-        final outFile = File(
-          '$kernelsDir${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}',
-        );
-        if (!await outFile.parent.exists()) {
-          await outFile.parent.create(recursive: true);
-        }
-
-        final request = http.Request('GET', fileUrl);
-        final streamed = await client.send(request);
-        if (streamed.statusCode != 200) {
-          _lastError =
-              'Failed to download kernel "$relPath" (HTTP ${streamed.statusCode}).';
-          _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
-          return false;
-        }
-
-        final sink = outFile.openWrite();
-        try {
-          await for (final chunk in streamed.stream) {
-            if (_downloadCancelled || _disposed) break;
-            sink.add(chunk);
-          }
-          await sink.flush();
-        } finally {
-          await sink.close();
-        }
-
-        if (_downloadCancelled || _disposed) {
-          _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
-          return false;
-        }
-
-        completed++;
-        _downloadProgress = (completed / totalFiles).clamp(0.0, 1.0);
-        _downloadStatusText = '$completed / $totalFiles';
-        _safeNotifyListeners();
-      }
-
-      _log('info', 'GGUF: Downloaded Tensor G6 NPU kernels ($totalFiles files)');
-      await refreshStatus();
-      return true;
-    } catch (e) {
-      if (_downloadCancelled) {
-        _log('warning', 'GGUF: Tensor G6 NPU kernel download cancelled');
-      } else {
-        _lastError = e.toString();
-        _log('error', 'GGUF: Tensor G6 NPU kernel download failed: $_lastError');
-      }
-      return false;
-    } finally {
-      try {
-        client.close();
-      } catch (_) {
-        // Best-effort cleanup of HTTP client.
-      }
-      if (identical(_activeHttpClient, client)) {
-        _activeHttpClient = null;
-      }
-      _isDownloading = false;
-      _activeDownloadId = null;
-      _activeDownloadName = null;
-      _activeDownloadFilename = null;
-      _resetDownloadSpeedState();
-      _safeNotifyListeners();
-      if (!_disposed) {
-        Future.microtask(_pumpDownloadQueue);
-      }
-    }
-  }
-
-  Future<bool> deleteG6NpuKernels() async {
-    if (!_isAndroidPlatform) return false;
-    try {
-      final res = await _methodChannel.invokeMethod<dynamic>('deleteNpuKernels');
-      await refreshStatus();
-      return res == true;
-    } on MissingPluginException {
-      return false;
-    } on UnsupportedError {
-      return false;
-    } catch (e) {
-      _lastError = e.toString();
-      _safeNotifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> downloadG4NpuKernels() async {
-    if (_isDownloading) return false;
-    if (_deviceInfo == null || (_deviceInfo!.g4KernelsDir ?? '').isEmpty) {
-      await refreshStatus();
-    }
-    final g4KernelsDir = _deviceInfo?.g4KernelsDir ?? '';
-    if (g4KernelsDir.isEmpty) {
-      _lastError = 'Tensor G4 kernels directory is unavailable.';
-      _safeNotifyListeners();
-      return false;
-    }
-
-    _isDownloading = true;
-    _activeDownloadId = 'g4_kernels';
-    _activeDownloadName = 'Tensor G4 NPU Kernels';
-    _downloadProgress = 0.0;
-    _downloadReceivedBytes = 0;
-    _downloadTotalBytes = 0;
-    _resetDownloadSpeedState();
-    _downloadStatusText = '0 / 0';
-    _lastError = null;
-    _downloadCancelled = false;
-    _safeNotifyListeners();
-    _log('info', 'GGUF: Downloading Tensor G4 NPU kernels');
-
-    final client = http.Client();
-    _activeHttpClient = client;
-
-    try {
-      const modelsTreeUrl =
-          'https://huggingface.co/api/models/xThr45hx/Tensor_G4-NPU-kernels/tree/main/g4npu_kernels16?recursive=true';
-      const datasetsTreeUrl =
-          'https://huggingface.co/api/datasets/xThr45hx/Tensor_G4-NPU-kernels/tree/main/g4npu_kernels16?recursive=true';
-
-      String rawBaseUrl =
-          'https://huggingface.co/xThr45hx/Tensor_G4-NPU-kernels/resolve/main/';
-      http.Response treeResp = await client.get(Uri.parse(modelsTreeUrl));
-      if (treeResp.statusCode != 200) {
-        rawBaseUrl =
-            'https://huggingface.co/datasets/xThr45hx/Tensor_G4-NPU-kernels/resolve/main/';
-        treeResp = await client.get(Uri.parse(datasetsTreeUrl));
-      }
-
-      if (_downloadCancelled || _disposed) {
-        _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
-        return false;
-      }
-
-      if (treeResp.statusCode != 200) {
-        _lastError =
-            'Failed to list G4 NPU kernels (HTTP ${treeResp.statusCode}).';
-        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
-        return false;
-      }
-
-      final decoded = jsonDecode(treeResp.body);
-      if (decoded is! List) {
-        _lastError = 'Unexpected G4 kernel repository listing format.';
-        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
-        return false;
-      }
-
-      final filePaths = <String>[];
-      for (final item in decoded) {
-        if (item is! Map) continue;
-        if (item['type']?.toString() != 'file') continue;
-        final relPath = item['path']?.toString().trim() ?? '';
-        if (relPath.isEmpty) continue;
-        final segments = relPath.split('/');
-        if (segments.any((s) => s == '..' || s.isEmpty)) continue;
-        final baseLower = segments.last.toLowerCase();
-        if (baseLower == '.gitattributes' || baseLower == 'readme.md') {
-          continue;
-        }
-        filePaths.add(relPath);
-      }
-
-      if (filePaths.isEmpty) {
-        _lastError = 'No G4 kernel files found in repository.';
-        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
-        return false;
-      }
-
-      // Download manifest.txt last so it serves as an atomic completion marker.
-      filePaths.sort((a, b) {
-        final aIsManifest = a.split('/').last.toLowerCase() == 'manifest.txt';
-        final bIsManifest = b.split('/').last.toLowerCase() == 'manifest.txt';
-        if (aIsManifest == bIsManifest) return a.compareTo(b);
-        return aIsManifest ? 1 : -1;
-      });
-
-      final rootDir = Directory(g4KernelsDir);
-      if (!await rootDir.exists()) {
-        await rootDir.create(recursive: true);
-      }
-
-      final int totalFiles = filePaths.length;
-      int completed = 0;
-      _downloadStatusText = '0 / $totalFiles';
-      _safeNotifyListeners();
-
-      const String treePrefix = 'g4npu_kernels16/';
-      for (final relPath in filePaths) {
-        if (_downloadCancelled || _disposed) {
-          _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
-          return false;
-        }
-
-        final String localRelPath = relPath.startsWith(treePrefix)
-            ? relPath.substring(treePrefix.length)
-            : relPath;
-        if (localRelPath.isEmpty) continue;
-
-        final encodedPath = relPath
-            .split('/')
-            .map(Uri.encodeComponent)
-            .join('/');
-        final fileUrl = Uri.parse('$rawBaseUrl$encodedPath');
-        final outFile = File(
-          '$g4KernelsDir${Platform.pathSeparator}${localRelPath.replaceAll('/', Platform.pathSeparator)}',
-        );
-        if (!await outFile.parent.exists()) {
-          await outFile.parent.create(recursive: true);
-        }
-
-        final request = http.Request('GET', fileUrl);
-        final streamed = await client.send(request);
-        if (streamed.statusCode != 200) {
-          _lastError =
-              'Failed to download G4 kernel "$relPath" (HTTP ${streamed.statusCode}).';
-          _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
-          return false;
-        }
-
-        final sink = outFile.openWrite();
-        try {
-          await for (final chunk in streamed.stream) {
-            if (_downloadCancelled || _disposed) break;
-            sink.add(chunk);
-          }
-          await sink.flush();
-        } finally {
-          await sink.close();
-        }
-
-        if (_downloadCancelled || _disposed) {
-          _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
-          return false;
-        }
-
-        completed++;
-        _downloadProgress = (completed / totalFiles).clamp(0.0, 1.0);
-        _downloadStatusText = '$completed / $totalFiles';
-        _safeNotifyListeners();
-      }
-
-      _log('info', 'GGUF: Downloaded Tensor G4 NPU kernels ($totalFiles files)');
-      await refreshStatus();
-      return true;
-    } catch (e) {
-      if (_downloadCancelled) {
-        _log('warning', 'GGUF: Tensor G4 NPU kernel download cancelled');
-      } else {
-        _lastError = e.toString();
-        _log('error', 'GGUF: Tensor G4 NPU kernel download failed: $_lastError');
-      }
-      return false;
-    } finally {
-      try {
-        client.close();
-      } catch (_) {
-        // Best-effort cleanup of HTTP client.
-      }
-      if (identical(_activeHttpClient, client)) {
-        _activeHttpClient = null;
-      }
-      _isDownloading = false;
-      _activeDownloadId = null;
-      _activeDownloadName = null;
-      _activeDownloadFilename = null;
-      _resetDownloadSpeedState();
-      _safeNotifyListeners();
-      if (!_disposed) {
-        Future.microtask(_pumpDownloadQueue);
-      }
-    }
-  }
-
-  Future<bool> removeG4NpuKernels() async {
-    if (!_isAndroidPlatform) return false;
-    try {
-      final res =
-          await _methodChannel.invokeMethod<dynamic>('removeG4NpuKernels');
-      await refreshStatus();
-      return res == true;
-    } on MissingPluginException {
-      return false;
-    } on UnsupportedError {
-      return false;
-    } catch (e) {
-      _lastError = e.toString();
-      _safeNotifyListeners();
-      return false;
-    }
-  }
+  Future<bool> removeG4NpuKernels() => _removeG4NpuKernelsImpl();
 
   @override
   void dispose() {
