@@ -43,6 +43,103 @@ extension AIEngineRemoteApi on AIEngine {
     return 'Remote API';
   }
 
+  RemoteApiProviderProfile? get _pingTargetRemoteApiProfile {
+    final active = activeRemoteApiProfile;
+    if (active != null && active.normalizedBaseUrl.isNotEmpty) {
+      return active;
+    }
+    for (final profile in remoteApiProfiles) {
+      if (profile.normalizedBaseUrl.isNotEmpty) {
+        return profile;
+      }
+    }
+    return null;
+  }
+
+  RemotePingResult? get remoteApiPingResult {
+    final target = _pingTargetRemoteApiProfile;
+    if (target == null) return null;
+    return remoteApiService.pingResultForProfile(target.id) ??
+        (remoteApiService.lastPingProfileId == target.id
+            ? remoteApiService.lastPingResult
+            : null);
+  }
+
+  RemotePingResult? remoteApiPingResultFor(String profileId) =>
+      remoteApiService.pingResultForProfile(profileId);
+
+  bool? get remoteApiReachable => remoteApiPingResult?.reachable;
+  int? get remoteApiPingLatencyMs => remoteApiPingResult?.latencyMs;
+  String? get remoteApiPingError => remoteApiPingResult?.error;
+  bool get isPingingRemoteApi => remoteApiService.isPinging;
+
+  /// Starts or stops the 60-second periodic Remote API reachability ping timer
+  /// based on whether a non-empty Remote API profile is configured.
+  ///
+  /// Never starts periodic timers in unit tests (`isFlutterTestHost`), Demo
+  /// Mode, or after engine disposal.
+  void syncRemoteApiPingTimer() {
+    if (_disposed || isDemoMode || isFlutterTestHost) {
+      remoteApiService.stopPeriodicPing();
+      return;
+    }
+    final target = _pingTargetRemoteApiProfile;
+    if (target == null) {
+      remoteApiService.stopPeriodicPing();
+      return;
+    }
+    remoteApiService.startPeriodicPing(
+      interval: const Duration(seconds: 60),
+      onTick: () async {
+        if (_disposed || isDemoMode || isAppInBackground) return;
+        await pingRemoteApiNow(silent: true);
+      },
+    );
+  }
+
+  void stopRemoteApiPingTimer() {
+    remoteApiService.stopPeriodicPing();
+  }
+
+  /// Performs a deduplicated lightweight reachability ping against the active
+  /// (or first configured) Remote API profile.
+  Future<RemotePingResult?> pingRemoteApiNow({
+    bool silent = false,
+    RemoteApiProviderProfile? profileOverride,
+  }) async {
+    if (_disposed || isDemoMode) return null;
+    final target = profileOverride ?? _pingTargetRemoteApiProfile;
+    if (target == null || target.normalizedBaseUrl.isEmpty) {
+      remoteApiService.stopPeriodicPing();
+      return null;
+    }
+    if (remoteApiService.isPinging) {
+      return remoteApiService.pingResultForProfile(target.id) ??
+          remoteApiPingResult;
+    }
+
+    final prev = remoteApiService.pingResultForProfile(target.id);
+    remoteApiService.setPinging(true, notify: !silent);
+    try {
+      final result = await remoteApiService.pingEndpoint(profile: target);
+      if (_disposed) return result;
+      final bool changed = prev == null ||
+          prev.reachable != result.reachable ||
+          prev.error != result.error;
+      remoteApiService.setPinging(false, notify: false);
+      remoteApiService.recordPingResult(
+        target.id,
+        result,
+        notify: changed || !silent,
+      );
+      return result;
+    } finally {
+      if (!_disposed && remoteApiService.isPinging) {
+        remoteApiService.setPinging(false, notify: !silent);
+      }
+    }
+  }
+
   /// Upserts a Remote API provider profile (minting an ID if blank) and
   /// persists it to `AppConfig`.
   Future<void> saveRemoteApiProfile(RemoteApiProviderProfile profile) async {
@@ -62,6 +159,10 @@ extension AIEngineRemoteApi on AIEngine {
     }
     config.remoteApiProfiles = list;
     await config.saveRemoteApiConfig();
+    syncRemoteApiPingTimer();
+    if (!isFlutterTestHost && !isDemoMode && normalized.normalizedBaseUrl.isNotEmpty) {
+      unawaited(pingRemoteApiNow(silent: true, profileOverride: normalized));
+    }
     unawaited(
       log(
         'model',
@@ -90,6 +191,8 @@ extension AIEngineRemoteApi on AIEngine {
       }
     }
     await config.saveRemoteApiConfig();
+    remoteApiService.clearPingState(profileId: trimmedId, notify: false);
+    syncRemoteApiPingTimer();
     unawaited(
       log(
         'model',
@@ -152,6 +255,10 @@ extension AIEngineRemoteApi on AIEngine {
     isInitialized = true;
     isError = false;
     status = '';
+    syncRemoteApiPingTimer();
+    if (!isFlutterTestHost && !isDemoMode) {
+      unawaited(pingRemoteApiNow(silent: true, profileOverride: profile));
+    }
 
     unawaited(
       log(

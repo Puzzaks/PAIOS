@@ -22,6 +22,19 @@ class RemoteApiModelSettingsPage extends StatefulWidget {
 
 class _RemoteApiModelSettingsPageState
     extends State<RemoteApiModelSettingsPage> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final engine = context.read<AIEngine>();
+      if (engine.remoteApiProfiles.isNotEmpty) {
+        engine.syncRemoteApiPingTimer();
+        unawaited(engine.pingRemoteApiNow(silent: true));
+      }
+    });
+  }
+
   IconData _presetIcon(String presetId) {
     switch (presetId) {
       case 'google_ai_studio':
@@ -425,6 +438,130 @@ class _RemoteApiModelSettingsPageState
     }
   }
 
+  Widget _buildReachabilityStatusCard(
+    BuildContext context,
+    AIEngine engine,
+    RemoteApiProviderProfile targetProfile,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final RemotePingResult? ping =
+        engine.remoteApiPingResultFor(targetProfile.id) ??
+            engine.remoteApiPingResult;
+    final bool isPinging = engine.isPingingRemoteApi;
+
+    final Color bgColor;
+    final Color fgColor;
+    final IconData statusIcon;
+    final String statusTitle;
+    final String statusSubtitle;
+
+    if (isPinging && ping == null) {
+      bgColor = colorScheme.surfaceContainerHighest;
+      fgColor = colorScheme.onSurfaceVariant;
+      statusIcon = Icons.wifi_tethering_rounded;
+      statusTitle = 'Checking reachability...';
+      statusSubtitle = '${targetProfile.name} • ${targetProfile.hostLabel}';
+    } else if (ping != null && ping.reachable) {
+      bgColor = colorScheme.tertiaryContainer;
+      fgColor = colorScheme.onTertiaryContainer;
+      statusIcon = Icons.cloud_done_rounded;
+      final latency = ping.latencyMs != null ? ' • ${ping.latencyMs} ms' : '';
+      statusTitle = 'Online$latency';
+      statusSubtitle = '${targetProfile.name} • ${targetProfile.hostLabel}';
+    } else if (ping != null && !ping.reachable) {
+      bgColor = colorScheme.errorContainer;
+      fgColor = colorScheme.onErrorContainer;
+      statusIcon = Icons.cloud_off_rounded;
+      final err = (ping.error != null && ping.error!.trim().isNotEmpty)
+          ? ' — ${ping.error}'
+          : '';
+      statusTitle = 'Unreachable$err';
+      statusSubtitle = '${targetProfile.name} • ${targetProfile.hostLabel}';
+    } else {
+      bgColor = colorScheme.surfaceContainerHighest;
+      fgColor = colorScheme.onSurfaceVariant;
+      statusIcon = Icons.cloud_queue_rounded;
+      statusTitle = 'Status not checked';
+      statusSubtitle = '${targetProfile.name} • ${targetProfile.hostLabel}';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: isPinging && ping == null
+                ? Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: fgColor,
+                    ),
+                  )
+                : Icon(statusIcon, size: 20, color: fgColor),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  statusTitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: (ping != null && !ping.reachable)
+                        ? colorScheme.error
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  statusSubtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Recheck connection',
+            onPressed: isPinging
+                ? null
+                : () {
+                    HapticFeedback.lightImpact();
+                    unawaited(
+                      engine.pingRemoteApiNow(profileOverride: targetProfile),
+                    );
+                  },
+            icon: isPinging
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colorScheme.primary,
+                    ),
+                  )
+                : const Icon(Icons.refresh_rounded, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildProfileTile(
     BuildContext context,
     AIEngine engine,
@@ -434,6 +571,8 @@ class _RemoteApiModelSettingsPageState
     final textTheme = Theme.of(context).textTheme;
     final bool isActiveProfile = engine.isRemoteApiBackend &&
         engine.activeRemoteApiProfile?.id == profile.id;
+    final RemotePingResult? profilePing =
+        engine.remoteApiPingResultFor(profile.id);
     final String effectiveModel = isActiveProfile
         ? engine.activeRemoteApiModelId
         : (profile.defaultModel.isNotEmpty
@@ -539,6 +678,18 @@ class _RemoteApiModelSettingsPageState
                               color: colorScheme.onSurfaceVariant,
                             ),
                           ),
+                        if (profilePing != null)
+                          Text(
+                            profilePing.reachable
+                                ? '• Online${profilePing.latencyMs != null ? ' (${profilePing.latencyMs} ms)' : ''}'
+                                : '• Unreachable',
+                            style: textTheme.labelSmall?.copyWith(
+                              color: profilePing.reachable
+                                  ? colorScheme.tertiary
+                                  : colorScheme.error,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                       ],
                     ),
                   ],
@@ -618,6 +769,9 @@ class _RemoteApiModelSettingsPageState
     return Consumer<AIEngine>(
       builder: (context, engine, _) {
         final profiles = engine.remoteApiProfiles;
+        final RemoteApiProviderProfile? statusTarget =
+            engine.activeRemoteApiProfile ??
+                (profiles.isNotEmpty ? profiles.first : null);
 
         return SliverPageScaffold(
           title: 'Remote OpenAI API (BYOK)',
@@ -626,6 +780,12 @@ class _RemoteApiModelSettingsPageState
           bottomSpacing: 40,
           children: [
             const SizedBox(height: 12),
+            if (statusTarget != null) ...[
+              cards.cardGroup([
+                _buildReachabilityStatusCard(context, engine, statusTarget),
+              ]),
+              const SizedBox(height: 12),
+            ],
             cards.cardGroup([
               Padding(
                 padding: const EdgeInsets.symmetric(

@@ -294,10 +294,12 @@ class AiCoreModelSettingsPage extends StatelessWidget {
             (engine.modelInfo.isEmpty ||
                 engine.modelInfo["isDemoMode"] == true);
 
+        final Color embeddedBg =
+            Theme.of(context).colorScheme.surfaceContainerLowest;
         return Scaffold(
-          backgroundColor: embedded ? Colors.transparent : null,
+          backgroundColor: embedded ? embeddedBg : null,
           appBar: AppBar(
-            backgroundColor: embedded ? Colors.transparent : null,
+            backgroundColor: embedded ? embeddedBg : null,
             title: Text(engine.dict.value("settings_model_aicore_title")),
           ),
           body: SingleChildScrollView(

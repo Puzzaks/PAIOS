@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -37,7 +38,12 @@ class ModelSettingsState extends State<ModelSettings> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<AIEngine>().llamaService.refreshStatus();
+      final engine = context.read<AIEngine>();
+      engine.llamaService.refreshStatus();
+      if (engine.remoteApiProfiles.isNotEmpty) {
+        engine.syncRemoteApiPingTimer();
+        unawaited(engine.pingRemoteApiNow(silent: true));
+      }
     });
   }
   bool get _isWindows {
@@ -97,10 +103,23 @@ class ModelSettingsState extends State<ModelSettings> {
     final IconData badgeIcon;
 
     if (isRemoteApi) {
-      badgeLabel = engine.activeRemoteApiProfile?.name ?? 'Remote API';
-      badgeBg = colorScheme.tertiaryContainer;
-      badgeFg = colorScheme.onTertiaryContainer;
-      badgeIcon = Icons.cloud_outlined;
+      if (engine.remoteApiReachable == false) {
+        badgeLabel = 'Unreachable';
+        badgeBg = colorScheme.errorContainer;
+        badgeFg = colorScheme.onErrorContainer;
+        badgeIcon = Icons.cloud_off_rounded;
+      } else if (engine.remoteApiReachable == true) {
+        final int? latency = engine.remoteApiPingLatencyMs;
+        badgeLabel = latency != null ? 'Online • $latency ms' : 'Online';
+        badgeBg = colorScheme.tertiaryContainer;
+        badgeFg = colorScheme.onTertiaryContainer;
+        badgeIcon = Icons.cloud_done_rounded;
+      } else {
+        badgeLabel = engine.activeRemoteApiProfile?.name ?? 'Remote API';
+        badgeBg = colorScheme.tertiaryContainer;
+        badgeFg = colorScheme.onTertiaryContainer;
+        badgeIcon = Icons.cloud_outlined;
+      }
     } else if (isLlama) {
       if ((isG6 && kernelsInstalled) || (npuActive && isG6)) {
         badgeLabel = engine.dict.value("gguf_device_npu_ready");
@@ -350,12 +369,35 @@ class ModelSettingsState extends State<ModelSettings> {
                 ),
               CardContents.tapIcon(
                 title: 'Remote OpenAI API (BYOK)',
-                subtitle: engine.remoteApiProfiles.isEmpty
-                    ? 'Google AI Studio, Ollama, LM Studio, OpenRouter, OpenAI'
-                    : '${engine.remoteApiProfiles.length} saved provider profile${engine.remoteApiProfiles.length == 1 ? '' : 's'}',
-                icon: Icons.cloud_outlined,
-                colorBG: colorScheme.tertiaryContainer,
-                color: colorScheme.onTertiaryContainer,
+                subtitle: () {
+                  if (engine.remoteApiProfiles.isEmpty) {
+                    return 'Google AI Studio, Ollama, LM Studio, OpenRouter, OpenAI';
+                  }
+                  final String countLabel =
+                      '${engine.remoteApiProfiles.length} saved profile${engine.remoteApiProfiles.length == 1 ? '' : 's'}';
+                  if (engine.remoteApiReachable == true) {
+                    final int? ms = engine.remoteApiPingLatencyMs;
+                    return '$countLabel • Online${ms != null ? ' • $ms ms' : ''}';
+                  }
+                  if (engine.remoteApiReachable == false) {
+                    return '$countLabel • Unreachable';
+                  }
+                  if (engine.isPingingRemoteApi) {
+                    return '$countLabel • Checking...';
+                  }
+                  return countLabel;
+                }(),
+                icon: engine.remoteApiReachable == false
+                    ? Icons.cloud_off_rounded
+                    : (engine.remoteApiReachable == true
+                        ? Icons.cloud_done_outlined
+                        : Icons.cloud_outlined),
+                colorBG: engine.remoteApiReachable == false
+                    ? colorScheme.errorContainer
+                    : colorScheme.tertiaryContainer,
+                color: engine.remoteApiReachable == false
+                    ? colorScheme.onErrorContainer
+                    : colorScheme.onTertiaryContainer,
                 trailing: Icon(
                   Icons.chevron_right_rounded,
                   color: colorScheme.onSurfaceVariant,

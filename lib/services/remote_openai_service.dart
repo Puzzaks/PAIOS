@@ -141,6 +141,22 @@ class RemoteApiProviderProfile {
       'RemoteApiProviderProfile(id=$id, name=$name, preset=$presetId, host=$hostLabel, defaultModel=$defaultModel, hasKey=$hasApiKey)';
 }
 
+/// Immutable result of a lightweight `/models` reachability ping against a
+/// Remote OpenAI-compatible (BYOK) endpoint.
+class RemotePingResult {
+  final bool reachable;
+  final int? latencyMs;
+  final String? error;
+  final DateTime checkedAt;
+
+  const RemotePingResult({
+    required this.reachable,
+    this.latencyMs,
+    this.error,
+    required this.checkedAt,
+  });
+}
+
 /// Client for OpenAI-compatible remote and LAN endpoints (Google AI Studio,
 /// Ollama, LM Studio, OpenRouter, OpenAI, or any custom `/v1` server).
 class RemoteOpenAiService extends ChangeNotifier {
@@ -211,6 +227,13 @@ class RemoteOpenAiService extends ChangeNotifier {
   bool _disposed = false;
   String? _lastError;
 
+  RemotePingResult? _lastPingResult;
+  String? _lastPingProfileId;
+  final Map<String, RemotePingResult> _profilePingResults =
+      <String, RemotePingResult>{};
+  bool _isPinging = false;
+  Timer? _pingTimer;
+
   int? _lastDoneTtftMs;
   double? _lastDoneTps;
   int? _lastDoneGenTimeMs;
@@ -218,10 +241,76 @@ class RemoteOpenAiService extends ChangeNotifier {
 
   bool get isGenerating => _isGenerating;
   String? get lastError => _lastError;
+  RemotePingResult? get lastPingResult => _lastPingResult;
+  String? get lastPingProfileId => _lastPingProfileId;
+  bool get isPinging => _isPinging;
   int? get lastDoneTtftMs => _lastDoneTtftMs;
   double? get lastDoneTps => _lastDoneTps;
   int? get lastDoneGenTimeMs => _lastDoneGenTimeMs;
   int? get lastDoneTokenCount => _lastDoneTokenCount;
+
+  RemotePingResult? pingResultForProfile(String profileId) =>
+      _profilePingResults[profileId];
+
+  void setPinging(bool value, {bool notify = true}) {
+    if (_isPinging == value) return;
+    _isPinging = value;
+    if (notify) {
+      _safeNotifyListeners();
+    }
+  }
+
+  void recordPingResult(
+    String profileId,
+    RemotePingResult result, {
+    bool notify = true,
+  }) {
+    _lastPingResult = result;
+    _lastPingProfileId = profileId;
+    if (profileId.isNotEmpty) {
+      _profilePingResults[profileId] = result;
+    }
+    if (notify) {
+      _safeNotifyListeners();
+    }
+  }
+
+  void clearPingState({String? profileId, bool notify = true}) {
+    if (profileId == null || profileId.isEmpty) {
+      _lastPingResult = null;
+      _lastPingProfileId = null;
+      _profilePingResults.clear();
+    } else {
+      _profilePingResults.remove(profileId);
+      if (_lastPingProfileId == profileId) {
+        _lastPingResult = null;
+        _lastPingProfileId = null;
+      }
+    }
+    if (notify) {
+      _safeNotifyListeners();
+    }
+  }
+
+  void startPeriodicPing({
+    required Duration interval,
+    required Future<void> Function() onTick,
+  }) {
+    stopPeriodicPing();
+    if (_disposed) return;
+    _pingTimer = Timer.periodic(interval, (_) {
+      if (_disposed) {
+        stopPeriodicPing();
+        return;
+      }
+      unawaited(onTick());
+    });
+  }
+
+  void stopPeriodicPing() {
+    _pingTimer?.cancel();
+    _pingTimer = null;
+  }
 
   void _log(String level, String message) {
     onLog?.call(level, message);
@@ -394,12 +483,142 @@ class RemoteOpenAiService extends ChangeNotifier {
     }
   }
 
+  String _conciseNetworkError(Object error, String apiKey) {
+    final String raw = _sanitizeError(error, apiKey);
+    final String lower = raw.toLowerCase();
+    if (lower.contains('refused')) return 'Connection refused';
+    if (lower.contains('failed host lookup') ||
+        lower.contains('no address associated') ||
+        lower.contains('name or service not known')) {
+      return 'Host not found';
+    }
+    if (lower.contains('network is unreachable') ||
+        lower.contains('no route to host')) {
+      return 'Network unreachable';
+    }
+    if (lower.contains('connection reset') ||
+        lower.contains('broken pipe') ||
+        lower.contains('closed before full header')) {
+      return 'Connection closed';
+    }
+    if (lower.contains('handshake') || lower.contains('certificate')) {
+      return 'TLS/SSL error';
+    }
+    final cleaned = raw
+        .replaceFirst(RegExp(r'^(SocketException|ClientException):\s*'), '')
+        .trim();
+    if (cleaned.length > 64) {
+      return '${cleaned.substring(0, 61)}...';
+    }
+    return cleaned.isEmpty ? 'Connection error' : cleaned;
+  }
+
+  /// Performs a lightweight `GET <baseUrl>/models` reachability check with no
+  /// heavy JSON body parsing.
+  Future<RemotePingResult> pingEndpoint({
+    required RemoteApiProviderProfile profile,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    final uri = _buildEndpointUri(profile, '/models');
+    if (uri == null || (!uri.isScheme('http') && !uri.isScheme('https'))) {
+      return RemotePingResult(
+        reachable: false,
+        error: 'Invalid Base URL',
+        checkedAt: DateTime.now(),
+      );
+    }
+
+    final client = http.Client();
+    final sw = Stopwatch()..start();
+    try {
+      final resp = await client
+          .get(uri, headers: _buildHeaders(profile))
+          .timeout(timeout);
+      sw.stop();
+      final int latency = sw.elapsedMilliseconds;
+
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        return RemotePingResult(
+          reachable: true,
+          latencyMs: latency,
+          checkedAt: DateTime.now(),
+        );
+      }
+      if (resp.statusCode == 401 || resp.statusCode == 403) {
+        return RemotePingResult(
+          reachable: false,
+          latencyMs: latency,
+          error: 'Auth failed (${resp.statusCode})',
+          checkedAt: DateTime.now(),
+        );
+      }
+      if (resp.statusCode == 404) {
+        return RemotePingResult(
+          reachable: false,
+          latencyMs: latency,
+          error: 'Endpoint not found (404)',
+          checkedAt: DateTime.now(),
+        );
+      }
+      return RemotePingResult(
+        reachable: false,
+        latencyMs: latency,
+        error: 'HTTP ${resp.statusCode}',
+        checkedAt: DateTime.now(),
+      );
+    } on TimeoutException {
+      sw.stop();
+      return RemotePingResult(
+        reachable: false,
+        error: 'Timed out',
+        checkedAt: DateTime.now(),
+      );
+    } on HandshakeException {
+      sw.stop();
+      return RemotePingResult(
+        reachable: false,
+        error: 'TLS/SSL error',
+        checkedAt: DateTime.now(),
+      );
+    } on SocketException catch (e) {
+      sw.stop();
+      return RemotePingResult(
+        reachable: false,
+        error: _conciseNetworkError(
+          e.osError?.message.isNotEmpty == true ? e.osError!.message : e.message,
+          profile.apiKey,
+        ),
+        checkedAt: DateTime.now(),
+      );
+    } catch (e) {
+      sw.stop();
+      return RemotePingResult(
+        reachable: false,
+        error: _conciseNetworkError(e, profile.apiKey),
+        checkedAt: DateTime.now(),
+      );
+    } finally {
+      client.close();
+    }
+  }
+
   /// Tests connectivity and returns latency + sorted model list.
   Future<({bool ok, List<String> models, String? error, int latencyMs})>
       testConnection(RemoteApiProviderProfile profile) async {
     final sw = Stopwatch()..start();
     final res = await fetchModels(profile);
     sw.stop();
+    if (profile.id.isNotEmpty) {
+      recordPingResult(
+        profile.id,
+        RemotePingResult(
+          reachable: res.ok,
+          latencyMs: sw.elapsedMilliseconds,
+          error: res.ok ? null : res.error,
+          checkedAt: DateTime.now(),
+        ),
+      );
+    }
     return (
       ok: res.ok,
       models: res.models,
@@ -829,6 +1048,7 @@ class RemoteOpenAiService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    stopPeriodicPing();
     cancelGeneration();
     super.dispose();
   }

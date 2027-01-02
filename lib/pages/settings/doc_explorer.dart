@@ -68,10 +68,12 @@ class DocExplorerPage extends StatefulWidget {
 
 class _DocExplorerPageState extends State<DocExplorerPage> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
   final Map<String, GlobalKey> _sectionKeys = {};
 
   String _searchQuery = '';
+  bool _isSearchOpen = false;
   String _selectedCategory = DocService.categoryPaiosWiki;
   int? _activeChipIndex;
   bool _isLoading = false;
@@ -113,6 +115,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
     DocService.instance.removeListener(_onDocServiceChanged);
     _searchCtrl.removeListener(_onSearchChanged);
     _searchCtrl.dispose();
+    _searchFocusNode.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -156,6 +159,31 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
       _searchQuery = query;
       _activeChipIndex = null;
     });
+  }
+
+  void _openSearch() {
+    HapticFeedback.lightImpact();
+    setState(() => _isSearchOpen = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _isSearchOpen) {
+        _searchFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _closeSearch() {
+    HapticFeedback.lightImpact();
+    _searchCtrl.clear();
+    _searchFocusNode.unfocus();
+    setState(() {
+      _isSearchOpen = false;
+      _searchQuery = '';
+      _activeChipIndex = null;
+    });
+  }
+
+  String _cleanSectionTitle(String title) {
+    return title.replaceAll('`', '').trim();
   }
 
   Future<void> _onRefreshTapped(DocPage page) async {
@@ -244,8 +272,8 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
               (normalized == slug ||
                   normalized.endsWith('/wiki/$slug') ||
                   normalized.endsWith('/$slug.md')))) {
-        if (_searchQuery.isNotEmpty) {
-          _searchCtrl.clear();
+        if (_searchQuery.isNotEmpty || _isSearchOpen) {
+          _closeSearch();
         }
         _selectDocPage(docService, page);
         return;
@@ -263,9 +291,9 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
 
   String _categoryLabel(AIEngine engine, String category) {
     if (category == DocService.categoryPaiosWiki) {
-      return 'PAIOS Wiki';
+      return 'PAIOS';
     }
-    return 'ML Kit GenAI';
+    return 'ML Kit';
   }
 
   Widget _buildCategorySwitcher(
@@ -285,6 +313,12 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
       style: ButtonStyle(
         visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: compact ? 8 : 12),
+        ),
+        textStyle: WidgetStatePropertyAll(
+          Theme.of(context).textTheme.labelMedium,
+        ),
       ),
       segments: categories
           .map(
@@ -299,6 +333,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
               label: Text(
                 _categoryLabel(engine, cat),
                 maxLines: 1,
+                softWrap: false,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -672,7 +707,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  section.title,
+                                  _cleanSectionTitle(section.title),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.bodySmall?.copyWith(
@@ -769,7 +804,8 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
         : <DocSearchResult>[];
 
     return Scaffold(
-      backgroundColor: widget.embedded ? Colors.transparent : null,
+      backgroundColor:
+          widget.embedded ? colorScheme.surfaceContainerLowest : null,
       body: LayoutBuilder(
         builder: (context, constraints) {
           final bool showSidebar = constraints.maxWidth >= 840.0;
@@ -778,106 +814,131 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
           final double targetSidebarWidth =
               showSidebar ? clampedSidebarWidth : 0.0;
 
-          final Widget mainScroll = CustomScrollView(
-            controller: _scrollCtrl,
-            slivers: [
-              SliverAppBar(
-                pinned: true,
-                floating: true,
-                scrolledUnderElevation: 0,
-                surfaceTintColor: Colors.transparent,
-                backgroundColor:
-                    widget.embedded ? Colors.transparent : colorScheme.surface,
-                automaticallyImplyLeading: false,
-                title: Text(
-                  engine.dict.value("doc_explorer_title").isNotEmpty
-                      ? engine.dict.value("doc_explorer_title")
-                      : 'Documentation Explorer',
-                ),
-                leading: widget.embedded
-                    ? null
-                    : IconButton(
-                        icon: const Icon(Icons.arrow_back_rounded),
-                        onPressed:
-                            widget.onBack ?? () => Navigator.pop(context),
-                      ),
-                actions: [
-                  if (docService.isSyncing)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 12),
-                      child: Center(
-                        child: SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+          final Color headerBg = widget.embedded
+              ? colorScheme.surfaceContainerLowest
+              : colorScheme.surface;
+
+          final Widget mainScroll = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ColoredBox(
+                color: headerBg,
+                child: AppBar(
+                  primary: !widget.embedded,
+                  elevation: 0,
+                  scrolledUnderElevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                  backgroundColor: headerBg,
+                  automaticallyImplyLeading: false,
+                  leading: widget.embedded
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.arrow_back_rounded),
+                          onPressed:
+                              widget.onBack ?? () => Navigator.pop(context),
                         ),
-                      ),
-                    )
-                  else
-                    IconButton(
-                      icon: const Icon(Icons.sync_rounded),
-                      tooltip: engine.dict.value("docs_sync_now").isNotEmpty
-                          ? engine.dict.value("docs_sync_now")
-                          : 'Sync Documentation',
-                      onPressed: () async {
-                        HapticFeedback.lightImpact();
-                        await docService.syncRemoteDocs(force: true);
-                      },
-                    ),
-                  IconButton(
-                    icon: const Icon(Icons.open_in_new_rounded),
-                    tooltip: currentPage != null
-                        ? engine.dict
-                            .value("docs_open_in_browser")
-                            .replaceAll("%s", currentPage.title)
-                        : engine.dict.value("docs_official_google_docs"),
-                    onPressed: () async {
-                      HapticFeedback.lightImpact();
-                      final targetUrl = currentPage?.officialUrl ??
-                          'https://developers.google.com/ml-kit/genai';
-                      await launchUrl(
-                        Uri.parse(targetUrl),
-                        mode: LaunchMode.externalApplication,
-                      );
-                    },
-                  ),
-                ],
-                bottom: PreferredSize(
-                  preferredSize: const Size.fromHeight(64),
-                  child: M3xAdaptiveContentFrame(
-                    maxWidth: 820,
-                    compactPadding: EdgeInsets.zero,
-                    mediumPadding: EdgeInsets.zero,
-                    expandedPadding: EdgeInsets.zero,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                      child: SearchBar(
-                        controller: _searchCtrl,
-                        hintText: engine.dict.value("search_docs").isNotEmpty
-                            ? engine.dict.value("search_docs")
-                            : 'Search all documentation topics...',
-                        leading: const Icon(Icons.search_rounded),
-                        trailing: [
-                          if (_searchQuery.isNotEmpty)
-                            IconButton(
-                              icon: const Icon(Icons.clear_rounded),
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                _searchCtrl.clear();
-                              },
+                  title: _isSearchOpen
+                      ? TextField(
+                          controller: _searchCtrl,
+                          focusNode: _searchFocusNode,
+                          autofocus: true,
+                          textInputAction: TextInputAction.search,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: colorScheme.onSurface,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: engine.dict.value("search_docs").isNotEmpty
+                                ? engine.dict.value("search_docs")
+                                : 'Search all documentation topics...',
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 8),
+                            prefixIcon:
+                                const Icon(Icons.search_rounded, size: 20),
+                            prefixIconConstraints: const BoxConstraints(
+                              minWidth: 36,
+                              minHeight: 36,
                             ),
-                        ],
-                        elevation: const WidgetStatePropertyAll(0),
-                        backgroundColor: WidgetStatePropertyAll(
-                          colorScheme.surfaceContainerHigh,
+                          ),
+                        )
+                      : Text(
+                          engine.dict.value("doc_explorer_title").isNotEmpty
+                              ? engine.dict.value("doc_explorer_title")
+                              : 'Documentation Explorer',
                         ),
+                  actions: [
+                    if (_isSearchOpen)
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded),
+                        tooltip: engine.dict
+                                .value("docs_clear_search")
+                                .isNotEmpty
+                            ? engine.dict.value("docs_clear_search")
+                            : 'Close search',
+                        onPressed: _closeSearch,
+                      )
+                    else ...[
+                      IconButton(
+                        icon: const Icon(Icons.search_rounded),
+                        tooltip: engine.dict.value("search_docs").isNotEmpty
+                            ? engine.dict.value("search_docs")
+                            : 'Search documentation',
+                        onPressed: _openSearch,
                       ),
-                    ),
-                  ),
+                      if (docService.isSyncing)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 12),
+                          child: Center(
+                            child: SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          ),
+                        )
+                      else
+                        IconButton(
+                          icon: const Icon(Icons.sync_rounded),
+                          tooltip: engine.dict.value("docs_sync_now").isNotEmpty
+                              ? engine.dict.value("docs_sync_now")
+                              : 'Sync Documentation',
+                          onPressed: () async {
+                            HapticFeedback.lightImpact();
+                            await docService.syncRemoteDocs(force: true);
+                          },
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.open_in_new_rounded),
+                        tooltip: currentPage != null
+                            ? engine.dict
+                                .value("docs_open_in_browser")
+                                .replaceAll("%s", currentPage.title)
+                            : engine.dict.value("docs_official_google_docs"),
+                        onPressed: () async {
+                          HapticFeedback.lightImpact();
+                          final targetUrl = currentPage?.officialUrl ??
+                              'https://developers.google.com/ml-kit/genai';
+                          await launchUrl(
+                            Uri.parse(targetUrl),
+                            mode: LaunchMode.externalApplication,
+                          );
+                        },
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              SliverToBoxAdapter(
-                child: M3xAdaptiveContentFrame(
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: colorScheme.outlineVariant.withValues(alpha: 0.4),
+              ),
+              Expanded(
+                child: ClipRect(
+                  child: SingleChildScrollView(
+                    controller: _scrollCtrl,
+                    child: M3xAdaptiveContentFrame(
                   maxWidth: 820,
                   compactPadding: EdgeInsets.zero,
                   mediumPadding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1072,7 +1133,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                                       ? colorScheme.onPrimaryContainer
                                       : colorScheme.onSurfaceVariant,
                                 ),
-                                label: Text(section.title),
+                                label: Text(_cleanSectionTitle(section.title)),
                                 onSelected: (_) =>
                                     _scrollToSection(index, keyId),
                               );
@@ -1173,7 +1234,9 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                                           const SizedBox(width: 8),
                                           Expanded(
                                             child: Text(
-                                              res.sectionTitle,
+                                              _cleanSectionTitle(
+                                                res.sectionTitle,
+                                              ),
                                               style: theme.textTheme.titleMedium
                                                   ?.copyWith(
                                                 fontWeight: FontWeight.bold,
@@ -1262,7 +1325,7 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                                           const SizedBox(width: 10),
                                           Expanded(
                                             child: Text(
-                                              section.title,
+                                              _cleanSectionTitle(section.title),
                                               style: theme.textTheme.titleMedium
                                                   ?.copyWith(
                                                 fontWeight: FontWeight.bold,
@@ -1324,6 +1387,8 @@ class _DocExplorerPageState extends State<DocExplorerPage> {
                       ],
                     ],
                   ),
+                ),
+              ),
                 ),
               ),
             ],

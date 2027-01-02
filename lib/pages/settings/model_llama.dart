@@ -484,10 +484,12 @@ class _LlamaModelSettingsPageState extends State<LlamaModelSettingsPage> {
             !LlamaLocalService.curatedPresets
                 .any((CuratedGgufPreset p) => p.id == llama.activeDownloadId);
 
+        final Color embeddedBg =
+            Theme.of(context).colorScheme.surfaceContainerLowest;
         return Scaffold(
-          backgroundColor: widget.embedded ? Colors.transparent : null,
+          backgroundColor: widget.embedded ? embeddedBg : null,
           appBar: AppBar(
-            backgroundColor: widget.embedded ? Colors.transparent : null,
+            backgroundColor: widget.embedded ? embeddedBg : null,
             title: Text(engine.dict.value("settings_model_llama_title")),
           ),
           body: SingleChildScrollView(

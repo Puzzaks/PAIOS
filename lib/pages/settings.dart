@@ -792,9 +792,12 @@ class SettingsPageState extends State<SettingsPage> {
             (NavigatorState navigator, String initialRoute) {
           final Route<void> baseRoute = MaterialPageRoute<void>(
             settings: RouteSettings(name: 'settings_detail_${section.name}'),
-            builder: (BuildContext _) => _buildDetailSection(
-              section,
-              embedded: true,
+            builder: (BuildContext routeContext) => ColoredBox(
+              color: Theme.of(routeContext).colorScheme.surfaceContainerLowest,
+              child: _buildDetailSection(
+                section,
+                embedded: true,
+              ),
             ),
           );
           if (initialSubpageBuilder != null) {
@@ -807,7 +810,11 @@ class SettingsPageState extends State<SettingsPage> {
                   name: initialSubpageName ??
                       'settings_detail_${section.name}_subpage',
                 ),
-                builder: initialSubpageBuilder,
+                builder: (BuildContext routeContext) => ColoredBox(
+                  color:
+                      Theme.of(routeContext).colorScheme.surfaceContainerLowest,
+                  child: initialSubpageBuilder(routeContext),
+                ),
               ),
             ];
           }

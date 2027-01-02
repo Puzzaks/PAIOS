@@ -391,14 +391,16 @@ class _ExtensionsSettingsPageState extends State<ExtensionsSettingsPage> {
                 ),
               ];
 
+              final Color embeddedBg =
+                  Theme.of(context).colorScheme.surfaceContainerLowest;
               return Scaffold(
-                backgroundColor: widget.embedded ? Colors.transparent : null,
+                backgroundColor: widget.embedded ? embeddedBg : null,
                 body: CustomScrollView(
                   slivers: [
                     if (widget.embedded)
                       SliverAppBar(
                         surfaceTintColor: Colors.transparent,
-                        backgroundColor: Colors.transparent,
+                        backgroundColor: embeddedBg,
                         automaticallyImplyLeading: false,
                         toolbarHeight: 56,
                         title: Text(

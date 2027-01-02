@@ -9,6 +9,7 @@ import 'package:geminilocal/pages/settings/model_remote_api.dart';
 import 'package:geminilocal/pages/support/elements.dart';
 import 'package:geminilocal/services/llama_local_service.dart';
 import 'package:geminilocal/services/remote_openai_service.dart';
+import 'package:geminilocal/services/toast_service.dart';
 import 'package:m3x_ui/m3x_ui.dart' show M3xWindowSizeClass;
 import 'package:provider/provider.dart';
 
@@ -265,6 +266,10 @@ Future<void> showModelSelectorDialog(
 }) {
   if (engine.llamaService.deviceInfo == null) {
     unawaited(engine.llamaService.refreshStatus());
+  }
+  if (engine.remoteApiProfiles.isNotEmpty) {
+    engine.syncRemoteApiPingTimer();
+    unawaited(engine.pingRemoteApiNow(silent: true));
   }
   return showDialog<void>(
     context: context,
@@ -611,25 +616,51 @@ Future<void> showModelSelectorDialog(
                                       : (profile.cachedModels.isNotEmpty
                                           ? profile.cachedModels.first
                                           : ''));
-                              final String statusText = isThisActive
-                                  ? liveEngine.dict
-                                      .value('model_selector_active')
-                                  : (modelToUse.isNotEmpty
-                                      ? profile.hostLabel
-                                      : 'Tap to configure model');
-                              return CardContents.halfTap(
+                              final RemotePingResult? profilePing =
+                                  liveEngine.remoteApiPingResultFor(profile.id) ??
+                                      ((isThisActive ||
+                                              remoteProfiles.length == 1)
+                                          ? liveEngine.remoteApiPingResult
+                                          : null);
+                              final bool isUnreachable =
+                                  profilePing != null && !profilePing.reachable;
+                              final bool isOnline =
+                                  profilePing != null && profilePing.reachable;
+                              final String? pingError = profilePing?.error;
+                              final String latencySuffix = (isOnline &&
+                                      profilePing.latencyMs != null)
+                                  ? ' • ${profilePing.latencyMs} ms'
+                                  : '';
+                              final String offlineStatus = (pingError != null &&
+                                      pingError.trim().isNotEmpty)
+                                  ? 'Unreachable — $pingError'
+                                  : 'Unreachable';
+                              final String statusText = isUnreachable
+                                  ? offlineStatus
+                                  : isThisActive
+                                      ? '${liveEngine.dict.value('model_selector_active')}$latencySuffix'
+                                      : (modelToUse.isNotEmpty
+                                          ? '${profile.hostLabel}$latencySuffix'
+                                          : 'Tap to configure model');
+                              final Widget tile = CardContents.halfTap(
                                 title: modelToUse.isNotEmpty
                                     ? modelToUse
                                     : profile.name,
                                 subtitle: '${profile.name} • $statusText',
-                                trailing: Icon(
-                                  isThisActive
-                                      ? Icons.radio_button_checked_rounded
-                                      : Icons.radio_button_unchecked_rounded,
-                                  color: isThisActive
-                                      ? colorScheme.primary
-                                      : colorScheme.onSurfaceVariant,
-                                ),
+                                trailing: isUnreachable
+                                    ? Icon(
+                                        Icons.cloud_off_rounded,
+                                        color: colorScheme.error,
+                                      )
+                                    : Icon(
+                                        isThisActive
+                                            ? Icons.radio_button_checked_rounded
+                                            : Icons
+                                                .radio_button_unchecked_rounded,
+                                        color: isThisActive
+                                            ? colorScheme.primary
+                                            : colorScheme.onSurfaceVariant,
+                                      ),
                                 action: () {
                                   if (isLocked) return;
                                   HapticFeedback.lightImpact();
@@ -683,6 +714,19 @@ Future<void> showModelSelectorDialog(
                                     }
                                     return;
                                   }
+                                  if (isUnreachable) {
+                                    final reasonSuffix = (pingError != null &&
+                                            pingError.trim().isNotEmpty)
+                                        ? ' ($pingError)'
+                                        : '';
+                                    unawaited(
+                                      showAppToast(
+                                        '${profile.name} is unreachable$reasonSuffix. Check Remote API settings.',
+                                        context: consumerContext,
+                                      ),
+                                    );
+                                    return;
+                                  }
                                   if (dialogContext.mounted) {
                                     Navigator.of(dialogContext).pop();
                                   }
@@ -694,6 +738,9 @@ Future<void> showModelSelectorDialog(
                                   );
                                 },
                               );
+                              return isUnreachable
+                                  ? Opacity(opacity: 0.55, child: tile)
+                                  : tile;
                             }).toList(),
                           ),
                         ),

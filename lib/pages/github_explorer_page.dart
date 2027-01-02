@@ -905,9 +905,11 @@ class _GitHubExplorerPageState extends State<GitHubExplorerPage>
       child: Consumer<GitHubService>(
         builder: (context, github, _) {
           return Scaffold(
-            backgroundColor: widget.embedded ? Colors.transparent : null,
+            backgroundColor:
+                widget.embedded ? scheme.surfaceContainerLowest : null,
             appBar: AppBar(
-              backgroundColor: widget.embedded ? Colors.transparent : null,
+              backgroundColor:
+                  widget.embedded ? scheme.surfaceContainerLowest : null,
               surfaceTintColor: Colors.transparent,
               automaticallyImplyLeading: false,
               leading: widget.embedded

@@ -1,12 +1,57 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geminilocal/controllers/paios_chat_controller.dart';
+import 'package:geminilocal/pages/support/platform_bridge_stub.dart'
+    if (dart.library.io) 'package:geminilocal/pages/support/platform_bridge_io.dart';
 import 'package:geminilocal/parts/translator.dart';
 import 'package:geminilocal/services/cloud_handoff_service.dart';
 import 'package:geminilocal/services/toast_service.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'chat_markdown_helpers.dart';
+
+Future<String?> Function(String prompt)? _resolveLocalHandoffNoteGenerator(
+  BuildContext context,
+) {
+  if (kIsWeb) return null;
+  final PaiosChatController? controller = maybeReadChatController(context);
+  if (controller == null ||
+      controller.isLoading ||
+      controller.isGenerating ||
+      controller.isDemoMode ||
+      !controller.backendState.capabilities.supportsIsolatedSubagent) {
+    return null;
+  }
+  return (String prompt) async {
+    if (controller.isLoading ||
+        controller.isGenerating ||
+        controller.isDemoMode) {
+      return null;
+    }
+    try {
+      final dynamic result =
+          await (controller as dynamic).runIsolatedSubagentPrompt(
+        systemInstruction:
+            'You are PAIOS, a concise on-device AI assistant handing off a '
+            'user question to Cloud Gemini because it goes beyond local '
+            'on-device limits. Write only a 1-2 sentence in-character handoff '
+            'note in plain text (under 240 characters, no markdown, no quotes) '
+            'telling Cloud Gemini what the user needs and why you are '
+            'escalating.',
+        prompt: prompt,
+      );
+      if (result is String) {
+        final String trimmed = result.trim();
+        return trimmed.isEmpty ? null : trimmed;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  };
+}
 
 /// Builds the action bar beneath an AI message (read aloud, copy, share, Cloud Gemini handoff, and perf stats).
 Widget buildAiMessageActions({
@@ -150,6 +195,7 @@ Widget buildAiMessageActions({
             userPrompt: userPrompt,
             priorTurns: priorTurns,
             aiFailureText: aiText,
+            generateNote: _resolveLocalHandoffNoteGenerator(context),
           );
         },
       ),
@@ -216,6 +262,7 @@ Widget buildAiMessageActions({
                   userPrompt: userPrompt,
                   priorTurns: priorTurns,
                   aiFailureText: aiText,
+                  generateNote: _resolveLocalHandoffNoteGenerator(context),
                 );
               },
             ),

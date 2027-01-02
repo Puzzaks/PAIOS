@@ -111,12 +111,14 @@ class ChatSettingsPageState extends State<ChatSettingsPage> {
             key: widget.embedded
                 ? const ValueKey<String>('embedded_chat_settings_scaffold')
                 : null,
-            backgroundColor: widget.embedded ? Colors.transparent : null,
+            backgroundColor:
+                widget.embedded ? scheme.surfaceContainerLowest : null,
             appBar: AppBar(
               scrolledUnderElevation: 0,
               surfaceTintColor: Colors.transparent,
-              backgroundColor:
-                  widget.embedded ? Colors.transparent : scheme.surface,
+              backgroundColor: widget.embedded
+                  ? scheme.surfaceContainerLowest
+                  : scheme.surface,
               automaticallyImplyLeading: false,
               leading: widget.embedded
                   ? Padding(
